@@ -1,0 +1,18 @@
+1: 250
+1 true Optional(Account(1))
+Account(1)
+deinit account 1
+true nil
+adder3 [20, 13]
+true true false
+adder k: 3
+doubler 42 doubler
+deinit adder3
+true 1
+doubler unowned doubler
+deinit doubler
+deinit adder7
+adder7:8
+deinit doubler
+doubler
+done

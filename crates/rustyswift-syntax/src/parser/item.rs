@@ -60,8 +60,8 @@ impl<'a> Parser<'a> {
         if !is_mod {
             return false;
         }
-        // `unowned(unsafe)` / `unowned(safe)`
-        if t.is_contextual("unowned") && self.nth(i + 1).kind == TokenKind::LParen && self.nth(i + 3).kind == TokenKind::RParen {
+        // `unowned(unsafe)` / `unowned(safe)` / `nonisolated(unsafe)`
+        if (t.is_contextual("unowned") || t.is_contextual("nonisolated")) && self.nth(i + 1).kind == TokenKind::LParen && self.nth(i + 3).kind == TokenKind::RParen {
             let next = self.nth(i + 4);
             return is_decl_keyword(next) || is_reserved_modifier(next) || self.is_contextual_modifier_at(i + 4);
         }
@@ -124,6 +124,8 @@ impl<'a> Parser<'a> {
             // `@Clamped(0...100)`: a capitalized attribute names a type (a property wrapper),
             // and its arguments are expressions
             let capitalized = path.len() == 1 && name.name.starts_with(char::is_uppercase);
+            // `@ArrayBuilder<Int>`: a generic result builder
+            let generic_args = if capitalized && self.at_op(Op::Lt) && self.tok().left_bound { self.parse_type_generic_args_opt() } else { vec![] };
             if capitalized && self.at(&TokenKind::LParen) && !self.tok().at_line_start {
                 call_args = Some(self.parse_call_args());
             } else if self.at(&TokenKind::LParen) && !self.tok().at_line_start {
@@ -137,7 +139,7 @@ impl<'a> Parser<'a> {
                 }
                 meta = Some(list);
             }
-            attrs.push(Attribute { name, path, args, meta, call_args, span: lo.to(self.prev_span) });
+            attrs.push(Attribute { name, path, args, meta, call_args, generic_args, span: lo.to(self.prev_span) });
         }
         attrs
     }
@@ -284,6 +286,7 @@ impl<'a> Parser<'a> {
             if t.is_kw(Keyword::Class) && matches!(self.nth(1).kind, TokenKind::Keyword(Keyword::Func | Keyword::Var | Keyword::Let | Keyword::Subscript)) {
                 self.bump();
                 mods.is_static = true;
+                mods.is_class = true;
                 continue;
             }
             if self.is_contextual_modifier_at(0) {
@@ -298,7 +301,18 @@ impl<'a> Parser<'a> {
                     Some("final") => mods.is_final = true,
                     Some("convenience") => mods.is_convenience = true,
                     Some("async") => mods.is_async = true,
-                    Some("nonisolated") => mods.is_nonisolated = true,
+                    Some("nonisolated") => {
+                        mods.is_nonisolated = true;
+                        if self.at(&TokenKind::LParen) && self.nth(2).kind == TokenKind::RParen {
+                            self.bump();
+                            let arg = self.bump();
+                            match arg.ident_name() {
+                                Some("unsafe") => mods.nonisolated_unsafe = true,
+                                _ => self.error(arg.span, "expected `unsafe` in `nonisolated(…)`"),
+                            }
+                            self.bump();
+                        }
+                    }
                     Some("lazy") => mods.lazy = Some(t.span),
                     Some("weak") => mods.ownership = Some(RefOwnership::Weak),
                     Some("unowned") => {
@@ -384,6 +398,10 @@ impl<'a> Parser<'a> {
                 vec![]
             }
             TokenKind::Keyword(Keyword::Init) => {
+                if ctx == DeclCtx::Local {
+                    // (where Swift reports it: after `init`)
+                    self.error(Span::new(tok.span.hi, tok.span.hi + 1), "initializers may only be declared within a type");
+                }
                 let f = self.parse_init();
                 vec![item(self, ItemKind::Init(f), attrs, mods)]
             }
@@ -393,12 +411,15 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Keyword(Keyword::Class) => {
                 let (name, generics, inherits) = self.parse_type_head();
+                let mut mods = mods;
+                mods.unchecked_sendable = self.unchecked.take();
                 let members = self.parse_member_block(DeclCtx::Class);
                 vec![item(self, ItemKind::Class(StructDecl { name, generics, inherits, members }), attrs, mods)]
             }
             // `actor A { … }`: a class whose state other code reaches only with `await`
             TokenKind::Ident { .. } if self.is_actor_head(0) => {
                 let (name, generics, inherits) = self.parse_type_head();
+                self.unchecked = None;
                 let members = self.parse_member_block(DeclCtx::Class);
                 let mut mods = mods;
                 mods.is_actor = true;
@@ -423,7 +444,12 @@ impl<'a> Parser<'a> {
                 vec![item(self, ItemKind::Protocol(p), attrs, mods)]
             }
             TokenKind::Keyword(Keyword::Extension) => {
+                if ctx != DeclCtx::Local {
+                    self.error(tok.span, "declaration is only valid at file scope");
+                }
                 let e = self.parse_extension();
+                let mut mods = mods;
+                mods.unchecked_sendable = self.unchecked.take();
                 vec![item(self, ItemKind::Extension(e), attrs, mods)]
             }
             TokenKind::Keyword(Keyword::Typealias) => {
@@ -582,9 +608,8 @@ impl<'a> Parser<'a> {
             } else {
                 let t = self.tok();
                 if !(t.at_line_start || matches!(t.kind, TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof)) {
-                    let sp = self.span();
                     let at = self.prev_span.shrink_to_hi();
-                    let d = Diagnostic::error(sp, "consecutive declarations on a line must be separated by `;`")
+                    let d = Diagnostic::error(at, "consecutive declarations on a line must be separated by `;`")
                         .with_label(at, "expected `;` or a newline here")
                         .with_suggestion(at, ";", "add `;`");
                     self.emit(d);
@@ -602,6 +627,13 @@ impl<'a> Parser<'a> {
         let mut out = Vec::new();
         loop {
             let pattern = self.parse_irrefutable_pattern();
+            // `var st Stack<Int>()`: Swift's error, at the second name
+            if matches!(self.tok().kind, TokenKind::Ident { .. }) && !self.tok().at_line_start && matches!(&pattern.kind, PatternKind::Ident(id) if id.name != "mut") {
+                let what = if is_let { "constant" } else { "variable" };
+                let sp = self.span();
+                self.error(sp, format!("found an unexpected second identifier in {what} declaration; is there an accidental break?"));
+                self.recover_to_stmt_end();
+            }
             let ty = if self.eat(TokenKind::Colon) { Some(self.parse_type()) } else { None };
             let init = if self.eat_op(Op::Assign) { Some(self.parse_expr()) } else { None };
             let mut acc = Accessors::default();
@@ -753,7 +785,7 @@ impl<'a> Parser<'a> {
     /// `subscript(params) -> T { get { … } set(v) { … } }` or `subscript(params) -> T { body }`
     fn parse_subscript(&mut self, ctx: DeclCtx) -> SubscriptDecl {
         let kw_span = self.bump().span;
-        let generics = self.parse_generic_params_opt(kw_span);
+        let mut generics = self.parse_generic_params_opt(kw_span);
         let mut params = self.parse_params();
         // subscript parameters have no argument label unless one is written separately
         for p in &mut params {
@@ -769,6 +801,10 @@ impl<'a> Parser<'a> {
             self.error_expected();
             Type { kind: TypeKind::Infer, span: self.prev_span }
         };
+        // `subscript(i: Int) -> First where First == Second { … }`
+        if self.at_kw(Keyword::Where) {
+            generics.where_clause.extend(self.parse_where_clause());
+        }
         let mut acc = Accessors::default();
         if self.at(&TokenKind::LBrace) {
             self.fn_names.push(function_name("subscript", &params));
@@ -809,7 +845,12 @@ impl<'a> Parser<'a> {
             }
         }
         let effects = self.parse_effects();
-        let ret = if self.eat_op(Op::Arrow) { Some(self.parse_type()) } else { None };
+        let ret = if self.eat_op(Op::Arrow) {
+            self.eat_sending();
+            Some(self.parse_type())
+        } else {
+            None
+        };
         if self.at_kw(Keyword::Where) {
             generics.where_clause = self.parse_where_clause();
         }
@@ -886,6 +927,17 @@ impl<'a> Parser<'a> {
 
     fn parse_param(&mut self) -> Option<Param> {
         let lo = self.span();
+        // `@HTMLBuilder content: () -> [Node]`: a result builder attribute before the name
+        let mut builder = None;
+        while self.at(&TokenKind::At) && matches!(self.nth(1).kind, TokenKind::Ident { .. }) {
+            self.bump();
+            let t = self.parse_builder_attr_type();
+            if builder.is_none() {
+                builder = Some(t);
+            } else {
+                self.error(t.span, "a parameter can have only one result builder attribute");
+            }
+        }
         let name_of = |t: &Token| -> Option<Option<Ident>> {
             match &t.kind {
                 TokenKind::Ident { name, .. } => Some(Some(Ident { name: name.clone(), span: t.span })),
@@ -940,9 +992,19 @@ impl<'a> Parser<'a> {
             autoclosure |= self.nth(i + 1).is_contextual("autoclosure");
             i += 2;
         }
-        let mode = self.parse_param_mode();
-        let ty = self.parse_type();
-        let mut ty = ty;
+        let (mode, sendable) = self.parse_param_mode_sendable();
+        // `c: isolated Counter` (SE-0313): the function runs isolated to the actor `c`
+        let isolated = self.at_contextual("isolated")
+            && !self.nth(1).at_line_start
+            && matches!(self.nth(1).kind, TokenKind::Ident { .. } | TokenKind::LParen | TokenKind::Keyword(Keyword::SelfType));
+        if isolated {
+            self.bump();
+        }
+        let sending = self.eat_sending();
+        let mut ty = self.parse_type();
+        if sendable {
+            super::ty::mark_sendable(&mut ty);
+        }
         let mut variadic = false;
         if self.at_op(Op::Closed) {
             // `xs: Int...` is an `[Int]` inside the function
@@ -952,7 +1014,7 @@ impl<'a> Parser<'a> {
             ty = Type { kind: TypeKind::Array(Box::new(ty)), span };
         }
         let default = if self.eat_op(Op::Assign) { Some(self.parse_expr()) } else { None };
-        Some(Param { label, name, mode, ty, default, variadic, escaping, autoclosure, span: lo.to(self.prev_span) })
+        Some(Param { label, name, mode, ty, default, variadic, escaping, autoclosure, builder, isolated, sending, span: lo.to(self.prev_span) })
     }
 
     /// Optional `<T: P & Q, U>`.
@@ -1001,7 +1063,14 @@ impl<'a> Parser<'a> {
     /// `: A, B & C` (after the colon) → [A, B, C]
     fn parse_inheritance_list(&mut self) -> Vec<Type> {
         let mut out = Vec::new();
+        self.unchecked = None;
         loop {
+            // `@unchecked Sendable`
+            if self.at(&TokenKind::At) && self.nth(1).ident_name() == Some("unchecked") {
+                let at = self.bump().span;
+                let end = self.bump().span;
+                self.unchecked = Some(at.to(end));
+            }
             out.extend(self.parse_constraint());
             if !self.eat(TokenKind::Comma) {
                 break;
@@ -1035,6 +1104,7 @@ impl<'a> Parser<'a> {
 
     fn parse_type_head(&mut self) -> (Ident, Generics, Vec<Type>) {
         self.bump(); // keyword
+        self.unchecked = None;
         let name = self.parse_ident().unwrap_or_else(|| Ident { name: String::new(), span: self.span().shrink_to_lo() });
         let mut generics = self.parse_generic_params_opt(name.span);
         let inherits = if self.eat(TokenKind::Colon) { self.parse_inheritance_list() } else { vec![] };
@@ -1161,10 +1231,13 @@ impl<'a> Parser<'a> {
 
     fn parse_extension(&mut self) -> ExtensionDecl {
         self.bump(); // extension
+        self.unchecked = None;
         let ty = self.parse_type();
         let inherits = if self.eat(TokenKind::Colon) { self.parse_inheritance_list() } else { vec![] };
+        let unchecked = self.unchecked.take();
         let where_clause = if self.at_kw(Keyword::Where) { self.parse_where_clause() } else { vec![] };
         let members = self.parse_member_block(DeclCtx::Extension);
+        self.unchecked = unchecked;
         ExtensionDecl { ty, inherits, where_clause, members }
     }
 

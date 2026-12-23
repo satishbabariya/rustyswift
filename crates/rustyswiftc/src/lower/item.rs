@@ -346,13 +346,17 @@ impl<'a> Lcx<'a> {
         let name = match (kind, self.foreign_ext_depth) {
             (FnKind::Free, _) | (_, None) => name,
             (_, Some(d)) if d != self.self_types.len() => name,
-            _ => super::STD_METHOD_NAMES.contains(&name.as_str()).then(|| format!("ts_{name}")).unwrap_or(name),
+            _ => if super::STD_METHOD_NAMES.contains(&name.as_str()) { format!("ts_{name}") } else { name },
         };
         // `extension String { func describe() }` beside `extension Collection { func describe() }`
         // (#358); a static member (`static var max`) is not an instance method's twin
         let name = match (kind, self.foreign_ext_depth) {
             (_, Some(d)) if kind != FnKind::Free && d == self.self_types.len() && !it.mods.is_static => {
-                super::shadowing_ext_name(self.ix, &self.foreign_ext_head, &f.name.name, &mangle(&f.name.name, &param_labels(&f.params))).unwrap_or(name)
+                let mangled = mangle(&f.name.name, &param_labels(&f.params));
+                super::shadowing_ext_name(self.ix, &self.foreign_ext_head, &f.name.name, &mangled)
+                    // `extension Substring { var shout }` beside `extension StringProtocol { var shout }`
+                    .or_else(|| super::text_ext_name(self.ix, &self.foreign_ext_text, &f.name.name, &mangled))
+                    .unwrap_or(name)
             }
             _ => name,
         };
@@ -432,7 +436,7 @@ impl<'a> Lcx<'a> {
                 })
                 // (and one the body copies, `let first = copy change`: a second reference to the
                 // shared closure, as Swift closures are reference values, #396)
-                .filter(|(n, _, is_async)| if *is_async { used_in_closure(b, n) } else { used_in_nested_closure(b, n) || copied_in(b, n) || self.implicitly_copied_in(b, n) })
+                .filter(|(n, _, is_async)| if *is_async { used_in_closure(b, n) || used_as_value(b, n) } else { used_in_nested_closure(b, n) || copied_in(b, n) || self.implicitly_copied_in(b, n) })
                 .collect(),
             None => vec![],
         };
@@ -519,9 +523,25 @@ impl<'a> Lcx<'a> {
         // impls call them): a value of one prints through `ts_describe_any`
         let in_class = kind == FnKind::Method && self.self_types.last().is_some_and(|c| self.is_class(c));
         let class_description = in_class && (is_description || !track);
-        let saved_any = std::mem::replace(&mut self.describe_any, class_description);
+        // nor can a generic method meeting a protocol's requirement (its impl must not be
+        // stricter than the requirement)
+        let generic_witness = kind == FnKind::Method && !f.generics.params.is_empty() && self.generic_witness(it);
+        let saved_any = std::mem::replace(&mut self.describe_any, class_description || generic_witness);
+        let isolation = self.decl_isolation(it, kind != FnKind::Free);
+        // an actor's method (not `static`, not `nonisolated`) is isolated to it, and in threaded
+        // mode holds its turn; a local function is as its context
+        let actor_turn = match kind {
+            FnKind::Method => Some(!it.mods.is_static && !it.mods.is_nonisolated && self.self_types.last().is_some_and(|c| self.actors.contains(c))),
+            _ if self.fns.is_empty() => Some(false),
+            _ => None,
+        };
+        // `c: isolated Counter`: the body holds `c`'s turn
+        let isolated_param = self.isolated_param(&f.params);
         let body = f.body.as_ref().map(|b| {
+            let new_turn = isolated_param.as_ref().is_some_and(|p| self.actor_turn_names.insert(p.clone()));
             self.fns.push(FnCtx {
+                isolation: isolation.clone(),
+                actor_turn,
                 throws: f.effects.throws.is_some(),
                 throws_ty: f.effects.throws.clone().flatten().map(|t| *t),
                 ret: f.ret.clone(),
@@ -530,6 +550,7 @@ impl<'a> Lcx<'a> {
                 vars,
                 is_static: it.mods.is_static,
                 self_ref: kind != FnKind::Free && !it.mods.is_static && !it.mods.is_consuming,
+                mutating_self: kind != FnKind::Free && it.mods.is_mutating,
                 fn_params: f
                     .params
                     .iter()
@@ -540,12 +561,28 @@ impl<'a> Lcx<'a> {
                 borrow_params: borrow_param_names(&f.params),
                 box_fn_ret,
                 is_async: f.effects.is_async,
+                async_key: f.effects.is_async.then(|| {
+                    let owner = if kind == FnKind::Free { String::new() } else { self.self_types.last().cloned().unwrap_or_default() };
+                    (owner, crate::index::mangle(&f.name.name, &crate::index::param_labels(&f.params)))
+                }),
                 shared_async_fns: shared.iter().filter(|s| s.2).map(|s| s.0.clone()).collect(),
                 shared_fns: shared.iter().map(|s| s.0.clone()).collect(),
                 ..Default::default()
             });
+            // a lifted function's boxes (`lifted.rs`): its parameter is the box itself
+            for p in &f.params {
+                if let (Some(n), Some(t)) = (&p.name, super::boxes::box_param_inner(&p.ty)) {
+                    let t = self.norm_ty(t);
+                    let fcx = self.fcx();
+                    fcx.vars.insert(n.name.clone(), t.clone());
+                    fcx.boxed_vars.insert(n.name.clone(), Some(t));
+                }
+            }
             let mut body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
             self.fns.pop();
+            if new_turn && let Some(p) = &isolated_param {
+                self.actor_turn_names.remove(p);
+            }
             // the standard library's `borrowing` parameters (`impl Borrow<T>`, `lower_params`)
             // are read as `&T`: `let x: &T = ::core::borrow::Borrow::borrow(&x);`
             if self.core_sequence_self {
@@ -575,9 +612,15 @@ impl<'a> Lcx<'a> {
             }
             for (i, (n, arity, is_async)) in shared.iter().enumerate() {
                 let bsp = body.span;
-                let helper = if *is_async { format!("ts_shared_async_fn{arity}") } else { format!("ts_shared_fn{arity}") };
+                // a synchronous `@Sendable` one is shared as an `Arc` (`ts_send_fn<N>`)
+                let send = if self.sendable_fn_param(&f.params, n) { "send" } else { "shared" };
+                let helper = if *is_async { format!("ts_{send}_async_fn{arity}") } else { format!("ts_{send}_fn{arity}") };
                 let v = self.rb.call_global(&["rustyswift_rt", &helper], thin_vec![self.rb.expr_ident(n, bsp)], bsp);
                 body.stmts.insert(i, self.rb.local(self.rb.pat_ident(n, false, bsp), None, Some(v), None, bsp));
+            }
+            // threaded mode: an actor-isolated `async` body runs on its actor's queue
+            if f.effects.is_async && kind != FnKind::TraitItem {
+                body = self.isolate_async_body(it, kind == FnKind::Method, &isolation, isolated_param.as_deref(), body);
             }
             body
         });
@@ -618,6 +661,14 @@ impl<'a> Lcx<'a> {
             strip_param_mut(&mut params);
         }
         Some(self.rb.fn_(name_id, generics, params, ret, body, f.effects.is_async, sp))
+    }
+
+    /// Is method `it` of the type being lowered a witness of a requirement of a protocol the
+    /// type conforms to?
+    fn generic_witness(&self, it: &Item) -> bool {
+        let Some(t) = self.self_types.last() else { return false };
+        let Some(k) = member_key(it) else { return false };
+        self.ix.conformances.get(t).into_iter().flatten().flat_map(|p| self.ix.owners_for(p)).any(|p| self.ix.protocols.get(&p).is_some_and(|pi| pi.is_witness(&k)))
     }
 
     /// Function-typed parameters (`impl FnMut`): a use stores them through `ts_shared_fn`
@@ -740,6 +791,17 @@ impl<'a> Lcx<'a> {
                 && let r::TyKind::ImplTrait(_, bounds) = &mut ty.kind
             {
                 bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, psp) }));
+                // an `@escaping` async closure may be stored or shared (`ts_shared_async_fn<N>`),
+                // and the calls of a shared one may overlap: it is `impl AsyncFn`, so it cannot
+                // mutate what it captured (as a `@Sendable` closure cannot)
+                for b in bounds.iter_mut() {
+                    if let r::GenericBound::Trait(poly) = b
+                        && let Some(seg) = poly.trait_ref.path.segments.last_mut()
+                        && seg.ident.name.as_str() == "AsyncFnMut"
+                    {
+                        seg.ident.name = rustc_span::Symbol::intern("AsyncFn");
+                    }
+                }
             }
             let ty = match p.mode {
                 // the standard library's `extension Sequence`: `borrowing Element` is
@@ -800,7 +862,11 @@ impl<'a> Lcx<'a> {
             let StmtKind::Expr(e) = &b.stmts[0].kind else { unreachable!() };
             // `var title: String { name }`: a copy of the borrowed `self`'s property (#348)
             let copied = self.copy_self_result(e);
-            let v = self.expr_unboxed(copied.as_ref().unwrap_or(e), ret);
+            let v = if ret.is_some_and(|t| self.is_async_fn_type(t)) {
+                self.expr_expect(copied.as_ref().unwrap_or(e), ret)
+            } else {
+                self.expr_unboxed(copied.as_ref().unwrap_or(e), ret)
+            };
             // `func keep(_ f: any Filter) -> (Int) -> Bool { f.accepts }` (#395)
             let v = match ret {
                 Some(rt) if copied.is_none() && matches!(self.norm_cow(rt).kind, TypeKind::Function { .. }) && self.borrowed_fn_value(e) => self.box_dyn_fn(v, rt),
@@ -834,10 +900,11 @@ impl<'a> Lcx<'a> {
         };
         let public = it.vis == Visibility::Public;
         self.self_types.push(name.name.clone());
-        self.push_generics(&generics);
+        self.push_generics(generics);
 
         // all members and conformances (decl + extensions)
         let mut all_members: Vec<&Item> = members.iter().collect();
+        let implied: Vec<Type>;
         let mut conformances: Vec<&Type> = inherits.iter().collect();
         // conditional extensions (`extension Stack where Element: Equatable`) get their own impls
         let mut conditional: Vec<(&Item, &ExtensionDecl)> = vec![];
@@ -858,6 +925,21 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+        // the standard protocols the type's protocols refine (`struct K: Keyed` with
+        // `protocol Keyed: Hashable`), as if it named them
+        {
+            let named: Vec<String> = conformances.iter().filter_map(|c| type_head_name(c)).collect();
+            let mut more: Vec<String> = vec![];
+            for p in named.iter().filter(|p| self.ix.protocols.contains_key(*p)) {
+                for q in self.ix.owners_for(p) {
+                    if !self.ix.protocols.contains_key(&q) && !named.contains(&q) && !more.contains(&q) {
+                        more.push(q);
+                    }
+                }
+            }
+            implied = more.iter().map(|q| Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: q.clone(), span: name.span }, generic_args: vec![] }]), span: name.span }).collect();
+        }
+        conformances.extend(implied.iter());
 
         // `extension Box: CustomStringConvertible where T: CustomStringConvertible`: the type
         // prints through `description` when the condition holds (its `Display` and
@@ -1030,6 +1112,21 @@ impl<'a> Lcx<'a> {
                 add(d, &mut derives);
             }
         }
+        // a struct of plain values that a collection uses as its `Index` (`var startIndex:
+        // RingIndex`): the runtime's `Collection` needs a `Copy` index, and Swift copies it freely
+        if let Nominal::Struct(_) = n
+            && !has_fn_field
+            && derives.contains(&"Clone")
+            && self.is_collection_index(&name.name)
+            && members.iter().all(|m| match &m.kind {
+                ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => {
+                    v.ty.as_ref().is_some_and(|t| crate::index::type_head_name(t).is_some_and(|n| super::tyenv::numeric_rust(&n).is_some() || n == "Bool"))
+                }
+                _ => true,
+            })
+        {
+            add("Copy", &mut derives);
+        }
         if noncopyable {
             derives.retain(|d| !matches!(*d, "Clone" | "Copy"));
         }
@@ -1056,25 +1153,6 @@ impl<'a> Lcx<'a> {
         if derives.contains(&"Hash")
             && let Nominal::Struct(_) = n
         {
-            // (at any depth: `[Double]?` holds floats, `[String: Set<Int>]` sets)
-            fn kind(t: &Type) -> FieldHash {
-                let parts: Vec<&Type> = match &t.kind {
-                    TypeKind::Optional(i) | TypeKind::Array(i) => vec![&**i],
-                    TypeKind::Dictionary(k, v) => vec![&**k, &**v],
-                    TypeKind::Path(segs) => segs.last().map(|s| s.generic_args.iter().collect()).unwrap_or_default(),
-                    _ => vec![],
-                };
-                let own = match (&t.kind, type_head_name(t).as_deref()) {
-                    (_, Some("Double" | "Float" | "Float32" | "Float64")) => FieldHash::Float,
-                    (TypeKind::Dictionary(..), _) | (_, Some("Set" | "Dictionary")) => FieldHash::Unordered,
-                    _ => FieldHash::Plain,
-                };
-                parts.into_iter().map(kind).chain([own]).fold(FieldHash::Plain, |a, b| match (a, b) {
-                    (FieldHash::Float, _) | (_, FieldHash::Float) => FieldHash::Float,
-                    (FieldHash::Unordered, _) | (_, FieldHash::Unordered) => FieldHash::Unordered,
-                    _ => FieldHash::Plain,
-                })
-            }
             let fields: Vec<(String, FieldHash, Option<Type>)> = members
                 .iter()
                 .filter_map(|m| match &m.kind {
@@ -1083,8 +1161,8 @@ impl<'a> Lcx<'a> {
                 })
                 .flatten()
                 .map(|(f, t)| {
-                    let k = t.as_ref().map_or(FieldHash::Plain, |t| match kind(t) {
-                        FieldHash::Plain => kind(&self.norm_cow(t)),
+                    let k = t.as_ref().map_or(FieldHash::Plain, |t| match field_hash_kind(t) {
+                        FieldHash::Plain => field_hash_kind(&self.norm_cow(t)),
                         k => k,
                     });
                     (f, k, t)
@@ -1094,6 +1172,51 @@ impl<'a> Lcx<'a> {
             if floats || fields.iter().any(|(_, k, _)| *k == FieldHash::Unordered) {
                 derives.retain(|d| *d != "Hash" && (!floats || *d != "Eq"));
                 float_hash = Some((fields, floats));
+            }
+        }
+        // the same for an enum whose payloads hold them (`case number(Double)`): its case, then
+        // each payload value
+        let mut enum_hash: Option<(String, bool)> = None;
+        if derives.contains(&"Hash")
+            && let Nominal::Enum(e) = n
+        {
+            let hk = |t: &Type| match field_hash_kind(t) {
+                FieldHash::Plain => field_hash_kind(&self.norm_cow(t)),
+                k => k,
+            };
+            let kinds: Vec<FieldHash> = e.cases.iter().flat_map(|c| c.payload.iter().flatten()).map(|p| hk(&p.ty)).collect();
+            let floats = kinds.contains(&FieldHash::Float);
+            if floats || kinds.contains(&FieldHash::Unordered) {
+                let mut n = 0;
+                let mut arms = String::new();
+                for c in &e.cases {
+                    let info = self.ix.case_in(&name.name, &c.name.name).map(|(_, i)| i.clone());
+                    let Some(ps) = &c.payload else {
+                        arms.push_str(&format!("Self::r#{} => {{}}", c.name.name));
+                        continue;
+                    };
+                    let all_labeled = !ps.is_empty() && ps.iter().all(|p| p.label.is_some());
+                    let binds: Vec<String> = (0..ps.len()).map(|i| format!("__p{i}")).collect();
+                    let pat = if all_labeled {
+                        let fs: Vec<String> = ps.iter().zip(&binds).map(|(p, b)| format!("r#{}: {b}", p.label.as_ref().map_or("", |l| l.name.as_str()))).collect();
+                        format!("Self::r#{} {{ {} }}", c.name.name, fs.join(", "))
+                    } else {
+                        format!("Self::r#{}({})", c.name.name, binds.join(", "))
+                    };
+                    let body: String = ps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| {
+                            // (a boxed `indirect` payload hashes as its value does)
+                            let boxed = info.as_ref().is_some_and(|info| info.is_boxed(i));
+                            let v = if boxed { format!("(&**{})", binds[i]) } else { binds[i].clone() };
+                            self.hash_code(Some(&p.ty), &v, "state", &mut n)
+                        })
+                        .collect();
+                    arms.push_str(&format!("{pat} => {{ {body} }}"));
+                }
+                derives.retain(|d| *d != "Hash" && (!floats || *d != "Eq"));
+                enum_hash = Some((format!("::std::hash::Hash::hash(&::std::mem::discriminant(self), state); match self {{ {arms} }}"), floats));
             }
         }
 
@@ -1132,6 +1255,9 @@ impl<'a> Lcx<'a> {
                             let id = self.rb.ident(&fname, fsp);
                             let mut fd = self.rb.field_def(Some(id), ty, m.vis == Visibility::Public, fsp);
                             fd.attrs = self.rust_attrs(&m.attrs);
+                            if let Some(a) = self.codable_default_attr(&m.attrs, name, generics, &fname) {
+                                fd.attrs.push(a);
+                            }
                             fields.push(fd);
                         }
                     }
@@ -1182,6 +1308,10 @@ impl<'a> Lcx<'a> {
             }
         };
         out.push(self.rb.item(type_item, attrs, public, sp));
+        // a `Codable` raw-value enum is coded as its raw value (`codable.rs`)
+        if let Some(raw) = raw_type {
+            out.extend(self.codable_raw_value_impls(&it.attrs, name, raw, sp));
+        }
 
         // route members: crate-protocol conformances get their requirements
         let route = |this: &Self, m: &Item| {
@@ -1230,7 +1360,7 @@ impl<'a> Lcx<'a> {
                     let args = names.iter().map(|n| Arg { label: None, value: Expr { kind: ExprKind::Ident(n.clone(), vec![]), span: sp }, span: sp }).collect();
                     let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Ident(f, vec![]), span: sp }), args), span: sp };
                     let cparams = names.into_iter().map(|n| ClosureParam { name: Some(n), mode: ParamMode::Owned, ty: None, span: sp }).collect();
-                    let c = Closure { captures: vec![], params: Some(cparams), effects: Effects::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp } };
+                    let c = Closure { key_path: None, global_actor: None, sendable: false, captures: vec![], params: Some(cparams), effects: Effects::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp } };
                     let clo = Expr { kind: ExprKind::Closure(Box::new(c)), span: sp };
                     vec![Stmt { kind: StmtKind::Item(Box::new(bind)), span: sp }, Stmt { kind: StmtKind::Return(Some(clo)), span: sp }]
                 } else {
@@ -1245,7 +1375,7 @@ impl<'a> Lcx<'a> {
                         Accessor { param: None, span: sp, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(assign), span: sp }], span: sp } }
                     });
                 let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span: sp }, ty: Some(ty), init: None, getter: Some(getter), setter, will_set: None, did_set: None, settable: false };
-                Some((i, Item { attrs: vec![], vis: m.vis.clone(), mods: Default::default(), kind: ItemKind::Var(var), span: sp }))
+                Some((i, Item { attrs: vec![], vis: m.vis, mods: Default::default(), kind: ItemKind::Var(var), span: sp }))
             })
             .collect();
         let mut routed: HashMap<usize, Vec<&Item>> = HashMap::default();
@@ -1287,6 +1417,14 @@ impl<'a> Lcx<'a> {
                     default_fns.push(Item { attrs: vec![], vis: Visibility::Default, mods, kind: ItemKind::Func(f), span: m.span });
                 }
             }
+        }
+        // an initializer requirement met by the struct's memberwise initializer
+        let memberwise_witnesses = match n {
+            Nominal::Struct(_) => self.memberwise_witnesses(name, &all_members, &trait_impls),
+            Nominal::Enum(_) => vec![],
+        };
+        for (i, w) in &memberwise_witnesses {
+            routed.entry(*i).or_default().push(w);
         }
         let mut inherent: Vec<&Item> = default_fns.iter().collect();
         for m in &all_members {
@@ -1406,6 +1544,24 @@ impl<'a> Lcx<'a> {
                 out.extend(self.glue_impl("impl ::std::cmp::Eq for __TsSelf {}", &eg, &self_ty, |_, _| {}, sp));
             }
         }
+        if let Some((body, floats)) = enum_hash {
+            let src = format!("impl ::std::hash::Hash for __TsSelf {{ fn hash<__H: ::std::hash::Hasher>(&self, state: &mut __H) {{ {body} }} }}");
+            let bounded = |this: &mut Self, tr: [&str; 3]| {
+                let mut hg = g.clone();
+                for p in &generics.params {
+                    let b = this.rb.trait_bound(this.rb.global_path(&tr, sp), false);
+                    let pred = this.rb.where_bound(this.rb.ty_name(&p.name.name, sp), thin_vec![b], sp);
+                    hg.where_clause.predicates.push(pred);
+                }
+                hg
+            };
+            let hg = bounded(self, ["std", "hash", "Hash"]);
+            out.extend(self.glue_impl(&src, &hg, &self_ty, |_, _| {}, sp));
+            if floats {
+                let eg = bounded(self, ["std", "cmp", "PartialEq"]);
+                out.extend(self.glue_impl("impl ::std::cmp::Eq for __TsSelf {}", &eg, &self_ty, |_, _| {}, sp));
+            }
+        }
         if display_from_description {
             self.display_via = self.description_protocol(&conformances, &all_members);
             out.push(self.display_impl(&desc_g, &self_ty, true, sp));
@@ -1482,9 +1638,30 @@ impl<'a> Lcx<'a> {
             };
             // the members see the extension's requirements (`where T: Numeric` types `0` as a `T`)
             self.push_generics(&Generics { params: generics.params.clone(), where_clause: xd.where_clause.clone(), span: generics.span });
+            self.ext_subst = subst.clone();
             let mut routed: HashMap<String, Vec<&Item>> = HashMap::default();
             let mut inherent = ThinVec::new();
+            // `extension Ring: Equatable where Element: Equatable { static func == … }`: the
+            // operator's trait impl (`PartialEq`) carries the extension's requirements
+            let cond_ops: Vec<&Item> = xd.members.iter().filter(|m| matches!(&m.kind, ItemKind::Func(f) if is_operator_name(&f.name.name))).collect();
+            let has_op = |op: &str| cond_ops.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if f.name.name == op && !m.mods.is_prefix));
+            if !cond_ops.is_empty() {
+                let mut op_assoc = ThinVec::new();
+                let mut op_items = ThinVec::new();
+                for m in &cond_ops {
+                    if let ItemKind::Func(f) = &m.kind {
+                        self.operator_fn(m, f, Some((&name.name, &cg, &self_ty)), &mut op_assoc, &mut op_items);
+                    }
+                }
+                if !op_assoc.is_empty() {
+                    out.push(self.rb.impl_(cg.clone(), None, self_ty.clone(), op_assoc, xsp));
+                }
+                out.extend(op_items);
+            }
             for m in &xd.members {
+                if cond_ops.iter().any(|o| std::ptr::eq(*o, m)) {
+                    continue;
+                }
                 let key = member_key(m);
                 let target = key.as_ref().and_then(|k| {
                     xd.inherits.iter().filter_map(type_head_name).find(|p| self.ix.protocols.get(p).is_some_and(|pi| pi.is_witness(k)))
@@ -1497,11 +1674,22 @@ impl<'a> Lcx<'a> {
             if !inherent.is_empty() {
                 out.push(self.rb.impl_(cg.clone(), None, self_ty.clone(), inherent, xsp));
             }
+            // `p[i]` reaches the subscript through `SubscriptGet`, implemented under the
+            // extension's requirements too
+            for m in &xd.members {
+                if let ItemKind::Subscript(s) = &m.kind {
+                    self.subscript_impls(m, s, &cg, &self_ty, &mut out);
+                }
+            }
             for c in &xd.inherits {
                 let cname = type_head_name(c).unwrap_or_default();
                 let TypeKind::Path(segs) = &c.kind else { continue };
                 // (`CustomStringConvertible`: the printing impls above carry the condition)
                 if matches!(cname.as_str(), "CustomStringConvertible" | "CustomDebugStringConvertible") && subst.is_empty() {
+                    continue;
+                }
+                // (its operator is implemented above)
+                if !self.ix.protocols.contains_key(&cname) && ((cname == "Equatable" && has_op("==")) || (cname == "Comparable" && has_op("<"))) {
                     continue;
                 }
                 if KNOWN_PROTOCOLS.contains(&cname.as_str()) && !self.ix.protocols.contains_key(&cname) {
@@ -1515,6 +1703,7 @@ impl<'a> Lcx<'a> {
                 let path = self.type_path(segs, self.sp(c.span));
                 out.push(self.rb.impl_(cg.clone(), Some(path), self_ty.clone(), assoc, xsp));
             }
+            self.ext_subst.clear();
             self.generic_names.pop();
         }
         self.generic_names.pop();
@@ -1812,7 +2001,30 @@ impl<'a> Lcx<'a> {
         let public = m.vis == Visibility::Public;
         match &m.kind {
             ItemKind::Func(f) => {
-                if let Some(func) = self.func(m, f, kind) {
+                if let Some(mut func) = self.func(m, f, kind) {
+                    // a protocol extension's method that returns `Self` by value
+                    // (`func copied() -> Self { self }`): `where Self: Sized + Clone`, so that
+                    // `dyn P` (and a class's dispatch trait, which `P` is a supertrait of)
+                    // exists, and its body can copy `self`. A class's reference (`Rc<C>`, through
+                    // the protocol's impl for references) is the `Self` it is called on.
+                    // (or that uses a class-constrained protocol's requirement with `Self`,
+                    // `class_self.rs`)
+                    if kind == FnKind::TraitItem
+                        && !m.mods.is_static
+                        && let Some(body) = &f.body
+                        && (f.ret.as_ref().is_some_and(super::mentions_self_value) || self.self_types.last().is_some_and(|p| self.uses_class_self_reqs(p, body)) || casts_to_self(body))
+                    {
+                        let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], sp), false);
+                        let clone = self.rb.trait_bound(self.rb.global_path(&["std", "clone", "Clone"], sp), false);
+                        let mut bounds = thin_vec![sized, clone];
+                        // (`x as? Self`: a downcast to the conforming type, `ts_any_cast`)
+                        if casts_to_self(body) {
+                            bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, sp) }));
+                        }
+                        let pred = self.rb.where_bound(self.rb.ty_name("Self", sp), bounds, sp);
+                        func.generics.where_clause.predicates.push(pred);
+                        func.generics.where_clause.has_where_token = true;
+                    }
                     out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public && kind != FnKind::TraitItem, sp));
                 }
             }
@@ -1894,7 +2106,7 @@ impl<'a> Lcx<'a> {
                     };
                     let owner = self.self_type_name().unwrap_or_default();
                     // a `static var` is a global cell (#241), declared with the module's globals
-                    if self.static_cell(&owner, &id.name).is_some() {
+                    if (!v.is_let || self.static_let_object(v)) && self.static_cell(&owner, &id.name).is_some() {
                         // a shared `static let` (`static let bus = Pool()`) also has a getter
                         // reading its cell, for a protocol's `static var bus: Pool { get }`
                         if v.is_let
@@ -2009,14 +2221,15 @@ impl<'a> Lcx<'a> {
         let f = FuncDecl {
             name: Ident { name: format!("ts_set_{}", prop.name), span: prop.span },
             generics: Generics::default(),
-            params: vec![Param { label: None, name: Some(param), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, span: prop.span }],
+            params: vec![Param { label: None, name: Some(param), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, sending: false, span: prop.span }],
             effects: Effects::default(),
             ret: None,
             body: Some(body),
         };
         let mut si = m.clone();
         // an object's setter writes through its cells: `&self` (#235)
-        si.mods = Modifiers { is_mutating: !self.in_class_type(), ..Default::default() };
+        // (a `static` property's setter is a static function, `T::ts_set_s(v)`)
+        si.mods = Modifiers { is_static: m.mods.is_static, is_mutating: !m.mods.is_static && !self.in_class_type(), ..Default::default() };
         // (the generated witness of a stored property is not its observer: its `self.x = v`
         // goes through the observed setter)
         let saved = if self.witness_member { self.observing.take() } else { self.observing.replace(prop.name.clone()) };
@@ -2063,7 +2276,7 @@ impl<'a> Lcx<'a> {
         if let Some(set) = &s.setter {
             let mut params = s.params.clone();
             let pname = set.param.clone().unwrap_or(Ident { name: "newValue".into(), span: set.span });
-            params.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: s.ret.clone(), default: None, variadic: false, escaping: false, autoclosure: false, span: set.span });
+            params.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: s.ret.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, sending: false, span: set.span });
             let f = FuncDecl {
                 name: Ident { name: format!("ts_subscript_set{n}"), ..kw },
                 generics: s.generics.clone(),
@@ -2298,7 +2511,7 @@ impl<'a> Lcx<'a> {
         let mut ret: Option<Box<r::Ty>> = None;
         let mut extra: ThinVec<Box<r::AssocItem>> = ThinVec::new();
         let output = |this: &mut Self, extra: &mut ThinVec<Box<r::AssocItem>>| {
-            let rt = f.ret.as_ref().map(|t| fix(t)).unwrap_or_else(|| crate::index::named_type("Void"));
+            let rt = f.ret.as_ref().map(fix).unwrap_or_else(|| crate::index::named_type("Void"));
             let ty = this.ty(&rt, TyPos::Other);
             extra.push(this.rb.assoc(
                 r::AssocItemKind::Type(Box::new(r::TyAlias {
@@ -2456,7 +2669,7 @@ impl<'a> Lcx<'a> {
                 TypeKind::Function { params, effects, .. } if params.len() <= 6 => Some((p.name.as_ref()?.name.clone(), params.len(), effects.is_async)),
                 _ => None,
             })
-            .filter(|(n, _, _)| dump.matches(&format!("Ident(Ident {{ name: {n:?}, span")).count() >= 2)
+            .filter(|(n, _, is_async)| dump.matches(&format!("Ident(Ident {{ name: {n:?}, span")).count() >= 2 || (*is_async && used_as_value(body, n)))
             .collect();
         let mut fn_params = self.fn_param_names(&init.params);
         fn_params.retain(|n| !shared.iter().any(|(s, _, _)| s == n));
@@ -2478,7 +2691,8 @@ impl<'a> Lcx<'a> {
         let mut stmts = ThinVec::new();
         for (n, arity, is_async) in &shared {
             let lsp = bsp.shrink_to_lo();
-            let helper = if *is_async { format!("ts_shared_async_fn{arity}") } else { format!("ts_shared_fn{arity}") };
+            let send = if self.sendable_fn_param(&init.params, n) { "send" } else { "shared" };
+            let helper = if *is_async { format!("ts_{send}_async_fn{arity}") } else { format!("ts_{send}_fn{arity}") };
             let v = self.rb.call_global(&["rustyswift_rt", &helper], thin_vec![self.rb.expr_ident(n, lsp)], lsp);
             stmts.push(self.rb.local(self.rb.pat_ident(n, false, lsp), None, Some(v), None, lsp));
         }
@@ -2491,6 +2705,7 @@ impl<'a> Lcx<'a> {
         // declare field locals
         for (fname, fty) in &info.fields {
             let lsp = bsp.shrink_to_lo();
+            let fty = if self.ext_subst.is_empty() { fty.clone() } else { fty.as_ref().map(|t| super::tyenv::subst(t, &self.ext_subst, None)) };
             let ty = fty.as_ref().map(|t| self.ty(t, TyPos::Other));
             let def = info.field_defaults.get(fname).map(|e| self.expr_expect(e, fty.as_ref()));
             let pat = self.rb.pat_ident(&format!("__self_{fname}"), true, lsp);
@@ -2788,6 +3003,14 @@ impl<'a> Lcx<'a> {
         let mut forward: Vec<Box<r::Fn>> = vec![];
         let mut forwardable = !core_numeric;
         let mut generic_req = false;
+        // instance requirements of a class-constrained protocol that take or return `Self`
+        // (`class_self.rs`), and the first one where `Self` cannot be yet
+        let mut class_self: Vec<super::class_self::ClassSelfReq> = vec![];
+        let mut class_self_bad: Option<rustyswift_syntax::Span> = None;
+        // a class conforms through its reference, which forwards static requirements and
+        // initializers too (`self_reqs.rs`)
+        let mut class_forwardable = !core_numeric;
+        let mut self_reqs = vec![];
         let mut preds = ThinVec::new();
         for req in &p.where_clause {
             self.requirement(req, &mut preds);
@@ -2859,9 +3082,19 @@ impl<'a> Lcx<'a> {
                         ret: Some(ty.clone()),
                         body,
                     };
-                    if let Some(func) = self.func(m, &f, FnKind::TraitItem) {
+                    let self_shape = (class_proto && !m.mods.is_static && super::mentions_self_value(ty)).then(|| super::class_self::self_shape(ty));
+                    if matches!(self_shape, Some(None)) {
+                        class_self_bad.get_or_insert(id.span);
+                    }
+                    if let Some(mut func) = self.func(m, &f, FnKind::TraitItem) {
                         if m.mods.is_static {
                             forwardable = false;
+                        }
+                        if let Some(Some(shape)) = self_shape.clone() {
+                            let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false);
+                            func.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", msp), thin_vec![sized], msp));
+                            func.generics.where_clause.has_where_token = true;
+                            class_self.push(super::class_self::ClassSelfReq { name: func.ident.name.to_string(), params: vec![], ret: shape, decl: func.clone(), span: id.span, has_default: false });
                         }
                         forward.push(func.clone());
                         items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
@@ -2879,12 +3112,22 @@ impl<'a> Lcx<'a> {
                         let f = FuncDecl {
                             name: Ident { name: format!("ts_set_{}", id.name), span: id.span },
                             generics: Generics::default(),
-                            params: vec![Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, span: id.span }],
+                            params: vec![Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, sending: false, span: id.span }],
                             effects: Effects::default(),
                             ret: None,
                             body: default_set.map(|a| a.body),
                         };
-                        if let Some(func) = self.func(&sm, &f, FnKind::TraitItem) {
+                        let sized_self = |l: &Self, func: &mut Box<r::Fn>| {
+                            let sized = l.rb.trait_bound(l.rb.global_path(&["std", "marker", "Sized"], msp), false);
+                            func.generics.where_clause.predicates.push(l.rb.where_bound(l.rb.ty_name("Self", msp), thin_vec![sized], msp));
+                            func.generics.where_clause.has_where_token = true;
+                        };
+                        if let Some(mut func) = self.func(&sm, &f, FnKind::TraitItem) {
+                            // (a `Self` property: its setters are `where Self: Sized`, and the
+                            // reference's go through the object's hidden `__ts_self___ts_set_ref_x`)
+                            if matches!(self_shape, Some(Some(_))) {
+                                sized_self(self, &mut func);
+                            }
                             forward.push(func.clone());
                             items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
                         }
@@ -2894,7 +3137,21 @@ impl<'a> Lcx<'a> {
                         rm.mods.is_mutating = false;
                         let fatal = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Ident(Ident { name: "fatalError".into(), span: id.span }, vec![]), span: id.span }), vec![]), span: id.span };
                         let rf = FuncDecl { name: Ident { name: format!("__ts_set_ref_{}", id.name), span: id.span }, body: Some(Block { stmts: vec![Stmt { kind: StmtKind::Expr(fatal), span: id.span }], span: id.span }), ..f };
-                        if let Some(func) = self.func(&rm, &rf, FnKind::TraitItem) {
+                        if let Some(mut func) = self.func(&rm, &rf, FnKind::TraitItem) {
+                            if let Some(Some(shape)) = &self_shape {
+                                sized_self(self, &mut func);
+                                let mut decl = func.clone();
+                                decl.body = None;
+                                let pn = rf.params[0].name.as_ref().map_or("newValue".to_string(), |n| n.name.clone());
+                                class_self.push(super::class_self::ClassSelfReq {
+                                    name: func.ident.name.to_string(),
+                                    params: vec![(pn, shape.clone())],
+                                    ret: super::class_self::SelfShape::No,
+                                    decl,
+                                    span: id.span,
+                                    has_default: false,
+                                });
+                            }
                             forward.push(func.clone());
                             items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
                         }
@@ -2916,11 +3173,34 @@ impl<'a> Lcx<'a> {
                         // Self`) is left out of `dyn P` the same way, so `any P` still exists, as
                         // in Swift (the member is then not called on an existential)
                         let sig = || f.params.iter().map(|p| &p.ty).chain(&f.ret);
+                        if class_proto && !m.mods.is_static && sig().any(super::mentions_self_value) {
+                            let params: Option<Vec<super::class_self::SelfShape>> = f.params.iter().map(|q| super::class_self::self_shape(&q.ty)).collect();
+                            let ret = f.ret.as_ref().map_or(Some(super::class_self::SelfShape::No), super::class_self::self_shape);
+                            let names: Vec<String> = func.sig.decl.inputs.iter().filter(|q| !q.is_self()).filter_map(|q| match &q.pat.kind {
+                                r::PatKind::Ident(_, id, _) => Some(id.name.to_string()),
+                                _ => None,
+                            }).collect();
+                            match (params, ret) {
+                                (Some(ps), Some(ret)) if names.len() == ps.len() => {
+                                    // (a `throws` one returns a `Result`)
+                                    let ret = if f.effects.throws.is_some() && ret.has_self() { super::class_self::SelfShape::Result(Box::new(ret)) } else { ret };
+                                    class_self.push(super::class_self::ClassSelfReq { name: func.ident.name.to_string(), params: names.into_iter().zip(ps).collect(), ret, decl: func.clone(), span: f.name.span, has_default: false });
+                                }
+                                _ => {
+                                    class_self_bad.get_or_insert(f.name.span);
+                                }
+                            }
+                        }
                         if (m.mods.is_static && f.body.is_some() && sig().any(super::mentions_self)) || (!m.mods.is_static && sig().any(super::mentions_self_value)) {
                             let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false);
                             let pred = self.rb.where_bound(self.rb.ty_name("Self", msp), thin_vec![sized], msp);
                             func.generics.where_clause.predicates.push(pred);
                             func.generics.where_clause.has_where_token = true;
+                        }
+                        if let Some(q) = class_self.last_mut()
+                            && q.name == func.ident.name.as_str()
+                        {
+                            q.decl = func.clone();
                         }
                         if m.mods.is_static {
                             forwardable = false;
@@ -2929,6 +3209,20 @@ impl<'a> Lcx<'a> {
                         // existential (`Rc<dyn P>`, `any P`)
                         if !f.generics.params.is_empty() {
                             generic_req = true;
+                        }
+                        // a result with `Self`: a class's object has no witness of its own
+                        // (`self_reqs.rs`)
+                        if !class_proto && f.generics.params.is_empty() && f.ret.as_ref().is_some_and(super::mentions_self_value) && !f.params.iter().any(|q| super::mentions_self(&q.ty)) {
+                            self_reqs.push(super::self_reqs::SelfReq {
+                                name: func.ident.name.to_string(),
+                                is_static: m.mods.is_static,
+                                is_init: false,
+                                plain_self: f.ret.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::SelfType)),
+                                optional: f.ret.as_ref().is_some_and(|t| matches!(&t.kind, TypeKind::Optional(w) if matches!(w.kind, TypeKind::SelfType))),
+                                any_ok: !m.mods.is_static && f.effects.throws.is_none() && !f.effects.is_async && f.ret.as_ref().is_some_and(|t| matches!(&t.kind, TypeKind::SelfType) || matches!(&t.kind, TypeKind::Optional(w) if matches!(w.kind, TypeKind::SelfType))),
+                                decl: func.clone(),
+                                span: f.name.span,
+                            });
                         }
                         forward.push(func.clone());
                         items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
@@ -2941,9 +3235,31 @@ impl<'a> Lcx<'a> {
                     strip_param_mut(&mut params);
                     let self_ty = self.rb.ty_name("Self", msp);
                     let ret = if i.failable { self.rb.ty_global_generic(&["std", "option", "Option"], thin_vec![self_ty], msp) } else { self_ty };
+                    // a throwing or `async` requirement has its witnesses' signature:
+                    // `Result<Self, E>`, `async fn`
+                    let ret = if i.effects.throws.is_some() { self.result_ty(ret, &i.effects, msp) } else { ret };
                     let id = self.rb.ident(&crate::index::init_mangled(i), self.sp(i.kw_span));
                     let g = self.rb.generics(ThinVec::new(), ThinVec::new(), msp);
-                    let f = self.rb.fn_(id, g, params, Some(ret), None, false, msp);
+                    let mut f = self.rb.fn_(id, g, params, Some(ret), None, i.effects.is_async, msp);
+                    // (`Option<Self>`, `Result<Self, E>` and a future of `Self` need a sized `Self`)
+                    if i.failable || i.effects.throws.is_some() || i.effects.is_async {
+                        let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false);
+                        f.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", msp), thin_vec![sized], msp));
+                        f.generics.where_clause.has_where_token = true;
+                    }
+                    if !class_proto && i.generics.params.is_empty() && !i.params.iter().any(|q| super::mentions_self(&q.ty)) {
+                        self_reqs.push(super::self_reqs::SelfReq {
+                            name: f.ident.name.to_string(),
+                            is_static: true,
+                            is_init: true,
+                            plain_self: !i.failable,
+                            optional: i.failable,
+                            any_ok: false,
+                            decl: f.clone(),
+                            span: i.kw_span,
+                        });
+                    }
+                    forward.push(f.clone());
                     items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, msp));
                 }
                 // `subscript(i: Int) -> Cell { get set }` → supertraits
@@ -2955,6 +3271,7 @@ impl<'a> Lcx<'a> {
                         continue;
                     }
                     forwardable = false;
+                    class_forwardable = false;
                     // (the protocol's associated types as `<Self as P>::Value`: a supertrait bound
                     // that names `Self::Value` asks rustc for the supertraits it is computing, and
                     // `SubscriptGet` has a `Value` of its own)
@@ -3052,9 +3369,77 @@ impl<'a> Lcx<'a> {
             items.extend(lowered);
         }
         self.self_types.pop();
+        self.self_req_trait_items(&p.name.name, self_reqs, it.vis == Visibility::Public, &mut items);
+        // a protocol whose `any P` exists although it has static or initializer requirements:
+        // those are `where Self: Sized`, not part of `dyn P` (they are called on a metatype)
+        let existential = self.existential_protos.contains(&p.name.name);
+        // a protocol a class of a hierarchy conforms to: its type members are `where Self:
+        // Sized` too (`P` is a supertrait of the class's dispatch trait), and the hierarchy's
+        // conformances implement the static ones (`hier.rs`, `hier_static_reqs`)
+        let hier_conformed = !class_proto && self.ix.classes.keys().any(|c| self.in_hierarchy(c) && self.ix.owners_for(c).contains(&p.name.name));
+        if hier_conformed {
+            let inits: Vec<String> = self.ix.inits.get(&p.name.name).map(|v| v.iter().map(|f| f.mangled.clone()).collect()).unwrap_or_default();
+            let statics: Vec<Box<r::Fn>> = items
+                .iter()
+                .filter_map(|a| match &a.kind {
+                    r::AssocItemKind::Fn(f) if !f.sig.decl.has_self() && !inits.contains(&f.ident.name.to_string()) && !f.ident.name.as_str().starts_with("__ts_") && f.body.is_none() => Some(f.clone()),
+                    _ => None,
+                })
+                .collect();
+            if !statics.is_empty() {
+                self.proto_static_reqs.insert(p.name.name.clone(), statics);
+            }
+        }
+        if existential || (hier_conformed && self.proto_static_reqs.contains_key(&p.name.name)) {
+            let mut statics: Vec<String> = vec![];
+            for a in items.iter_mut() {
+                let r::AssocItemKind::Fn(f) = &mut a.kind else { continue };
+                if f.sig.decl.has_self() {
+                    continue;
+                }
+                statics.push(format!("Self::{}(", f.ident.name));
+                let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], f.sig.span), false);
+                f.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", f.sig.span), thin_vec![sized], f.sig.span));
+                f.generics.where_clause.has_where_token = true;
+            }
+            // a default that calls one of them (`"\(Self.kind) \(name)"` in an extension) needs
+            // a sized `Self` too: it is not part of `dyn P` either
+            for a in items.iter_mut() {
+                let text = rustc_ast_pretty::pprust::assoc_item_to_string(a);
+                let r::AssocItemKind::Fn(f) = &mut a.kind else { continue };
+                if !f.sig.decl.has_self() || f.body.is_none() || !statics.iter().any(|s| text.contains(s.as_str())) {
+                    continue;
+                }
+                let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], f.sig.span), false);
+                f.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", f.sig.span), thin_vec![sized], f.sig.span));
+                f.generics.where_clause.has_where_token = true;
+            }
+        }
         // `[any P]` is `Vec<Box<dyn P>>`: Swift copies such values, so `Box<dyn P>` is `Clone`
         // through a hidden supertrait every conformer gets from a blanket impl (#123, #201)
-        let clone_glue = !class_proto && forwardable && !generic_req && self.clone_protos.contains(&p.name.name);
+        let clone_glue = !class_proto && (forwardable || existential) && !generic_req && self.clone_protos.contains(&p.name.name);
+        // (then `Self` is not `Clone` in the trait: a default outside `dyn P` (`where Self: Sized`)
+        // that copies `self`, `func merged(with: Self) -> Self { self }`, says it is, as every
+        // conformer is)
+        if clone_glue {
+            for a in items.iter_mut() {
+                let r::AssocItemKind::Fn(f) = &mut a.kind else { continue };
+                // (not the hidden witnesses, `__ts_rc_duplicate`, which a class's `Rc` forwards to)
+                // (nor static members, which have no `self` to copy)
+                if f.body.is_none() || f.ident.name.as_str().starts_with("__ts_") || !f.sig.decl.inputs.first().is_some_and(|p| p.is_self()) {
+                    continue;
+                }
+                let sized_self = f.generics.where_clause.predicates.iter().any(|w| {
+                    matches!(&w.kind, r::WherePredicateKind::BoundPredicate(b) if rustc_ast_pretty::pprust::ty_to_string(&b.bounded_ty) == "Self"
+                        && b.bounds.iter().any(|x| matches!(x, r::GenericBound::Trait(t) if t.trait_ref.path.segments.last().is_some_and(|s| s.ident.name.as_str() == "Sized"))))
+                });
+                if sized_self {
+                    let sp_ = f.sig.span;
+                    let clone = self.rb.trait_bound(self.rb.global_path(&["std", "clone", "Clone"], sp_), false);
+                    f.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", sp_), thin_vec![clone], sp_));
+                }
+            }
+        }
         let mut bounds = bounds;
         bounds.extend(subscript_bounds);
         let pub_ = if it.vis == Visibility::Public { "pub " } else { "" };
@@ -3062,20 +3447,133 @@ impl<'a> Lcx<'a> {
         if clone_glue {
             bounds.push(self.rb.trait_bound(self.rb.path(&[&glue_name], sp), false));
         }
+        // `any P.Type` (`exist_meta.rs`)
+        let (mut metas, stat_decls, stat_impls) = if existential && clone_glue { self.existential_meta_items(&p.name.name, &items, it.vis == Visibility::Public, sp) } else { (ThinVec::new(), String::new(), String::new()) };
+        // (an extension's instance member reads its type's static members through a hidden
+        // supertrait: `exist_meta.rs`, `existential_self_static`)
+        if !stat_decls.is_empty() {
+            let pn = &p.name.name;
+            let src = format!(
+                "#[doc(hidden)] #[allow(non_camel_case_types, non_snake_case)] {pub_}trait __TsStat_{pn} {{ {stat_decls} }}\n\
+                 #[allow(non_snake_case)] impl<__T: {pn}> __TsStat_{pn} for __T {{ {stat_impls} }}\n"
+            );
+            let stat = crate::tokens::parse_items(&self.sess.psess, &src, sp);
+            if stat.len() != 2 {
+                self.err(p.name.span, "internal error: could not build the static member support for `any` values of this protocol");
+            }
+            metas.extend(stat);
+            bounds.push(self.rb.trait_bound(self.rb.path(&[&format!("__TsStat_{pn}")], sp), false));
+        }
+        // (the metatype of a hierarchy's dynamic class, `exist_meta.rs`)
+        if existential && clone_glue && self.existential_meta_has_classes(&p.name.name) {
+            let pn = &p.name.name;
+            // (and the `any P` of an object made through the metatype, as its own class's
+            // reference: `__ts_any_P`, overridden by each object of a hierarchy)
+            let src = format!(
+                "trait X {{ #[doc(hidden)] fn __ts_meta_dyn_{pn}(&self) -> ::std::option::Option<::std::rc::Rc<dyn __TsMeta_{pn}>> where Self: 'static {{ ::std::option::Option::None }} \
+                 #[doc(hidden)] fn __ts_any_{pn}(self: ::std::rc::Rc<Self>) -> ::std::option::Option<::std::boxed::Box<dyn {pn}>> where Self: 'static {{ ::std::option::Option::None }} }}"
+            );
+            for parsed in crate::tokens::parse_items(&self.sess.psess, &src, sp) {
+                if let r::ItemKind::Trait(t) = parsed.kind {
+                    items.extend(t.items);
+                }
+            }
+        }
+        // (the value's conformances, for a dynamic cast to another protocol: `dyn_cast.rs`,
+        // `conformance_items`)
+        if clone_glue && self.conformance_glue {
+            let src = "trait X { #[doc(hidden)] fn __ts_conforms(&self, __p: &str) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> where Self: 'static { ::std::option::Option::None } }";
+            for parsed in crate::tokens::parse_items(&self.sess.psess, src, sp) {
+                if let r::ItemKind::Trait(t) = parsed.kind {
+                    items.extend(t.items);
+                }
+            }
+        }
         let name = self.ident(&p.name);
+        // (`class_self.rs`: each one's hidden `__ts_self_m`, which the references forward too)
+        if class_self_bad.is_none() && !class_self.is_empty() {
+            for q in class_self.iter_mut() {
+                if let Some(h) = self.class_self_hidden(q, sp) {
+                    forward.push(h.clone());
+                    items.push(self.rb.assoc(r::AssocItemKind::Fn(h), false, sp));
+                }
+                // a protocol extension's implementation: `__ts_default_m`, called on the
+                // reference of a class without a witness of its own (`class_self_impls`); the
+                // requirement itself has none, every impl has its own
+                if q.decl.body.is_some() {
+                    let mut d = q.decl.clone();
+                    d.ident = rustc_span::Ident::from_str_and_span(&format!("__ts_default_{}", q.name), d.ident.span);
+                    let dsp = d.sig.span;
+                    // (`Self` is a reference: copied, compared with `===`)
+                    let clone = self.rb.trait_bound(self.rb.global_path(&["std", "clone", "Clone"], dsp), false);
+                    let oref = self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "ObjectRef"], dsp), false);
+                    d.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", dsp), thin_vec![clone, oref], dsp));
+                    items.push(self.rb.assoc(r::AssocItemKind::Fn(d), false, sp));
+                    for a in items.iter_mut() {
+                        if let r::AssocItemKind::Fn(f) = &mut a.kind
+                            && f.ident.name.as_str() == q.name
+                        {
+                            f.body = None;
+                        }
+                    }
+                    q.decl.body = None;
+                    q.has_default = true;
+                }
+            }
+            self.class_self_reqs.insert(p.name.name.clone(), class_self);
+        }
         let mut out = thin_vec![self.rb.trait_(name, generics, bounds, items, it.vis == Visibility::Public, sp)];
         if clone_glue {
             let pn = &p.name.name;
+            // (`type(of: x)` of an `any P`: its metatype)
+            let (meta_decl, meta_impl) = if existential {
+                (
+                    format!("fn __ts_meta_{pn}(&self) -> ::std::rc::Rc<dyn __TsMeta_{pn}> where Self: 'static;"),
+                    if self.existential_meta_has_classes(pn) {
+                        // (a class of a hierarchy: the dynamic class's, `__ts_meta_dyn_P`)
+                        format!("fn __ts_meta_{pn}(&self) -> ::std::rc::Rc<dyn __TsMeta_{pn}> where Self: 'static {{ <__T as {pn}>::__ts_meta_dyn_{pn}(self).unwrap_or_else(|| ::std::rc::Rc::new(::rustyswift_rt::ts_metatype::<__T>())) }}")
+                    } else {
+                        format!("fn __ts_meta_{pn}(&self) -> ::std::rc::Rc<dyn __TsMeta_{pn}> where Self: 'static {{ ::std::rc::Rc::new(::rustyswift_rt::ts_metatype::<__T>()) }}")
+                    },
+                )
+            } else {
+                (String::new(), String::new())
+            };
+            // (an `Any` made from an `any P` holds the value, which answers conformance
+            // questions through `P`)
+            let to_any = if self.conformance_glue {
+                format!("::rustyswift_rt::ts_any_with_conforms(::std::clone::Clone::clone(self), |__x: &__T, __p: &str| <__T as {pn}>::__ts_conforms(__x, __p))")
+            } else {
+                "::rustyswift_rt::ts_any(::std::clone::Clone::clone(self))".to_string()
+            };
+            // (and, through the object `dyn P`: its conformances, and the `Any` of its value
+            // with the class object it may be, `__ts_object`, `object_cast_impls`)
+            let dyn_conforms = if self.conformance_glue {
+                self.object_cast_protos.insert(pn.clone());
+                format!(
+                    "#[doc(hidden)] #[allow(dead_code)] {pub_}fn __ts_dyn_conforms(&self, __p: &str) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> {{ <Self as {pn}>::__ts_conforms(self, __p) }} \
+                     #[doc(hidden)] #[allow(dead_code)] {pub_}fn __ts_dyn_to_any(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> {{ ::rustyswift_rt::ts_any_set_object(<Self as {glue_name}>::__ts_to_any_{pn}(self), <Self as {pn}>::__ts_object(self)) }}"
+                )
+            } else {
+                String::new()
+            };
             let src = format!(
-                "#[doc(hidden)] #[allow(non_camel_case_types)] {pub_}trait {glue_name} {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static; fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static; }}\n\
-                 impl<__T: {pn} + ::std::clone::Clone> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} }}\n\
-                 impl ::std::clone::Clone for ::std::boxed::Box<dyn {pn}> {{ fn clone(&self) -> Self {{ (**self).__ts_clone_{pn}() }} }}\n"
+                "#[doc(hidden)] #[allow(non_camel_case_types)] {pub_}trait {glue_name} {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static; fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static; fn __ts_to_any_{pn}(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> where Self: 'static {{ ::std::unreachable!() }} {meta_decl} }}\n\
+                 impl<__T: {pn} + ::std::clone::Clone> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} fn __ts_to_any_{pn}(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> where Self: 'static {{ {to_any} }} {meta_impl} }}\n\
+                 impl ::std::clone::Clone for ::std::boxed::Box<dyn {pn}> {{ fn clone(&self) -> Self {{ (**self).__ts_clone_{pn}() }} }}\n\
+                 impl dyn {pn} {{ #[doc(hidden)] #[allow(dead_code)] {pub_}fn __ts_dyn_any(&self) -> &dyn ::std::any::Any {{ self.__ts_as_any_{pn}() }} {dyn_conforms} }}\n"
             );
             let glue = crate::tokens::parse_items(&self.sess.psess, &src, sp);
-            if glue.len() != 3 {
+            if glue.len() != 4 {
                 self.err(p.name.span, "internal error: could not build the copy support for `any` values of this protocol");
             }
             out.extend(glue);
+            out.extend(metas);
+            // `any P` conforms to `P` where an `open` generic method erases a type parameter to
+            // it (#423, `hier.rs`)
+            if self.erased_protos.contains(&p.name.name) {
+                out.extend(self.erased_protocol_impl(&p.name.name, &forward, sp));
+            }
         }
         // `any P` (`Box<dyn P>`) is subscripted through its object (#206)
         // (an inherited associated type counts: `protocol Child: Parent` has no `dyn Child`)
@@ -3131,19 +3629,33 @@ impl<'a> Lcx<'a> {
             }
         }
         let class_conforms = self.class_conformed_protocols(false).contains(&p.name.name);
-        if !class_proto && (class_conforms || it.vis == Visibility::Public) && forwardable {
+        if !class_proto && (class_conforms || it.vis == Visibility::Public) && class_forwardable {
             // a class conforming to a protocol that is not class-constrained: `Rc<C>` conforms
             // too (for `T: P`), when every requirement can be forwarded through a shared reference.
             // A public protocol gets it for the classes of client modules too (#201)
-            if let Some(f) = self.class_conformance_forwarder(&p.name, &p.members, forward.clone(), sp, it.vis == Visibility::Public) {
-                out.push(f);
+            // `Arc<C>` for a `Sendable` class (`sendable.rs`)
+            let (rc, arc) = self.class_forwarder_references(&p.name.name);
+            for (want, reference) in [(rc, &["std", "rc", "Rc"][..]), (arc, &["std", "sync", "Arc"][..])] {
+                if want && let Some(f) = self.class_conformance_forwarder(&p.name, &p.members, forward.clone(), sp, it.vis == Visibility::Public, reference) {
+                    out.push(f);
+                }
             }
         }
-        if class_proto {
-            if forwardable && !generic_req && !has_assoc {
-                out.push(self.class_protocol_forwarder(&p.name, forward, sp, false, false));
+        if let Some(at) = class_self_bad {
+            self.err(at, format!("a requirement of class-constrained protocol '{}' with 'Self' in a function type or a dictionary's key is not supported in rustyswift yet", p.name.name));
+        } else if class_proto {
+            if forwardable {
+                // (`Arc` for a protocol that refines `Sendable`: its classes are `Sendable`)
+                let reference: &[&str] = if self.is_arc_class_protocol(&p.name.name) { &["std", "sync", "Arc"] } else { &["std", "rc", "Rc"] };
+                // a `Sendable` class that conforms is held in a `SharedObject` as an `any P`
+                let shared = !self.is_arc_class_protocol(&p.name.name)
+                    && self.sendable_classes.iter().any(|c| self.ix.owners_for(c).iter().skip(1).any(|q| *q == p.name.name));
+                if shared {
+                    out.push(self.class_protocol_forwarder(&p.name, forward.clone(), sp, false, false, &["rustyswift_rt", "SharedObject"]));
+                }
+                out.push(self.class_protocol_forwarder(&p.name, forward, sp, false, false, reference));
             } else {
-                self.err(p.name.span, "a class-constrained protocol with static requirements, initializers, generic methods or associated types is not supported yet");
+                self.err(p.name.span, "a class-constrained protocol with static requirements, initializers or subscript requirements is not supported yet");
             }
         }
         out
@@ -3194,15 +3706,66 @@ impl<'a> Lcx<'a> {
             ItemKind::Func(f) => !m.mods.is_static && f.generics.params.is_empty(),
             _ => member_ok(m),
         };
+        // an extension's method returning `Self` (`func me() -> Self`, `-> Self?`): `where Self:
+        // Sized + Clone` (`member_into_inner`), so not part of `dyn P` either
+        let self_result_ok = |m: &Item| match &m.kind {
+            ItemKind::Func(f) => !m.mods.is_static && f.generics.params.is_empty() && f.body.is_some() && !f.params.iter().any(|q| mentions_self(&q.ty)),
+            _ => false,
+        };
+        // a protocol with static or initializer requirements (or static extension members) whose
+        // existential the program uses (`any P`, or `P` as a value's type), or that is public (a
+        // client may use it): those members are `where Self: Sized`, so `any P` exists, and they
+        // are called on a metatype (`any P.Type`, `existential_metas`)
+        let statics = |p: &ProtocolDecl| {
+            let own = |ms: &[Item]| ms.iter().any(|m| m.mods.is_static || matches!(m.kind, ItemKind::Init(_)));
+            own(&p.members) || exts.iter().any(|x| type_head_name(&x.ty).as_deref() == Some(p.name.name.as_str()) && own(&x.members))
+        };
+        let public: HashSet<String> = file
+            .items
+            .iter()
+            .filter(|it| it.vis == Visibility::Public)
+            .filter_map(|it| match &it.kind {
+                ItemKind::Protocol(p) => Some(p.name.name.clone()),
+                _ => None,
+            })
+            .chain(extern_items.iter().filter_map(|it| match &it.kind {
+                ItemKind::Protocol(p) => Some(p.name.name.clone()),
+                _ => None,
+            }))
+            .collect();
+        let mut existential: HashSet<String> = HashSet::default();
+        if protos.iter().any(|p| statics(p)) {
+            let dump = format!("{:?}", file.items);
+            for p in &protos {
+                let n = &p.name.name;
+                if self.ix.class_protocols.contains(n) || !p.primary.is_empty() || !statics(p) {
+                    continue;
+                }
+                let head = format!("Type {{ kind: Path([PathSegment {{ name: Ident {{ name: {n:?}, ");
+                let used = ["Any([", "ty: Some(", "ty: ", "ret: Some(", "Array(", "Optional("].iter().any(|pre| dump.contains(&format!("{pre}{head}")));
+                if used || public.contains(n) {
+                    existential.insert(n.clone());
+                }
+            }
+        }
+        let static_ok = |m: &Item| m.mods.is_static || matches!(m.kind, ItemKind::Init(_));
         let mut set: HashSet<String> = HashSet::default();
         for p in &protos {
             let name = &p.name.name;
+            let ex = existential.contains(name);
             let mut own_exts = exts.iter().filter(|x| type_head_name(&x.ty).as_deref() == Some(name.as_str()));
+            // (an extension's default implementation of a requirement is held to the
+            // requirement's rule: `func merged(with: Self) -> Self { self }`)
+            let required = |m: &Item| {
+                matches!(&m.kind, ItemKind::Func(f) if !m.mods.is_static
+                    && p.members.iter().any(|r| matches!(&r.kind, ItemKind::Func(g) if !r.mods.is_static && g.name.name == f.name.name
+                        && param_labels(&g.params) == param_labels(&f.params))))
+            };
             if !self.ix.class_protocols.contains(name)
                 && p.primary.is_empty()
                 && p.where_clause.is_empty()
-                && p.members.iter().all(requirement_ok)
-                && own_exts.all(|x| x.where_clause.is_empty() && x.members.iter().all(member_ok))
+                && p.members.iter().all(|m| requirement_ok(m) || (ex && static_ok(m) && !matches!(&m.kind, ItemKind::Func(f) if !f.generics.params.is_empty())))
+                && own_exts.all(|x| x.where_clause.is_empty() && x.members.iter().all(|m| member_ok(m) || (required(m) && requirement_ok(m)) || self_result_ok(m) || (ex && m.mods.is_static && matches!(&m.kind, ItemKind::Func(f) if f.generics.params.is_empty()))))
             {
                 set.insert(name.clone());
             }
@@ -3227,6 +3790,7 @@ impl<'a> Lcx<'a> {
         }
         self.extern_items = extern_items;
         self.clone_protos = set;
+        self.existential_protos = existential;
     }
 
     /// `extension Int { … }` → private extension trait + impl (orphan rule).
@@ -3333,6 +3897,8 @@ impl<'a> Lcx<'a> {
         self.self_types.push(if num_ext.is_some() { "Self".to_string() } else { head.clone() });
         let saved_foreign = self.foreign_ext_depth.replace(self.self_types.len());
         let saved_head = std::mem::replace(&mut self.foreign_ext_head, type_head_name(&x.ty).unwrap_or_default());
+        let text = crate::index::text_extension_owner(it, &self.foreign_ext_head).unwrap_or_default();
+        let saved_text = std::mem::replace(&mut self.foreign_ext_text, text);
         let mut impl_generics = self.generics(&gens, vec![]);
         let self_ty = match &coll_ext {
             // `impl<__N: ::rustyswift_core::BinaryInteger> Ext for __N` (the trait of `numeric_trait_path`)
@@ -3355,6 +3921,7 @@ impl<'a> Lcx<'a> {
                 }
                 impl_generics.params.push(self.rb.generic_param(self.rb.ident("__C", sp), bounds));
                 self.collection_self = true;
+                self.collection_assoc_used = false;
                 self.rb.ty_name("__C", sp)
             }
             // `impl<Element, __S: ::rustyswift_rt::SequenceView<Element = Element>> Ext<Element> for __S`
@@ -3428,7 +3995,7 @@ impl<'a> Lcx<'a> {
                 let path = self.type_path(segs, csp);
                 out.push(self.rb.impl_(impl_generics.clone(), Some(path), self_ty.clone(), assoc, sp));
             } else if (KNOWN_PROTOCOLS.contains(&cname.as_str()) || builtin_protocol(&cname).is_some()) && !self.ix.protocols.contains_key(&cname) {
-                self.err(c.span, format!("cannot add conformance to `{cname}` for a type from another crate (Rust's orphan rule); wrap it in a struct"));
+                self.err(c.span, format!("cannot add a conformance to `{cname}` to `{}`, a type from another module; wrap it in a struct", type_head_name(&x.ty).unwrap_or_default()));
             }
         }
         // remaining members → extension trait
@@ -3515,8 +4082,18 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 }).collect();
                 // (`trait Ext: ::rustyswift_rt::BinaryInteger`: `Self` is a sized number in the signatures)
+                // (`trait Ext: ::rustyswift_rt::Collection` when a signature names `Self::Index` or
+                // `Slice<Self>`)
                 let supers = match &num_ext {
                     Some(proto) => thin_vec![self.rb.trait_bound(self.numeric_trait_path(proto, sp), false)],
+                    None if coll_ext.is_some() && self.collection_assoc_used => {
+                        thin_vec![self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "Collection"], sp), false)]
+                    }
+                    // (`trait Ext: Sized` for a concrete standard type: `init?(hex:)` returns
+                    // `Option<Self>`)
+                    None if !seq_ext && coll_ext.is_none() && matches!(head.as_str(), "Int" | "Double" | "Float" | "Bool" | "String" | "Character" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "UInt" | "Int8" | "Int16" | "Int32" | "Int64") && !self.ix.types.contains(&head) => {
+                        thin_vec![self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], sp), false)]
+                    }
                     None => ThinVec::new(),
                 };
                 out.push(self.rb.trait_(tid, trait_generics, supers, sigs, public_trait, sp));
@@ -3534,6 +4111,7 @@ impl<'a> Lcx<'a> {
         self.core_sequence_self = false;
         self.foreign_ext_depth = saved_foreign;
         self.foreign_ext_head = saved_head;
+        self.foreign_ext_text = saved_text;
         self.self_types.pop();
         self.generic_names.pop();
         out
@@ -3647,6 +4225,74 @@ impl<'a> Lcx<'a> {
     }
 }
 
+impl Lcx<'_> {
+    /// The initializer requirements of `trait_impls` that struct `sname`'s memberwise
+    /// initializer meets, as Swift's implicit initializer does (no `init` in the struct's body,
+    /// none with the requirement's labels in an extension): `init(x: Int, y: Int) { self.x = x;
+    /// self.y = y }`, with the requirement's effects.
+    fn memberwise_witnesses(&self, sname: &Ident, all_members: &[&Item], trait_impls: &[(&Type, String)]) -> Vec<(usize, Item)> {
+        let Some(info) = self.ix.structs.get(&sname.name) else { return vec![] };
+        if info.body_init || trait_impls.is_empty() {
+            return vec![];
+        }
+        let own: HashSet<String> = all_members.iter().filter_map(|m| member_key(m)).collect();
+        let mut out: Vec<(usize, Item)> = vec![];
+        for (ti, (_, pname)) in trait_impls.iter().enumerate() {
+            let mut keys: HashSet<String> = HashSet::default();
+            for o in self.ix.owners_for(pname) {
+                let Some(reqs) = self.ix.inits.get(&o) else { continue };
+                if !self.ix.protocols.contains_key(&o) {
+                    continue;
+                }
+                for f in reqs {
+                    if own.contains(&f.mangled) || !f.generics.is_empty() || !self.protocol_info(pname).is_some_and(|i| i.is_witness(&f.mangled)) || !keys.insert(f.mangled.clone()) {
+                        continue;
+                    }
+                    // the labels are the memberwise initializer's, the stored properties in
+                    // order (Swift does not leave out a defaulted one here)
+                    let mut params = vec![];
+                    for (fname, fty) in &info.fields {
+                        if info.field_defaults.contains_key(fname) && info.let_fields.contains(fname) {
+                            continue;
+                        }
+                        params.push((fname.clone(), fty.clone()));
+                    }
+                    if params.len() != f.labels.len() || params.iter().zip(&f.labels).any(|((n, t), l)| t.is_none() || l.as_deref() != Some(n.as_str())) {
+                        continue;
+                    }
+                    let params: Vec<(String, Type)> = params.into_iter().map(|(n, t)| (n, t.unwrap())).collect();
+                    let sp = sname.span;
+                    let id = |n: &str| Ident { name: n.to_string(), span: sp };
+                    let ps = params
+                        .iter()
+                        .map(|(n, t)| Param { label: Some(id(n)), name: Some(id(n)), mode: ParamMode::Owned, ty: t.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, sending: false, span: sp })
+                        .collect();
+                    let stmts = params
+                        .iter()
+                        .map(|(n, _)| {
+                            let field = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), id(n)), span: sp };
+                            let value = Expr { kind: ExprKind::Ident(id(n), vec![]), span: sp };
+                            Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Assign(AssignOp::Assign, Box::new(field), Box::new(value)), span: sp }), span: sp }
+                        })
+                        .collect();
+                    let init = InitDecl {
+                        failable: f.failable,
+                        generics: Generics::default(),
+                        params: ps,
+                        effects: Effects { is_async: f.is_async, throws: f.throws.then(|| f.throws_ty.clone().map(Box::new)), ..Default::default() },
+                        body: Some(Block { stmts, span: sp }),
+                        kw_span: sp,
+                        rust_base: None,
+                    };
+                    out.push((ti, Item { attrs: vec![], vis: Visibility::Default, mods: Default::default(), kind: ItemKind::Init(init), span: sp }));
+                }
+            }
+        }
+        out
+    }
+
+}
+
 pub fn member_key(m: &Item) -> Option<String> {
     match &m.kind {
         ItemKind::Func(f) => Some(mangle(&f.name.name, &param_labels(&f.params))),
@@ -3656,6 +4302,65 @@ pub fn member_key(m: &Item) -> Option<String> {
         },
         ItemKind::Init(i) => Some(crate::index::init_mangled(i)),
         _ => None,
+    }
+}
+
+impl Lcx<'_> {
+    /// `#[serde(skip, default = "P::__ts_codable_default_x")]` for a stored property that
+    /// decoding fills from its default value (`codable.rs`).
+    fn codable_default_attr(&mut self, attrs: &[Attribute], ty: &Ident, generics: &Generics, prop: &str) -> Option<r::Attribute> {
+        let a = attrs.iter().find(|a| a.path.len() == 1 && a.name.name == crate::codable::DEFAULT_ATTR)?;
+        let how = match a.meta.as_deref() {
+            Some([AttrArg::Path(p)]) => p.clone(),
+            _ => return None,
+        };
+        let mut path = self.ident(ty).as_str().to_string();
+        if !generics.params.is_empty() {
+            let ps: Vec<&str> = generics.params.iter().map(|p| p.name.name.as_str()).collect();
+            path = format!("{path}::<{}>", ps.join(", "));
+        }
+        let path = format!("{path}::{}", crate::codable::default_fn(prop));
+        let sp = a.span;
+        let default = AttrArg::Labeled(Ident { name: "default".into(), span: sp }, Box::new(AttrArg::Lit(AttrLit { kind: AttrLitKind::Str(path), span: sp })));
+        let id = Ident { name: "serde".into(), span: sp };
+        let serde = Attribute { name: id.clone(), path: vec![id], args: vec![], meta: Some(vec![AttrArg::Path(how), default]), call_args: None, generic_args: vec![], span: sp };
+        self.rust_attrs(std::slice::from_ref(&serde)).pop()
+    }
+
+    /// `Serialize` and `Deserialize` of a `Codable` raw-value enum: its raw value, as Swift codes
+    /// it, and Swift's error for a value with no case.
+    fn codable_raw_value_impls(&mut self, attrs: &[Attribute], name: &Ident, raw: &Type, sp: rustc_span::Span) -> Vec<Box<r::Item>> {
+        let Some(a) = attrs.iter().find(|a| a.path.len() == 1 && a.name.name == crate::codable::RAW_VALUE_ATTR) else { return vec![] };
+        let wants = |t: &str| a.meta.iter().flatten().any(|m| matches!(m, AttrArg::Path(p) if p.len() == 1 && p[0].name == t));
+        let raw_name = match &raw.kind {
+            TypeKind::Path(segs) => segs[0].name.name.clone(),
+            _ => return vec![],
+        };
+        let raw_rust = match raw_name.as_str() {
+            "String" => "::std::string::String",
+            "Character" => "char",
+            n => match super::tyenv::numeric_rust(n) {
+                Some(t) => t,
+                None => return vec![],
+            },
+        };
+        let ty = self.ident(name).as_str().to_string();
+        let shown = &name.name;
+        let mut src = String::new();
+        if wants("Serialize") {
+            src.push_str(&format!(
+                "impl ::serde::Serialize for {ty} {{ fn serialize<__S: ::serde::Serializer>(&self, s: __S) -> ::std::result::Result<__S::Ok, __S::Error> {{ ::serde::Serialize::serialize(&self.rawValue(), s) }} }}"
+            ));
+        }
+        if wants("Deserialize") {
+            src.push_str(&format!(
+                "impl<'de> ::serde::Deserialize<'de> for {ty} {{ fn deserialize<__D: ::serde::Deserializer<'de>>(d: __D) -> ::std::result::Result<Self, __D::Error> {{ \
+                 let raw: {raw_rust} = ::serde::Deserialize::deserialize(d)?; \
+                 let shown = ::std::format!(\"{{}}\", raw); \
+                 Self::init__rawValue(raw).ok_or_else(|| <__D::Error as ::serde::de::Error>::custom(::std::format!(\"Cannot initialize {shown} from invalid {raw_name} value {{}}\", shown))) }} }}"
+            ));
+        }
+        crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect()
     }
 }
 
@@ -3760,7 +4465,7 @@ pub fn replace_self(t: &Type, with: &Type) -> Type {
 }
 
 /// A declaration without a body (a protocol requirement) cannot have `mut` parameter patterns.
-fn strip_param_mut(params: &mut ThinVec<r::Param>) {
+pub(super) fn strip_param_mut(params: &mut ThinVec<r::Param>) {
     for p in params.iter_mut() {
         if let r::PatKind::Ident(mode, ..) = &mut p.pat.kind {
             mode.1 = r::Mutability::Not;
@@ -3769,6 +4474,11 @@ fn strip_param_mut(params: &mut ThinVec<r::Param>) {
 }
 
 impl<'a> Lcx<'a> {
+    /// Is `name` the `Index` of a collection of the program (the type of its `startIndex`)?
+    fn is_collection_index(&self, name: &str) -> bool {
+        self.ix.member_types.values().any(|m| m.get("startIndex").and_then(type_head_name).is_some_and(|t| t == name))
+    }
+
     /// The `==` and `<` a conformance to the core's `Strideable` gives a type that does not
     /// declare them, as Swift's `extension Strideable` does: `x == y` is
     /// `x.distance(to: copy y) == 0` and `x < y` is `x.distance(to: copy y) > 0`. (A blanket
@@ -3783,7 +4493,7 @@ impl<'a> Lcx<'a> {
         let id = |n: &str| Ident { name: n.to_string(), span };
         let e = |kind: ExprKind| Expr { kind, span };
         let self_ty = Type { kind: TypeKind::SelfType, span };
-        let param = |n: &str| Param { label: None, name: Some(id(n)), mode: ParamMode::Borrowing, ty: self_ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, span };
+        let param = |n: &str| Param { label: None, name: Some(id(n)), mode: ParamMode::Borrowing, ty: self_ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, sending: false, span };
         [("==", BinOp::Eq), ("<", BinOp::Gt)]
             .into_iter()
             .filter(|(op, _)| !declared(op))
@@ -3883,6 +4593,12 @@ pub(super) fn bind_assoc(req: &Type, wit: &Type, assoc: &str) -> Option<Type> {
     match (&req.kind, &wit.kind) {
         (TypeKind::Path(rs), _) if rs.iter().map(|s| s.name.name.as_str()).collect::<Vec<_>>() == ["Self", assoc] || (rs.len() == 1 && rs[0].name.name == assoc && rs[0].generic_args.is_empty()) => {
             Some(wit.clone())
+        }
+        // `T.Type` against a class's metatype (`Doc.Type`, `meta.rs`): `T` is `Doc`
+        (TypeKind::Path(rs), TypeKind::Path(ws))
+            if rs.len() == 2 && ws.len() == 2 && rs[0].name.name == assoc && rs[0].generic_args.is_empty() && rs[1].name.name == "Type" && ws[1].name.name == "Type" =>
+        {
+            Some(Type { kind: TypeKind::Path(vec![ws[0].clone()]), span: wit.span })
         }
         (TypeKind::Optional(a), TypeKind::Optional(b)) | (TypeKind::Array(a), TypeKind::Array(b)) => bind_assoc(a, b, assoc),
         (TypeKind::Dictionary(k1, v1), TypeKind::Dictionary(k2, v2)) => bind_assoc(k1, k2, assoc).or_else(|| bind_assoc(v1, v2, assoc)),
@@ -4007,6 +4723,22 @@ fn copied_in(b: &Block, name: &str) -> bool {
         !found
     });
     found
+}
+
+/// Whether `b` uses `name` other than by calling it (`self.op = op`, `ops.append(op)`,
+/// `return op`): an `@escaping` async parameter used so is shared from the start
+/// (`ts_shared_async_fn<N>`), since a stored async closure is an `Rc` (`ty.rs`).
+fn used_as_value(b: &Block, name: &str) -> bool {
+    let (mut uses, mut calls) = (0, 0);
+    super::class::walk_block(b, &mut |e| {
+        match &e.kind {
+            ExprKind::Ident(id, _) if id.name == name => uses += 1,
+            ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Ident(id, _) if id.name == name) => calls += 1,
+            _ => {}
+        }
+        true
+    });
+    uses > calls
 }
 
 /// Whether a closure in `b` (at any depth) uses `name`.
@@ -4164,6 +4896,27 @@ enum FieldHash {
     Unordered,
 }
 
+/// How a value of type `t` is hashed in a synthesized `Hashable` conformance
+/// (at any depth: `[Double]?` holds floats, `[String: Set<Int>]` sets)
+fn field_hash_kind(t: &Type) -> FieldHash {
+    let parts: Vec<&Type> = match &t.kind {
+        TypeKind::Optional(i) | TypeKind::Array(i) => vec![&**i],
+        TypeKind::Dictionary(k, v) => vec![&**k, &**v],
+        TypeKind::Path(segs) => segs.last().map(|s| s.generic_args.iter().collect()).unwrap_or_default(),
+        _ => vec![],
+    };
+    let own = match (&t.kind, type_head_name(t).as_deref()) {
+        (_, Some("Double" | "Float" | "Float32" | "Float64")) => FieldHash::Float,
+        (TypeKind::Dictionary(..), _) | (_, Some("Set" | "Dictionary")) => FieldHash::Unordered,
+        _ => FieldHash::Plain,
+    };
+    parts.into_iter().map(field_hash_kind).chain([own]).fold(FieldHash::Plain, |a, b| match (a, b) {
+        (FieldHash::Float, _) | (_, FieldHash::Float) => FieldHash::Float,
+        (FieldHash::Unordered, _) | (_, FieldHash::Unordered) => FieldHash::Unordered,
+        _ => FieldHash::Plain,
+    })
+}
+
 /// Is `t` the path `n.Element`?
 fn is_elem_path(t: &Type, n: &str) -> bool {
     matches!(&t.kind, TypeKind::Path(s) if s.len() == 2 && s[0].name.name == n && s[1].name.name == "Element" && s[0].generic_args.is_empty() && s[1].generic_args.is_empty())
@@ -4172,4 +4925,9 @@ fn is_elem_path(t: &Type, n: &str) -> bool {
 /// `~Copyable`, as a generic parameter's bound.
 fn suppresses_copyable(b: &Type) -> bool {
     matches!(&b.kind, TypeKind::Suppressed(inner) if type_head_name(inner).as_deref() == Some("Copyable"))
+}
+
+/// Does a body cast to `Self` (`x as? Self`, `x is Self`, `x as! Self`)?
+fn casts_to_self(body: &rustyswift_syntax::ast::Block) -> bool {
+    !super::class::walk_block(body, &mut |e| !matches!(&e.kind, ExprKind::Cast(_, _, t) if matches!(t.kind, TypeKind::SelfType)))
 }

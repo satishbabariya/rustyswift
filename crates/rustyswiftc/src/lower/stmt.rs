@@ -34,6 +34,18 @@ impl<'a> Lcx<'a> {
         let f = self.fcx();
         let scope = DeferScope { blocks: vec![], breakables: f.breakables.len(), dos: f.do_labels.len() };
         f.defers.push(scope);
+        // two `let`s of one name in one scope: Swift's error (Rust would shadow); once per
+        // declaration, as a block can be lowered more than once
+        for d in super::redeclared_vars(stmts.iter().filter_map(|s| match &s.kind {
+            StmtKind::Item(it) => Some(&**it),
+            _ => None,
+        })) {
+            if !self.diags.iter().any(|e| e.span == d.span && e.message == d.message) {
+                self.diags.push(d);
+            }
+        }
+        // the variables escaping closures share (`boxes.rs`)
+        self.find_boxed_vars(stmts);
         for (i, s) in stmts.iter().enumerate() {
             // a nested function the rest of the block returns (`return next`, or `next` as the
             // last expression): it escapes, so its closure owns what it captures
@@ -45,6 +57,17 @@ impl<'a> Lcx<'a> {
                 let rest = &stmts[i + 1..];
                 let returned = rest.iter().any(|r| matches!(&r.kind, StmtKind::Return(Some(e)) if is_name(e)))
                     || rest.last().is_some_and(|r| matches!(&r.kind, StmtKind::Expr(e) if is_name(e)));
+                // one a task the rest of the block starts uses: its closure owns what it
+                // captures too, as the task outlives the block's borrows
+                if !returned && used_in_task(n, rest) && self.capturing_nested_func(f, item.span).is_some() {
+                    self.fcx().task_nested_fns.insert(n.to_string());
+                    self.closure_escaping = true;
+                    self.closure_copies_all = true;
+                    self.stmt_into(s, out);
+                    self.closure_escaping = false;
+                    self.closure_copies_all = false;
+                    continue;
+                }
                 if returned {
                     self.returned_nested_fn = Some(n.to_string());
                     self.stmt_into(s, out);
@@ -64,6 +87,14 @@ impl<'a> Lcx<'a> {
                     continue;
                 }
             }
+            // `let work = { … }` that a task the rest of the block starts captures: the
+            // closure must own what it captures, as the task outlives the block's borrows
+            if self.closure_for_task(s, &stmts[i + 1..]) {
+                self.closure_escaping = true;
+                self.stmt_into(s, out);
+                self.closure_escaping = false;
+                continue;
+            }
             self.stmt_into(s, out);
         }
         let scope = self.fcx().defers.pop().unwrap_or_default();
@@ -74,6 +105,22 @@ impl<'a> Lcx<'a> {
                 out.push(self.rb.semi(self.rb.block_expr(blk, None)));
             }
         }
+    }
+
+    /// Is `s` `let x = { … }` (a closure literal without a type annotation, so not boxed) that
+    /// reads a local of the enclosing function, while a task body in `rest` (`Task { }`,
+    /// `Task.detached { }`, `group.addTask { }`) uses `x`? The task takes a copy of `x`
+    /// (`copies.rs`), which must not borrow the function's locals.
+    fn closure_for_task(&self, s: &Stmt, rest: &[Stmt]) -> bool {
+        let StmtKind::Item(item) = &s.kind else { return false };
+        let ItemKind::Var(v) = &item.kind else { return false };
+        let (PatternKind::Ident(x), None, Some(Expr { kind: ExprKind::Closure(c), .. })) = (&v.pattern.kind, &v.ty, &v.init) else { return false };
+        let Some(locals) = self.fns.last().map(|f| &f.locals) else { return false };
+        let reads_local = !super::class::walk_block(&c.body, &mut |e| !matches!(&e.kind, ExprKind::Ident(id, g) if g.is_empty() && locals.contains(&id.name)));
+        if !reads_local {
+            return false;
+        }
+        used_in_task(&x.name, rest)
     }
 
     /// The deferred blocks an exit runs: those of every scope `leaves` selects, innermost first.
@@ -113,299 +160,393 @@ impl<'a> Lcx<'a> {
         let sp = self.sp(s.span);
         match &s.kind {
             StmtKind::Item(item) => self.local_item(item, out),
-            StmtKind::Expr(e) => {
-                let v = match &e.kind {
-                    ExprKind::If(i) => self.if_expr(i, false, None, self.sp(e.span)),
-                    ExprKind::Switch(sw) => self.switch(sw, false, None, None, self.sp(e.span)),
-                    _ => self.expr(e),
-                };
-                let v = self.discarded_set_insert(e, v);
-                out.push(self.rb.semi(v));
-            }
-            StmtKind::Return(v) => {
-                let e = self.return_expr(v.as_ref(), sp);
-                out.push(self.rb.semi(e));
-            }
-            StmtKind::Throw(e) => {
-                let v = self.throw_expr(e, sp);
-                out.push(self.rb.semi(v));
-            }
-            StmtKind::Break(label) => {
-                if let Some(e) = self.break_expr(label.as_ref(), false, sp) {
-                    out.push(self.rb.semi(e));
-                }
-            }
-            StmtKind::Continue(label) => {
-                if let Some(e) = self.break_expr(label.as_ref(), true, sp) {
-                    out.push(self.rb.semi(e));
-                }
-            }
+            StmtKind::Expr(_) => self.stmt_kind_expr(s, out, sp),
+            StmtKind::Return(_) => self.stmt_kind_return(s, out, sp),
+            StmtKind::Throw(_) => self.stmt_kind_throw(s, out, sp),
+            StmtKind::Break(_) => self.stmt_kind_break(s, out, sp),
+            StmtKind::Continue(_) => self.stmt_kind_continue(s, out, sp),
             StmtKind::Guard { conds, else_block } => self.guard(conds, else_block, out, sp),
-            StmtKind::While { label, conds, body } => {
-                let label = label.as_ref().map(|l| l.name.clone()).or_else(|| self.pending_label.take());
-                let rl = self.loop_label(label.as_deref());
-                // `while true { … }` is Rust's `loop`, so a function ending in one whose exits all
-                // `return` type-checks (Swift knows it never falls through, #148)
-                let forever = matches!(conds.as_slice(), [Condition::Expr(Expr { kind: ExprKind::Bool(true), .. })]);
-                let cond = if forever { None } else { Some(self.conditions(conds, sp)) };
-                self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rl.clone(), kind: BreakKind::Loop });
-                let body = self.block(body);
-                self.fcx().breakables.pop();
-                let w = match cond {
-                    Some(cond) => self.rb.while_(cond, body, Some(&rl), sp),
-                    None => self.rb.loop_(body, Some(&rl), sp),
-                };
-                out.push(self.rb.semi(w));
+            StmtKind::While { label: _, conds: _, body: _ } => self.stmt_kind_while(s, out, sp),
+            StmtKind::Repeat { label: _, body: _, cond: _ } => self.stmt_kind_repeat(s, out, sp),
+            StmtKind::For { label: _, is_case: _, is_await: _, pattern: _, seq: _, where_clause: _, body: _ } => self.stmt_kind_for(s, out, sp),
+            StmtKind::Do { body: _, catches: _ } => self.stmt_kind_do(s, out, sp),
+            StmtKind::Fallthrough => self.err(s.span, "`fallthrough` is only allowed as the last statement of a `switch` case"),
+            StmtKind::Defer(_) => self.stmt_kind_defer(s),
+            StmtKind::Labeled(_, _) => self.stmt_kind_labeled(s, out, sp),
+        }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn stmt_kind_expr(&mut self, s: &Stmt, out: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) {
+        let StmtKind::Expr(e) = &s.kind else { unreachable!() };
+        let v = match &e.kind {
+            ExprKind::If(i) => self.if_expr(i, false, None, self.sp(e.span)),
+            ExprKind::Switch(sw) => self.switch(sw, false, None, None, self.sp(e.span)),
+            _ => self.expr(e),
+        };
+        let v = self.discarded_set_insert(e, v);
+        out.push(self.rb.semi(v));
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn stmt_kind_return(&mut self, s: &Stmt, out: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) {
+        let StmtKind::Return(v) = &s.kind else { unreachable!() };
+        // a task body's value, for region isolation's message (`region.rs`)
+        if let Some(x) = v
+            && self.region_ret.last().is_some_and(|(d, t)| *d == self.fns.len() && t.is_none())
+        {
+            let t = self.type_of(x);
+            if let Some(slot) = self.region_ret.last_mut() {
+                slot.1 = t;
             }
-            StmtKind::Repeat { label, body, cond } => {
-                // 'l: loop { 'b: { body } if !(cond) { break 'l; } }
-                let label = label.as_ref().map(|l| l.name.clone()).or_else(|| self.pending_label.take());
-                let rl = self.loop_label(label.as_deref());
-                let bl = format!("{rl}_body");
-                self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rl.clone(), kind: BreakKind::Repeat { body_label: bl.clone() } });
-                let body = self.block(body);
-                self.fcx().breakables.pop();
-                let c = self.expr(cond);
-                let csp = c.span;
-                let not = self.rb.not(c, csp);
-                let brk = self.rb.break_(Some(&rl), None, csp);
-                let exit = self.rb.if_(not, self.rb.block(thin_vec![self.rb.semi(brk)], csp), None, csp);
-                let inner = self.rb.block_expr(body, Some(&bl));
-                let lb = self.rb.block(thin_vec![self.rb.semi(inner), self.rb.semi(exit)], sp);
-                let l = self.rb.loop_(lb, Some(&rl), sp);
-                out.push(self.rb.semi(l));
+        }
+        let e = self.return_expr(v.as_ref(), sp);
+        out.push(self.rb.semi(e));
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn stmt_kind_throw(&mut self, s: &Stmt, out: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) {
+        let StmtKind::Throw(e) = &s.kind else { unreachable!() };
+        let v = self.throw_expr(e, sp);
+        out.push(self.rb.semi(v));
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn stmt_kind_break(&mut self, s: &Stmt, out: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) {
+        let StmtKind::Break(label) = &s.kind else { unreachable!() };
+        if let Some(e) = self.break_expr(label.as_ref(), false, sp) {
+            out.push(self.rb.semi(e));
+        }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn stmt_kind_continue(&mut self, s: &Stmt, out: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) {
+        let StmtKind::Continue(label) = &s.kind else { unreachable!() };
+        if let Some(e) = self.break_expr(label.as_ref(), true, sp) {
+            out.push(self.rb.semi(e));
+        }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn stmt_kind_while(&mut self, s: &Stmt, out: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) {
+        let StmtKind::While { label, conds, body } = &s.kind else { unreachable!() };
+        let label = label.as_ref().map(|l| l.name.clone()).or_else(|| self.pending_label.take());
+        let rl = self.loop_label(label.as_deref());
+        // `while true { … }` is Rust's `loop`, so a function ending in one whose exits all
+        // `return` type-checks (Swift knows it never falls through, #148)
+        let forever = matches!(conds.as_slice(), [Condition::Expr(Expr { kind: ExprKind::Bool(true), .. })]);
+        let cond = if forever { None } else { Some(self.conditions(conds, sp)) };
+        self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rl.clone(), kind: BreakKind::Loop });
+        let body = self.block(body);
+        self.fcx().breakables.pop();
+        let w = match cond {
+            Some(cond) => self.rb.while_(cond, body, Some(&rl), sp),
+            None => self.rb.loop_(body, Some(&rl), sp),
+        };
+        out.push(self.rb.semi(w));
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn stmt_kind_repeat(&mut self, s: &Stmt, out: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) {
+        let StmtKind::Repeat { label, body, cond } = &s.kind else { unreachable!() };
+        // 'l: loop { 'b: { body } if !(cond) { break 'l; } }
+        let label = label.as_ref().map(|l| l.name.clone()).or_else(|| self.pending_label.take());
+        let rl = self.loop_label(label.as_deref());
+        let bl = format!("{rl}_body");
+        self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rl.clone(), kind: BreakKind::Repeat { body_label: bl.clone() } });
+        let body = self.block(body);
+        self.fcx().breakables.pop();
+        let c = self.expr(cond);
+        let csp = c.span;
+        let not = self.rb.not(c, csp);
+        let brk = self.rb.break_(Some(&rl), None, csp);
+        let exit = self.rb.if_(not, self.rb.block(thin_vec![self.rb.semi(brk)], csp), None, csp);
+        let inner = self.rb.block_expr(body, Some(&bl));
+        let lb = self.rb.block(thin_vec![self.rb.semi(inner), self.rb.semi(exit)], sp);
+        let l = self.rb.loop_(lb, Some(&rl), sp);
+        out.push(self.rb.semi(l));
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn stmt_kind_for(&mut self, s: &Stmt, out: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) {
+        let StmtKind::For { label, is_case, is_await, pattern, seq, where_clause, body } = &s.kind else { unreachable!() };
+        // `for t: any Plugin.Type in [A.self, B.self]`: the literal is an Array of the
+        // annotated type, `[A.self, B.self] as [any Plugin.Type]`
+        if let PatternKind::Typed(_, t) = &pattern.kind
+            && matches!(seq.kind, ExprKind::Array(_))
+        {
+            let arr = Type { kind: TypeKind::Array(Box::new(t.clone())), span: t.span };
+            let seq = Expr { kind: ExprKind::Cast(Box::new(seq.clone()), CastKind::As, arr), span: seq.span };
+            let f = StmtKind::For { label: label.clone(), is_case: *is_case, is_await: *is_await, pattern: pattern.clone(), seq, where_clause: where_clause.clone(), body: body.clone() };
+            self.stmt_into(&Stmt { kind: f, span: s.span }, out);
+            return;
+        }
+        // `for case let k as Key in events { … }` →
+        // `for __e in events { guard let k = __e as? Key[, where] else { continue }; … }`
+        if *is_case
+            && let Some((is_let, name, t)) = match &pattern.kind {
+                PatternKind::Cast(inner, t) => match &inner.kind {
+                    PatternKind::Binding { is_let, inner } => Some((*is_let, (**inner).clone(), t.clone())),
+                    _ => Some((true, (**inner).clone(), t.clone())),
+                },
+                PatternKind::Binding { is_let, inner } => match &inner.kind {
+                    PatternKind::Cast(n, t) => Some((*is_let, (**n).clone(), t.clone())),
+                    _ => None,
+                },
+                PatternKind::Is(t) => Some((true, Pattern { kind: PatternKind::Wildcard, span: pattern.span }, t.clone())),
+                _ => None,
             }
-            StmtKind::For { label, is_case, is_await, pattern, seq, where_clause, body } => {
-                // `for case let k as Key in events { … }` →
-                // `for __e in events { guard let k = __e as? Key[, where] else { continue }; … }`
-                if *is_case
-                    && let Some((is_let, name, t)) = match &pattern.kind {
-                        PatternKind::Cast(inner, t) => match &inner.kind {
-                            PatternKind::Binding { is_let, inner } => Some((*is_let, (**inner).clone(), t.clone())),
-                            _ => Some((true, (**inner).clone(), t.clone())),
-                        },
-                        PatternKind::Binding { is_let, inner } => match &inner.kind {
-                            PatternKind::Cast(n, t) => Some((*is_let, (**n).clone(), t.clone())),
-                            _ => None,
-                        },
-                        PatternKind::Is(t) => Some((true, Pattern { kind: PatternKind::Wildcard, span: pattern.span }, t.clone())),
-                        _ => None,
-                    }
-                {
-                    let psp = pattern.span;
-                    let el = Ident { name: self.gensym("cast_el"), span: psp };
-                    let el_e = Expr { kind: ExprKind::Ident(el.clone(), vec![]), span: psp };
-                    let mut conds = if matches!(name.kind, PatternKind::Wildcard) {
-                        vec![Condition::Expr(Expr { kind: ExprKind::Cast(Box::new(el_e), CastKind::Is, t), span: psp })]
-                    } else if matches!(name.kind, PatternKind::Ident(_)) {
-                        let init = Expr { kind: ExprKind::Cast(Box::new(el_e), CastKind::AsOptional, t), span: psp };
-                        vec![Condition::OptionalBinding { is_let, pattern: name, ty: None, init: Some(init), span: psp }]
-                    } else {
-                        // a refutable pattern (`for case E.text("ok") as E in xs`): matched
-                        // against the downcast value, `case let .some(P) = x as? T`
-                        let init = Expr { kind: ExprKind::Cast(Box::new(el_e), CastKind::AsOptional, t), span: psp };
-                        let bound = Pattern { kind: PatternKind::Binding { is_let, inner: Box::new(name) }, span: psp };
-                        let some = Pattern { kind: PatternKind::OptionalSome(Box::new(bound)), span: psp };
-                        vec![Condition::Case { pattern: some, init, span: psp }]
-                    };
-                    conds.extend(where_clause.iter().cloned().map(Condition::Expr));
-                    let cont = Stmt { kind: StmtKind::Continue(None), span: psp };
-                    let guard = Stmt { kind: StmtKind::Guard { conds, else_block: Block { stmts: vec![cont], span: psp } }, span: psp };
-                    let mut stmts = vec![guard];
-                    stmts.extend(body.stmts.iter().cloned());
-                    let pat = Pattern { kind: PatternKind::Ident(el), span: psp };
-                    let f = StmtKind::For { label: label.clone(), is_case: false, is_await: *is_await, pattern: pat, seq: seq.clone(), where_clause: None, body: Block { stmts, span: body.span } };
-                    self.stmt_into(&Stmt { kind: f, span: s.span }, out);
-                    return;
-                }
-                if !*is_case
-                    && *is_await
-                    && let Some(w) = self.for_await(label, pattern, seq, where_clause.as_ref(), body, s.span)
-                {
-                    self.stmt_into(&w, out);
-                    return;
-                }
-                if !*is_case
-                    && !*is_await
-                    && let Some((x, seq_of)) = self.borrowed_generic_elems(seq)
-                {
-                    self.for_borrowed_generic(label, pattern, seq, &x, seq_of, where_clause.as_ref(), body, sp, out);
-                    return;
-                }
-                // under implicit copies, a loop over a sequence that is used again (and that the
-                // body does not change) borrows it, as `for x in borrow xs` (`copies.rs`)
-                let borrowed_seq;
-                let seq = if let Some(op) = self.for_seq(seq) {
-                    borrowed_seq = Expr { kind: ExprKind::Ownership(op, Box::new(seq.clone())), span: seq.span };
-                    &borrowed_seq
-                } else {
-                    seq
-                };
-                let label = label.as_ref().map(|l| l.name.clone()).or_else(|| self.pending_label.take());
-                let rl = self.loop_label(label.as_deref());
-                let elem = self.elem_type(seq);
-                // a generic collection is iterated by its indices, not consumed (#330)
-                let generic_collection = self.is_generic_collection(seq);
-                let borrowed = self.borrowed_user_collection(seq);
-                let generic_collection = generic_collection || borrowed.is_some();
-                let iter = if generic_collection { self.collection_elems(borrowed.unwrap_or(seq), self.sp(seq.span)) } else { self.expr(seq) };
-                // Swift ranges are copied, not consumed: `for i in r` leaves `r` usable (#175)
-                let iter = if generic_collection {
-                    iter
-                } else if matches!(seq.kind, ExprKind::Ident(..))
-                    && self.type_of(seq).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Path(s) if s.len() == 1 && matches!(s[0].name.name.as_str(), "Range" | "ClosedRange")))
-                {
-                    let isp = iter.span;
-                    self.rb.method(iter, "clone", isp, ThinVec::new(), isp)
-                } else if matches!(seq.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.self_ref) {
-                    // `for x in self` in a method that borrows `self` (an `extension Sequence`,
-                    // #120): Swift iterates a copy
-                    let isp = iter.span;
-                    let r = self.rb.addr_of(false, iter, isp);
-                    self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], isp)
-                } else {
-                    iter
-                };
-                // a sequence of class references is not consumed element by element, which
-                // would run a `deinit` in the middle of the loop (#394): a variable is iterated
-                // by a copy, so its objects live as long as it does (to the end of its scope, or
-                // of the program for a top-level one), and any other sequence is kept by the loop
-                // until it ends (`ts_keep_alive`), as Swift's iterator keeps the buffer
-                let classes = !generic_collection && !matches!(seq.kind, ExprKind::Ownership(OwnershipOp::Borrow, _)) && (elem.as_ref().is_some_and(|t| self.is_class_ref(t))
-                        || self.type_of(seq).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Dictionary(k, v) if self.is_class_ref(k) || self.is_class_ref(v))));
-                // (a variable: a local, not a property read through implicit `self`, which is
-                // already a copy)
-                let named = classes && matches!(seq.kind, ExprKind::Ident(..)) && matches!(&iter.kind, r::ExprKind::Path(None, p) if p.segments.len() == 1);
-                let iter = if named {
-                    let isp = iter.span;
-                    let r = self.rb.addr_of(false, iter, isp);
-                    self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], isp)
-                } else {
-                    iter
-                };
-                let iter = if generic_collection { iter } else { self.for_in_iter(iter) };
-                let iter = if classes && !named {
-                    let isp = iter.span;
-                    self.rb.call_global(&["rustyswift_rt", "ts_keep_alive"], thin_vec![iter], isp)
-                } else {
-                    iter
-                };
-                // the standard library's `for e in self` (`stdlib/Sequence.swift`) that stops
-                // early, and leaves the loop only by `return`, iterates internally, as Rust's
-                // `any`/`all`/`find` do: `try_for_each` steps a closed range or a Set the way their
-                // own `try_fold` does, where a `for` loop calls `next()` (#470)
-                let internal = self.core_sequence_self
-                    && !*is_case
-                    && where_clause.is_none()
-                    && matches!(seq.kind, ExprKind::SelfValue)
-                    && format!("{:?}", body.stmts).contains("Return(")
-                    && only_returns_leave(body);
-                let scope = self.scope_save();
-                let mut stmts: ThinVec<r::Stmt> = ThinVec::new();
-                let pat = if *is_case {
-                    // `for case P in seq` → `for __el in seq { let P = __el else { continue }; … }`
-                    let el = self.gensym("el");
-                    // a pattern that binds inside an `indirect` payload (`Rc`) matches a borrow
-                    let through_ref = self.binds_inside_rc(pattern, false);
-                    if through_ref {
-                        self.mark_owned_binds(pattern);
-                    }
-                    let rp = self.pat_refutable(pattern, None, elem.as_ref());
-                    let pg = self.take_pat_guard(sp);
-                    self.unshadow(pattern);
-                    let cont = self.rb.continue_(Some(&rl), sp);
-                    let els = self.rb.block(thin_vec![self.rb.semi(cont)], sp);
-                    let refutable = !matches!(rp.kind, r::PatKind::Ident(..));
-                    let mut init = self.rb.expr_ident(&el, sp);
-                    if through_ref {
-                        init = self.rb.addr_of(false, init, sp);
-                    }
-                    stmts.push(self.rb.local(rp, None, Some(init), refutable.then(|| els.clone()), sp));
-                    if let Some(g) = pg {
-                        let not = self.rb.unary(r::UnOp::Not, g, sp);
-                        let e = self.rb.if_(not, els, None, sp);
-                        stmts.push(self.rb.semi(e));
-                    }
-                    self.rb.pat_ident(&el, false, sp)
-                } else {
-                    let p = self.pat_irrefutable(pattern, false);
-                    self.unshadow(pattern);
-                    self.bind_pattern(pattern, elem.as_ref());
-                    p
-                };
-                self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rl.clone(), kind: BreakKind::Loop });
-                // (the standard library's `for e in self` is given each element by value already:
-                // `SwiftElements::ts_elems`)
-                if !(self.core_sequence_self && !*is_case && matches!(seq.kind, ExprKind::SelfValue) && matches!(pattern.kind, PatternKind::Ident(_))) {
-                    stmts.extend(self.rebind_in(pattern, false, where_clause));
-                }
-                if let Some(w) = where_clause {
-                    let c = self.expr(w);
-                    let csp = c.span;
-                    let not = self.rb.not(c, csp);
-                    let cont = self.rb.continue_(Some(&rl), csp);
-                    let skip = self.rb.if_(not, self.rb.block(thin_vec![self.rb.semi(cont)], csp), None, csp);
-                    stmts.push(self.rb.semi(skip));
-                }
-                let saved_break = std::mem::replace(&mut self.fcx().break_returns, internal);
-                self.stmts_into(&body.stmts, &mut stmts);
-                self.fcx().break_returns = saved_break;
-                self.fcx().breakables.pop();
-                self.scope_restore(scope);
-                if internal {
-                    // `if let ControlFlow::Break(r) = Iterator::try_for_each(&mut it, |e| { …;
-                    // ControlFlow::Continue(()) }) { return r }`
-                    let unit = self.rb.unit(sp);
-                    let cont = self.rb.call_global(&["std", "ops", "ControlFlow", "Continue"], thin_vec![unit], sp);
-                    stmts.push(self.rb.tail(cont));
-                    let b = self.rb.block(stmts, self.sp(body.span));
-                    let param = self.rb.param(pat, self.rb.ty_infer(sp), sp);
-                    let clo = self.rb.closure(thin_vec![param], None, self.rb.block_expr(b, None), false, sp);
-                    let it = self.rb.addr_of(true, iter, sp);
-                    let call = self.rb.call_global(&["std", "iter", "Iterator", "try_for_each"], thin_vec![it, clo], sp);
-                    let r = self.gensym("r");
-                    let brk = self.rb.pat_tuple_struct(self.rb.global_path(&["std", "ops", "ControlFlow", "Break"], sp), thin_vec![*self.rb.pat_ident(&r, false, sp)], sp);
-                    let cond = self.rb.let_expr(brk, call, sp);
-                    let rv = self.rb.expr_ident(&r, sp);
-                    let ret = self.ret_with_defers(Some(rv), sp);
-                    let then = self.rb.block(thin_vec![self.rb.semi(ret)], sp);
-                    let e = self.rb.if_(cond, then, None, sp);
-                    out.push(self.rb.semi(e));
-                    return;
-                }
-                let b = self.rb.block(stmts, self.sp(body.span));
-                let f = self.rb.for_(pat, iter, b, Some(&rl), sp);
-                out.push(self.rb.semi(f));
+        {
+            let psp = pattern.span;
+            let el = Ident { name: self.gensym("cast_el"), span: psp };
+            let el_e = Expr { kind: ExprKind::Ident(el.clone(), vec![]), span: psp };
+            let mut conds = if matches!(name.kind, PatternKind::Wildcard) {
+                vec![Condition::Expr(Expr { kind: ExprKind::Cast(Box::new(el_e), CastKind::Is, t), span: psp })]
+            } else if matches!(name.kind, PatternKind::Ident(_)) {
+                let init = Expr { kind: ExprKind::Cast(Box::new(el_e), CastKind::AsOptional, t), span: psp };
+                vec![Condition::OptionalBinding { is_let, pattern: name, ty: None, init: Some(init), span: psp }]
+            } else {
+                // a refutable pattern (`for case E.text("ok") as E in xs`): matched
+                // against the downcast value, `case let .some(P) = x as? T`
+                let init = Expr { kind: ExprKind::Cast(Box::new(el_e), CastKind::AsOptional, t), span: psp };
+                let bound = Pattern { kind: PatternKind::Binding { is_let, inner: Box::new(name) }, span: psp };
+                let some = Pattern { kind: PatternKind::OptionalSome(Box::new(bound)), span: psp };
+                vec![Condition::Case { pattern: some, init, span: psp }]
+            };
+            conds.extend(where_clause.iter().cloned().map(Condition::Expr));
+            let cont = Stmt { kind: StmtKind::Continue(None), span: psp };
+            let guard = Stmt { kind: StmtKind::Guard { conds, else_block: Block { stmts: vec![cont], span: psp } }, span: psp };
+            let mut stmts = vec![guard];
+            stmts.extend(body.stmts.iter().cloned());
+            let pat = Pattern { kind: PatternKind::Ident(el), span: psp };
+            let f = StmtKind::For { label: label.clone(), is_case: false, is_await: *is_await, pattern: pat, seq: seq.clone(), where_clause: None, body: Block { stmts, span: body.span } };
+            self.stmt_into(&Stmt { kind: f, span: s.span }, out);
+            return;
+        }
+        // `for case (is Int, let y) in pairs { … }` (a cast inside the pattern) →
+        // `for __e in pairs { guard case (is Int, let y) = __e[, where] else { continue }; … }`
+        if *is_case && super::dyn_cast::has_nested_cast(pattern, true) {
+            let psp = pattern.span;
+            let el = Ident { name: self.gensym("cast_el"), span: psp };
+            let el_e = Expr { kind: ExprKind::Ident(el.clone(), vec![]), span: psp };
+            let mut conds = vec![Condition::Case { pattern: pattern.clone(), init: el_e, span: psp }];
+            conds.extend(where_clause.iter().cloned().map(Condition::Expr));
+            let cont = Stmt { kind: StmtKind::Continue(None), span: psp };
+            let guard = Stmt { kind: StmtKind::Guard { conds, else_block: Block { stmts: vec![cont], span: psp } }, span: psp };
+            let mut stmts = vec![guard];
+            stmts.extend(body.stmts.iter().cloned());
+            let pat = Pattern { kind: PatternKind::Ident(el), span: psp };
+            let f = StmtKind::For { label: label.clone(), is_case: false, is_await: *is_await, pattern: pat, seq: seq.clone(), where_clause: None, body: Block { stmts, span: body.span } };
+            self.stmt_into(&Stmt { kind: f, span: s.span }, out);
+            return;
+        }
+        if !*is_case
+            && *is_await
+            && let Some(w) = self.for_await(label, pattern, seq, where_clause.as_ref(), body, s.span)
+        {
+            self.stmt_into(&w, out);
+            return;
+        }
+        if !*is_case
+            && !*is_await
+            && let Some((x, seq_of)) = self.borrowed_generic_elems(seq)
+        {
+            self.for_borrowed_generic(label, pattern, seq, &x, seq_of, where_clause.as_ref(), body, sp, out);
+            return;
+        }
+        // under implicit copies, a loop over a sequence that is used again (and that the
+        // body does not change) borrows it, as `for x in borrow xs` (`copies.rs`)
+        let borrowed_seq;
+        let seq = if let Some(op) = self.for_seq(seq) {
+            borrowed_seq = Expr { kind: ExprKind::Ownership(op, Box::new(seq.clone())), span: seq.span };
+            &borrowed_seq
+        } else {
+            seq
+        };
+        let label = label.as_ref().map(|l| l.name.clone()).or_else(|| self.pending_label.take());
+        let rl = self.loop_label(label.as_deref());
+        let elem = self.elem_type(seq);
+        // a generic collection is iterated by its indices, not consumed (#330)
+        let generic_collection = self.is_generic_collection(seq);
+        let borrowed = self.borrowed_user_collection(seq);
+        let generic_collection = generic_collection || borrowed.is_some();
+        let iter = if generic_collection { self.collection_elems(borrowed.unwrap_or(seq), self.sp(seq.span)) } else { self.expr(seq) };
+        // Swift ranges are copied, not consumed: `for i in r` leaves `r` usable (#175)
+        let iter = if generic_collection {
+            iter
+        } else if matches!(seq.kind, ExprKind::Ident(..))
+            && self.type_of(seq).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Path(s) if s.len() == 1 && matches!(s[0].name.name.as_str(), "Range" | "ClosedRange")))
+        {
+            let isp = iter.span;
+            self.rb.method(iter, "clone", isp, ThinVec::new(), isp)
+        } else if matches!(seq.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.self_ref) {
+            // `for x in self` in a method that borrows `self` (an `extension Sequence`,
+            // #120): Swift iterates a copy
+            let isp = iter.span;
+            let r = self.rb.addr_of(false, iter, isp);
+            self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], isp)
+        } else {
+            iter
+        };
+        // a sequence of class references is not consumed element by element, which
+        // would run a `deinit` in the middle of the loop (#394): a variable is iterated
+        // by a copy, so its objects live as long as it does (to the end of its scope, or
+        // of the program for a top-level one), and any other sequence is kept by the loop
+        // until it ends (`ts_keep_alive`), as Swift's iterator keeps the buffer
+        let classes = !generic_collection && !matches!(seq.kind, ExprKind::Ownership(OwnershipOp::Borrow, _)) && (elem.as_ref().is_some_and(|t| self.is_class_ref(t))
+                || self.type_of(seq).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Dictionary(k, v) if self.is_class_ref(k) || self.is_class_ref(v))));
+        // (a variable: a local, not a property read through implicit `self`, which is
+        // already a copy)
+        let named = classes && matches!(seq.kind, ExprKind::Ident(..)) && matches!(&iter.kind, r::ExprKind::Path(None, p) if p.segments.len() == 1);
+        let iter = if named {
+            let isp = iter.span;
+            let r = self.rb.addr_of(false, iter, isp);
+            self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], isp)
+        } else {
+            iter
+        };
+        let iter = if generic_collection { iter } else { self.for_in_iter(iter) };
+        let iter = if classes && !named {
+            let isp = iter.span;
+            self.rb.call_global(&["rustyswift_rt", "ts_keep_alive"], thin_vec![iter], isp)
+        } else {
+            iter
+        };
+        // the standard library's `for e in self` (`stdlib/Sequence.swift`) that stops
+        // early, and leaves the loop only by `return`, iterates internally, as Rust's
+        // `any`/`all`/`find` do: `try_for_each` steps a closed range or a Set the way their
+        // own `try_fold` does, where a `for` loop calls `next()` (#470)
+        let internal = self.core_sequence_self
+            && !*is_case
+            && where_clause.is_none()
+            && matches!(seq.kind, ExprKind::SelfValue)
+            && format!("{:?}", body.stmts).contains("Return(")
+            && only_returns_leave(body);
+        let scope = self.scope_save();
+        let mut stmts: ThinVec<r::Stmt> = ThinVec::new();
+        let pat = if *is_case {
+            // `for case P in seq` → `for __el in seq { let P = __el else { continue }; … }`
+            let el = self.gensym("el");
+            // a pattern that binds inside an `indirect` payload (`Rc`) matches a borrow
+            let through_ref = self.binds_inside_rc(pattern, false);
+            if through_ref {
+                self.mark_owned_binds(pattern);
             }
-            StmtKind::Do { body, catches } => {
-                let e = self.do_catch(body, catches, sp);
+            let rp = self.pat_refutable(pattern, None, elem.as_ref());
+            let pg = self.take_pat_guard(sp);
+            self.unshadow(pattern);
+            let cont = self.rb.continue_(Some(&rl), sp);
+            let els = self.rb.block(thin_vec![self.rb.semi(cont)], sp);
+            let refutable = !matches!(rp.kind, r::PatKind::Ident(..));
+            let mut init = self.rb.expr_ident(&el, sp);
+            if through_ref {
+                init = self.rb.addr_of(false, init, sp);
+            }
+            stmts.push(self.rb.local(rp, None, Some(init), refutable.then(|| els.clone()), sp));
+            if let Some(g) = pg {
+                let not = self.rb.unary(r::UnOp::Not, g, sp);
+                let e = self.rb.if_(not, els, None, sp);
+                stmts.push(self.rb.semi(e));
+            }
+            self.rb.pat_ident(&el, false, sp)
+        } else {
+            let p = self.pat_irrefutable(pattern, false);
+            self.unshadow(pattern);
+            self.bind_pattern(pattern, elem.as_ref());
+            p
+        };
+        self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rl.clone(), kind: BreakKind::Loop });
+        // (the standard library's `for e in self` is given each element by value already:
+        // `SwiftElements::ts_elems`)
+        if !(self.core_sequence_self && !*is_case && matches!(seq.kind, ExprKind::SelfValue) && matches!(pattern.kind, PatternKind::Ident(_))) {
+            stmts.extend(self.rebind_in(pattern, false, where_clause));
+        }
+        if let Some(w) = where_clause {
+            let c = self.expr(w);
+            let csp = c.span;
+            let not = self.rb.not(c, csp);
+            let cont = self.rb.continue_(Some(&rl), csp);
+            let skip = self.rb.if_(not, self.rb.block(thin_vec![self.rb.semi(cont)], csp), None, csp);
+            stmts.push(self.rb.semi(skip));
+        }
+        let saved_break = std::mem::replace(&mut self.fcx().break_returns, internal);
+        self.stmts_into(&body.stmts, &mut stmts);
+        self.fcx().break_returns = saved_break;
+        self.fcx().breakables.pop();
+        self.scope_restore(scope);
+        if internal {
+            // `if let ControlFlow::Break(r) = Iterator::try_for_each(&mut it, |e| { …;
+            // ControlFlow::Continue(()) }) { return r }`
+            let unit = self.rb.unit(sp);
+            let cont = self.rb.call_global(&["std", "ops", "ControlFlow", "Continue"], thin_vec![unit], sp);
+            stmts.push(self.rb.tail(cont));
+            let b = self.rb.block(stmts, self.sp(body.span));
+            let param = self.rb.param(pat, self.rb.ty_infer(sp), sp);
+            let clo = self.rb.closure(thin_vec![param], None, self.rb.block_expr(b, None), false, sp);
+            let it = self.rb.addr_of(true, iter, sp);
+            let call = self.rb.call_global(&["std", "iter", "Iterator", "try_for_each"], thin_vec![it, clo], sp);
+            let r = self.gensym("r");
+            let brk = self.rb.pat_tuple_struct(self.rb.global_path(&["std", "ops", "ControlFlow", "Break"], sp), thin_vec![*self.rb.pat_ident(&r, false, sp)], sp);
+            let cond = self.rb.let_expr(brk, call, sp);
+            let rv = self.rb.expr_ident(&r, sp);
+            let ret = self.ret_with_defers(Some(rv), sp);
+            let then = self.rb.block(thin_vec![self.rb.semi(ret)], sp);
+            let e = self.rb.if_(cond, then, None, sp);
+            out.push(self.rb.semi(e));
+            return;
+        }
+        let b = self.rb.block(stmts, self.sp(body.span));
+        let f = self.rb.for_(pat, iter, b, Some(&rl), sp);
+        out.push(self.rb.semi(f));
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn stmt_kind_do(&mut self, s: &Stmt, out: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) {
+        let StmtKind::Do { body, catches } = &s.kind else { unreachable!() };
+        let e = self.do_catch(body, catches, sp);
+        out.push(self.rb.semi(e));
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn stmt_kind_defer(&mut self, s: &Stmt) {
+        let StmtKind::Defer(b) = &s.kind else { unreachable!() };
+        match self.fcx().defers.last_mut() {
+            Some(scope) => scope.blocks.push(b.clone()),
+            None => self.err(s.span, "`defer` is only allowed inside a block"),
+    }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn stmt_kind_labeled(&mut self, s: &Stmt, out: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) {
+        let StmtKind::Labeled(label, inner) = &s.kind else { unreachable!() };
+        self.pending_label = Some(label.name.clone());
+        match &inner.kind {
+            StmtKind::Expr(Expr { kind: ExprKind::If(_) | ExprKind::Switch(_), .. }) | StmtKind::Do { .. } => {
+                // labeled if/switch/do: `break label` leaves it
+                let rl = label.name.clone();
+                self.fcx().breakables.push(Breakable { swift_label: Some(rl.clone()), rust_label: rl.clone(), kind: BreakKind::Block });
+                let mut stmts = ThinVec::new();
+                self.pending_label = None;
+                self.stmt_into(inner, &mut stmts);
+                self.fcx().breakables.pop();
+                let b = self.rb.block(stmts, sp);
+                let e = self.rb.block_expr(b, Some(&rl));
                 out.push(self.rb.semi(e));
             }
-            StmtKind::Fallthrough => self.err(s.span, "`fallthrough` is only allowed as the last statement of a `switch` case"),
-            StmtKind::Defer(b) => match self.fcx().defers.last_mut() {
-                Some(scope) => scope.blocks.push(b.clone()),
-                None => self.err(s.span, "`defer` is only allowed inside a block"),
-            },
-            StmtKind::Labeled(label, inner) => {
-                self.pending_label = Some(label.name.clone());
-                match &inner.kind {
-                    StmtKind::Expr(Expr { kind: ExprKind::If(_) | ExprKind::Switch(_), .. }) | StmtKind::Do { .. } => {
-                        // labeled if/switch/do: `break label` leaves it
-                        let rl = label.name.clone();
-                        self.fcx().breakables.push(Breakable { swift_label: Some(rl.clone()), rust_label: rl.clone(), kind: BreakKind::Block });
-                        let mut stmts = ThinVec::new();
-                        self.pending_label = None;
-                        self.stmt_into(inner, &mut stmts);
-                        self.fcx().breakables.pop();
-                        let b = self.rb.block(stmts, sp);
-                        let e = self.rb.block_expr(b, Some(&rl));
-                        out.push(self.rb.semi(e));
-                    }
-                    _ => {
-                        self.stmt_into(inner, out);
-                        self.pending_label = None;
-                    }
-                }
+            _ => {
+                self.stmt_into(inner, out);
+                self.pending_label = None;
             }
         }
     }
@@ -549,11 +690,29 @@ impl<'a> Lcx<'a> {
             self.err(lsp, "`lazy` may only be used on `var`");
             return;
         }
+        // `let work = { print(x) }`: a closure that returns nothing (a task body that calls it
+        // has the type `() async -> ()`, `region.rs`)
+        if let ItemKind::Var(v) = &item.kind
+            && v.ty.is_none()
+            && let (PatternKind::Ident(x), Some(Expr { kind: ExprKind::Closure(c), .. })) = (&v.pattern.kind, &v.init)
+            && c.params.as_ref().is_none_or(|p| p.is_empty())
+            && super::item::count_returns(&c.body.stmts) == 0
+            && match (&c.ret, c.body.stmts.as_slice()) {
+                (Some(t), _) => super::item::is_void(Some(t)),
+                (None, [Stmt { kind: StmtKind::Expr(e), .. }]) => self.is_void_expr(e),
+                (None, _) => true,
+            }
+        {
+            self.fcx().local_void_fns.insert(x.name.clone());
+        }
         match &item.kind {
             ItemKind::Var(v) => {
                 if v.getter.is_some() {
                     self.err(item.span, "local computed variables are not supported; use a function");
                     return;
+                }
+                if super::isolation::nonisolated_stored_var(item) {
+                    self.nonisolated_var_error(item.span);
                 }
                 if let Some(lsp) = item.mods.lazy {
                     self.err(lsp, "`lazy` is only supported on a stored property of a struct or class");
@@ -593,7 +752,12 @@ impl<'a> Lcx<'a> {
                     (None, PatternKind::Ident(_), Some(init))
                         if (matches!(init.kind, ExprKind::Call(..)) && self.impl_fn_value(init)) || (matches!(init.kind, ExprKind::Ident(..)) && !self.impl_fn_value(init)) =>
                     {
-                        self.type_of(init).map(|t| self.norm_ty(&t)).filter(|t| shareable_fn_type(t))
+                        self.type_of(init).map(|t| self.norm_ty(&t)).filter(|t| fn_type_known(t, true))
+                    }
+                    // `let f = { await work() }`: an async closure (Swift infers `async` from the
+                    // `await`), stored as one, `Rc<dyn Fn() -> AsyncFnFuture<T>>`, when its type is known
+                    (None, PatternKind::Ident(_), Some(init @ Expr { kind: ExprKind::Closure(c), .. })) if super::task::closure_is_async(c) => {
+                        self.type_of(init).map(|t| self.norm_ty(&t)).filter(|t| fn_type_known(t, true))
                     }
                     _ => None,
                 };
@@ -635,6 +799,7 @@ impl<'a> Lcx<'a> {
                 };
                 let var_ty = var_ty.or(fn_literal_annot.clone());
                 let impl_fn = annot.is_none() && v.init.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Closure(_)) || self.impl_fn_value(e));
+                self.closure_shares_boxes = false;
                 let mut init = match &fn_literal_annot {
                     // (the declared result type stays on the closure, which an unboxed closure
                     // otherwise leaves to inference)
@@ -668,17 +833,44 @@ impl<'a> Lcx<'a> {
                 self.unshadow(&v.pattern);
                 self.bind_pattern(&v.pattern, var_ty.as_ref());
                 if let PatternKind::Ident(n) = &v.pattern.kind {
+                    let shares = std::mem::take(&mut self.closure_shares_boxes) && matches!(v.init.as_ref().map(|e| &e.kind), Some(ExprKind::Closure(_)));
                     let f = self.fcx();
                     if impl_fn { f.impl_fns.insert(n.name.clone()); } else { f.impl_fns.remove(&n.name); }
+                    if shares { f.box_fns.insert(n.name.clone()); }
                 }
                 if let (PatternKind::Ident(n), Some(Expr { kind: ExprKind::Tuple(args), .. })) = (&v.pattern.kind, v.init.as_ref()) {
                     let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
                     let f = self.fcx();
                     if labels.iter().any(Option::is_some) { f.tuple_labels.insert(n.name.clone(), labels); } else { f.tuple_labels.remove(&n.name); }
                 }
+                // a variable an escaping closure shares: `let n = Rc::new(Field::new(v));`
+                if let Some(id) = super::globals::simple_binding(&v.pattern)
+                    && self.box_decls.contains(&id.span)
+                    && let Some(init) = init.take()
+                {
+                    let isp = init.span;
+                    let field = match &ty {
+                        Some(t) => self.rb.ty_global_generic(&["rustyswift_rt", "Field"], thin_vec![t.clone()], isp),
+                        None => self.rb.ty_infer(isp),
+                    };
+                    let rc_ty = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![field], isp);
+                    let cell = self.rb.call_global(&["rustyswift_rt", "Field", "new"], thin_vec![init], isp);
+                    let rc = self.rb.call_global(&["std", "rc", "Rc", "new"], thin_vec![cell], isp);
+                    let pat = self.rb.pat_ident(&id.name, false, self.sp(id.span));
+                    out.push(self.rb.local(pat, Some(rc_ty), Some(rc), None, sp));
+                    self.fcx().boxed_vars.insert(id.name.clone(), var_ty.clone());
+                    return;
+                }
                 out.push(self.rb.local(pat, ty, init, None, sp));
             }
             ItemKind::Func(f) => {
+                if f.effects.is_async {
+                    self.fcx().local_async_fns.insert(f.name.name.clone());
+                }
+                self.note_local_fn(f);
+                if f.ret.is_none() {
+                    self.fcx().local_void_fns.insert(f.name.name.clone());
+                }
                 // its result type, for `switch kind(x)` over a local function's optional (#317)
                 if let Some(r) = &f.ret
                     && f.generics.params.is_empty()
@@ -688,9 +880,11 @@ impl<'a> Lcx<'a> {
                 }
                 // a recursive one that captures takes its captures as parameters (`lifted.rs`)
                 if let Some((lifted, info)) = self.lift_nested_func(f, item.span) {
+                    let with_self = info.with_self;
                     self.fcx().lifted_fns.insert(f.name.name.clone(), info);
                     if let ItemKind::Func(lf) = &lifted.kind
-                        && let Some(func) = self.func(&lifted, lf, FnKind::Free)
+                        && let Some(mut func) = self.func(&lifted, lf, if with_self { FnKind::Method } else { FnKind::Free })
+                        && (!with_self || self.lift_with_self(&mut func, sp))
                     {
                         let it = self.rb.item(r::ItemKind::Fn(func), r::AttrVec::new(), false, sp);
                         out.push(self.rb.item_stmt(it));
@@ -787,7 +981,9 @@ impl<'a> Lcx<'a> {
         let copied = copied.or_else(|| v.and_then(|e| self.copy_self_result(e)));
         let v = copied.as_ref().or(v);
         // `return { b in … }` from a closure whose result is a function type: an `Rc<dyn Fn>` (#142)
-        let boxed = self.fns.last().is_some_and(|f| f.boxed_ret) && matches!(ret.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. }));
+        // (and an async function type, which is always stored as an `Rc`, `ty.rs`)
+        let boxed = (self.fns.last().is_some_and(|f| f.boxed_ret) && matches!(ret.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. })))
+            || ret.as_ref().is_some_and(|t| self.is_async_fn_type(t));
         let val = v.map(|e| if boxed { self.expr_expect(e, ret.as_ref()) } else { self.expr_unboxed(e, ret.as_ref()) });
         // a closure read from a property, or returned by a method, of a borrowed value has an
         // opaque type tied to that borrow: boxed, it is a plain `'static` closure (#395)
@@ -940,6 +1136,9 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── guard / do-catch
 
     fn guard(&mut self, conds: &[Condition], else_block: &Block, out: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) {
+        // (the casts inside a `case` pattern, as conditions after it)
+        let expanded = self.expand_cast_conditions(conds);
+        let conds = expanded.as_deref().unwrap_or(conds);
         for (ci, c) in conds.iter().enumerate() {
             // a binding read by a later condition counts as used
             let others: Vec<&Condition> = conds.iter().enumerate().filter(|(j, _)| *j != ci).map(|(_, c)| c).collect();
@@ -959,6 +1158,7 @@ impl<'a> Lcx<'a> {
                     let csp = self.sp(*span);
                     let owned = *is_let && self.core_owned_next(pattern, init.as_ref());
                     let bound_ty = self.optional_binding_type(pattern, ty.as_ref(), init.as_ref());
+                    let init_expr = init.as_ref();
                     let init = match init {
                         Some(i) => self.expr(i),
                         None => match &pattern.kind {
@@ -969,12 +1169,18 @@ impl<'a> Lcx<'a> {
                             }
                         },
                     };
+                    // `guard let x: Int = r.get("x")`: the annotation binds a generic callee's
+                    // result type (`let Some(x): Option<i64> = …`)
+                    let annot = match (ty, init_expr) {
+                        (Some(t), Some(Expr { kind: ExprKind::Call(..), .. })) => Some(self.ty(&Type { kind: TypeKind::Optional(Box::new(t.clone())), span: t.span }, TyPos::Other)),
+                        _ => None,
+                    };
                     let inner = self.pat_irrefutable(pattern, !*is_let);
                     let p = self.rb.pat_some(inner, csp);
                     let els = self.block(else_block);
                     self.unshadow(pattern);
                     self.bind_pattern(pattern, bound_ty.as_ref());
-                    out.push(self.rb.local(p, None, Some(init), Some(els), csp));
+                    out.push(self.rb.local(p, annot, Some(init), Some(els), csp));
                     if !owned {
                         out.extend(self.rebind_in(pattern, !*is_let, &others));
                     }
@@ -1007,6 +1213,14 @@ impl<'a> Lcx<'a> {
     pub(super) fn do_catch(&mut self, body: &Block, catches: &[CatchClause], sp: rustc_span::Span) -> Box<r::Expr> {
         let label = self.pending_label.take();
         if catches.is_empty() {
+            let b = self.block(body);
+            return self.rb.block_expr(b, label.as_deref());
+        }
+        // a body with no `try` or `throw` (`do {} catch E.x {}`): Swift warns, and the clauses
+        // never run (there is no error type to match them against)
+        if !super::task::body_throws(body) {
+            let at = rustyswift_syntax::Span { lo: catches[0].span.lo, hi: catches[0].span.lo + "catch".len() as u32 };
+            self.diags.push(rustyswift_syntax::Diagnostic::warning(at, "'catch' block is unreachable because no errors are thrown in 'do' block"));
             let b = self.block(body);
             return self.rb.block_expr(b, label.as_deref());
         }
@@ -1049,7 +1263,7 @@ impl<'a> Lcx<'a> {
         let bsp = self.sp(body.span);
         // a body that always leaves (`return`/`throw` last) never reaches `Ok`: its `Ok` type is
         // `Infallible`, so the whole `do` diverges when every catch clause does too (#64)
-        let diverges = matches!(body.stmts.last().map(|s| &s.kind), Some(StmtKind::Return(_) | StmtKind::Throw(_)));
+        let diverges = always_leaves(&body.stmts);
         // a body that completes leaves the whole `do` at once (`break 'done`), skipping the catch
         // clauses: the inner block only ever yields an error, so a variable the body initializes
         // (`let x: T; do { x = try f() } catch { return }`) is initialized after the `do` (#255)
@@ -1343,7 +1557,7 @@ impl<'a> Lcx<'a> {
         }
     }
 
-    fn callee_throws(&self, callee: &Expr, args: &[Arg]) -> Result<Option<Type>, ()> {
+    pub(super) fn callee_throws(&self, callee: &Expr, args: &[Arg]) -> Result<Option<Type>, ()> {
         // a local of function type (`body: () throws(E) -> T`): its type says what it throws
         if let ExprKind::Ident(..) = &callee.kind
             && let Some(Type { kind: TypeKind::Function { effects, .. }, .. }) = self.type_of(callee)
@@ -1557,7 +1771,7 @@ impl<'a> Lcx<'a> {
     }
 }
 
-fn is_catch_all(p: &Pattern) -> bool {
+pub(super) fn is_catch_all(p: &Pattern) -> bool {
     match &p.kind {
         PatternKind::Wildcard => true,
         PatternKind::Binding { inner, .. } => matches!(inner.kind, PatternKind::Ident(_) | PatternKind::Wildcard),
@@ -1688,6 +1902,12 @@ fn expr_throws(e: &Expr) -> bool {
 /// A function type a closure value of which can be shared (`ts_shared_fn<N>`): fully known, not
 /// `async`, at most six parameters, none `inout`.
 fn shareable_fn_type(t: &Type) -> bool {
+    fn_type_known(t, false)
+}
+
+/// A function type with at most six parameters, none `inout`, fully known (an `async` one only
+/// when `allow_async`).
+fn fn_type_known(t: &Type, allow_async: bool) -> bool {
     fn known(t: &Type) -> bool {
         match &t.kind {
             TypeKind::Infer => false,
@@ -1699,7 +1919,7 @@ fn shareable_fn_type(t: &Type) -> bool {
             _ => true,
         }
     }
-    matches!(&t.kind, TypeKind::Function { params, effects, .. } if !effects.is_async && params.len() <= 6) && known(t)
+    matches!(&t.kind, TypeKind::Function { params, effects, .. } if (allow_async || !effects.is_async) && params.len() <= 6) && known(t)
 }
 
 impl super::Lcx<'_> {
@@ -1783,4 +2003,61 @@ impl super::Lcx<'_> {
 fn only_returns_leave(body: &Block) -> bool {
     let text = format!("{:?}", body.stmts);
     !["Break(", "Continue(", "Throw(", "Try(", "Await(", "Defer(", "Fallthrough", "Labeled(", "Assign(Assign,"].iter().any(|k| text.contains(k))
+}
+
+/// Does a task body (`Task { }`, `Task.detached { }`, `group.addTask { }`) in `rest` use `x`,
+/// directly or through a nested function `rest` declares?
+fn used_in_task(x: &str, rest: &[Stmt]) -> bool {
+    if task_uses(x, rest) {
+        return true;
+    }
+    rest.iter().enumerate().any(|(i, r)| {
+        matches!(&r.kind, StmtKind::Item(item) if matches!(&item.kind, ItemKind::Func(g)
+            if g.body.as_ref().is_some_and(|b| !super::class::walk_block(b, &mut |e| !matches!(&e.kind, ExprKind::Ident(id, gs) if gs.is_empty() && id.name == x)))
+                && used_in_task(&g.name.name, &rest[i + 1..])))
+    })
+}
+
+fn task_uses(x: &str, rest: &[Stmt]) -> bool {
+    let uses_x = |b: &Block| !super::class::walk_block(b, &mut |e| !matches!(&e.kind, ExprKind::Ident(id, g) if g.is_empty() && id.name == x));
+    let task_body = |callee: &Expr| match &callee.kind {
+        ExprKind::Ident(id, g) => id.name == "Task" && g.is_empty(),
+        ExprKind::Member(b, n) => {
+            matches!(n.name.as_str(), "addTask" | "addTaskUnlessCancelled")
+                || n.name == "detached" && matches!(&b.kind, ExprKind::Ident(id, g) if id.name == "Task" && g.is_empty())
+        }
+        _ => false,
+    };
+    rest.iter().any(|r| {
+        !super::class::walk_stmt(r, &mut |e| match &e.kind {
+            ExprKind::Call(callee, args) if task_body(callee) => !args.iter().any(|a| matches!(&a.value.kind, ExprKind::Closure(t) if uses_x(&t.body))),
+            _ => true,
+        })
+    })
+}
+
+/// Does a body always leave its function (its last statement a `return` or `throw`, or a
+/// `switch` / `if`-`else` each of whose branches does)?
+fn always_leaves(stmts: &[Stmt]) -> bool {
+    match stmts.last().map(|s| &s.kind) {
+        Some(StmtKind::Return(_) | StmtKind::Throw(_)) => true,
+        Some(StmtKind::Expr(e)) => expr_always_leaves(e),
+        _ => false,
+    }
+}
+
+fn expr_always_leaves(e: &Expr) -> bool {
+    match &e.kind {
+        // (a `break` in a case may leave only the `switch`)
+        ExprKind::Switch(sw) => !sw.cases.is_empty() && sw.cases.iter().all(|c| always_leaves(&c.body) && !format!("{:?}", c.body).contains("Break(")),
+        ExprKind::If(i) => {
+            always_leaves(&i.then_block.stmts)
+                && match &i.else_branch {
+                    Some(ElseBranch::If(e)) => expr_always_leaves(e),
+                    Some(ElseBranch::Block(b)) => always_leaves(&b.stmts),
+                    None => false,
+                }
+        }
+        _ => false,
+    }
 }

@@ -83,12 +83,20 @@
 //! `docs/DESIGN.md` ("Unicode strings").
 
 #![allow(non_snake_case, incomplete_features, internal_features)]
-#![feature(specialization, core_intrinsics, rustc_attrs, trusted_len, unboxed_closures, fn_traits)]
+#![feature(auto_traits, negative_impls, ptr_metadata, specialization, core_intrinsics, rustc_attrs, trusted_len, unboxed_closures, fn_traits, coerce_unsized, unsize)]
 // `_isDebugAssertConfiguration()` is evaluated in the program that inlines it (`functions.rs`)
 #![rustc_preserve_ub_checks]
 
 mod util;
 
+pub mod any_value;
+pub use any_value::{
+    AnyBoxDescribed, AnyBoxPlain, AnyBoxer,
+    SwiftAny, SwiftAnyEq, SwiftConforms, ts_any, ts_any_conforming, ts_any_conforming_described, ts_any_described, ts_any_described_with_conforms, ts_any_object, ts_any_set_object,
+    ts_any_with_conforms, ts_conformance,
+};
+pub mod opened;
+pub use opened::{TsOpen, ts_open_arg, ts_opened};
 pub mod array;
 pub mod character;
 pub mod class;
@@ -102,6 +110,7 @@ pub mod errors;
 pub mod functions;
 pub mod global;
 pub mod hasher;
+pub mod key_path;
 pub mod labeled;
 pub mod numeric;
 pub mod numeric_protocols;
@@ -114,6 +123,10 @@ pub mod lazy_var;
 pub mod sequence;
 pub mod set;
 pub mod slice;
+pub mod sendable;
+pub use sendable::SwiftSendable;
+pub mod sync_field;
+pub use sync_field::SyncField;
 pub mod shared_fn;
 pub mod string;
 pub mod subscript;
@@ -125,10 +138,10 @@ pub mod unbox;
 
 pub use character::{Character, UnicodeScalarInit, char_pattern, ts_unicode_scalar};
 pub use class::{
-    AnyObject, Class, ClassObject, Field, ObjectIdentifier, ObjectRef, SelfRef, StrongRef, Unowned, WeakRef,
-    KeepAlive, alloc, alloc_sendable, swift_type_name, ts_downcast, ts_downcast_dyn, ts_downcast_dyn_object, ts_downcast_object, ts_identical,
+    AnyObject, Class, ClassMeta, ClassObject, ClassType, Field, ObjectIdentifier, ObjectRef, RefPtr, SelfRef, SendableSelfRef, StrongRef, Unowned, WeakRef,
+    KeepAlive, alloc, alloc_sendable, swift_type_name, ts_downcast, ts_downcast_dyn, ts_downcast_dyn_object, ts_downcast_object, ts_downcast_send_object, ts_identical, ts_any_cast, ts_is_kind, ts_object_of, ts_self_object, TsAnyCast, TsObjectOf, TsSelfHandle,
     ClassError, ts_error_object,
-    ts_keep_alive, ts_object_addr, ts_strong,
+    ts_downcast_arc, ts_downcast_shared, ts_downcast_shared_object, ts_keep_alive, ts_object_addr, ts_share, ts_strong, RcWeak, SharedObject, SharedRevive,
 };
 pub use errors::{
     AnyError, SwiftError, ts_err_ref, Catch, CatchDyn, CatchSame, ts_result_catching, ts_try_opt, ts_try_pred, ts_try_run, ts_try_top, ts_try_unit, ts_try_unwrap_all,
@@ -137,15 +150,15 @@ pub use errors::{
 pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
 pub use string::{Characters, ForIn, IntoCharacters, ts_byte_slice};
 pub use describe::{
-    CharacterSequence, ts_describe_any, ts_conditional_description, TsConditionalDescription, DebugDescribe, DebugDescribeDebug, DebugDescribeDisplay, DebugDescribeSwift, Describe,
-    DescribeDebug, DescribeDisplay, DescribeSwift, MODULE_NAME, Mirror, StringInit, SwiftDescription, TypeName, Metatype, ts_type_of, ErasedMetatype, ts_erased_type_of, ClassMetatype, ts_object_type_of, ts_metatype, ts_erased_metatype,
+    AnyDescription, CharacterSequence, ts_describe_any, ts_conditional_description, TsConditionalDescription, DebugDescribe, DebugDescribeContainer, DebugDescribeDebug, DebugDescribeDisplay, DebugDescribeSwift, Describe,
+    DescribeContainer, DescribeDebug, RustContainer, DescribeDisplay, DescribeSwift, MODULE_NAME, Mirror, StringInit, SwiftDescription, TypeName, Metatype, ts_type_of, ErasedMetatype, ts_erased_type_of, ClassMetatype, ts_object_type_of, ts_metatype, ts_erased_metatype,
 };
 pub use concat::{Plus, PlusAssign, SwiftConcat, SwiftConcatAssign, ts_concat, ts_concat_assign};
 pub use numeric::{
     FloatingPointRoundingRule, FloatingPointSign, ts_masking_shl, ts_masking_shr, ts_wrapping_add, ts_wrapping_add_assign,
     ts_wrapping_mul, ts_wrapping_mul_assign, ts_wrapping_sub, ts_wrapping_sub_assign,
 };
-pub use sequence::{AnyIterator, AnySequence, ClassIter, ClassSeq, IteratorProtocol, SeqRef, Sequence, SequenceView, SwiftElements, ViewRef, StrSeq, IntoStrSeq, SeqCopy, ts_str_seq, SwiftClassIterator, SwiftClassSequence, SwiftPatternMatch, ToSwiftArray, ts_array, ts_pattern_match, ts_sequence_array, ts_sequence_set, ts_range_contains, ts_range_is_empty, RangeIsEmpty, ts_set, ts_borrowed_seq, OwnedItem, SequenceOf, SequenceOnce, ElementOf, SeqOf, SeqOfIter};
+pub use sequence::{AnyIterator, AnySequence, ClassIter, ClassSeq, IteratorProtocol, SeqRef, Sequence, SequenceView, SwiftElements, ViewRef, StrSeq, IntoStrSeq, SeqCopy, ts_str_seq, SwiftClassIterator, SwiftClassSequence, SwiftPatternMatch, ToSwiftArray, ts_array, ts_pattern_match, ts_sequence_array, ts_sequence_set, ts_range_contains, ts_range_is_empty, RangeIsEmpty, ts_set, ts_borrowed_seq, OwnedItem, SequenceOf, SequenceOnce, ElementOf, SeqOf, SeqOfIter, Enumerating, EnumeratingSeq, EnumeratingOnce, Lent, LentRef, LentValue};
 pub use lazy::{Lazy, SwiftLazy};
 pub use lazy_var::LazyVar;
 pub use functions::ts_command_line_arguments;
@@ -154,19 +167,23 @@ pub use numeric_protocols::{
     ts_int_convert, ts_int_literal,
 };
 pub use shared_fn::{ts_shared_fn0, ts_shared_fn1, ts_shared_fn2, ts_shared_fn3, ts_shared_fn4, ts_shared_fn5, ts_shared_fn6};
-pub use shared_fn::{ts_shared_async_fn0, ts_shared_async_fn1, ts_shared_async_fn2, ts_shared_async_fn3, ts_shared_async_fn4, ts_shared_async_fn5, ts_shared_async_fn6};
+pub use shared_fn::{ts_send_fn0, ts_send_fn1, ts_send_fn2, ts_send_fn3, ts_send_fn4, ts_send_fn5, ts_send_fn6};
+pub use shared_fn::{ts_unsend_fn0, ts_unsend_fn1, ts_unsend_fn2, ts_unsend_fn3, ts_unsend_fn4, ts_unsend_fn5, ts_unsend_fn6};
+pub use shared_fn::{ts_async_fn_ref0, ts_async_fn_ref1, ts_async_fn_ref2, ts_async_fn_ref3, ts_async_fn_ref4, ts_async_fn_ref5, ts_async_fn_ref6};
+pub use shared_fn::{AsyncFnFuture, ts_shared_async_fn0, ts_shared_async_fn1, ts_shared_async_fn2, ts_shared_async_fn3, ts_shared_async_fn4, ts_shared_async_fn5, ts_shared_async_fn6};
 pub use convert::{ConvertFrom, ts_bool_init, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};
 pub use unref::{Owned, OwnedKeep, OwnedRef, Unref, UnrefCopy, UnrefKeep};
 pub use slice::ArraySlice;
 pub use collection::{
-    BidirectionalCollection, Collection, IndexingIter, IndexingIterator, MutableCollection, RandomAccessCollection, RangeReplaceableCollection, ts_collection_array,
+    BidirectionalCollection, Collection, IndexingIter, IndexingIterator, MutableCollection, RandomAccessCollection, RangeReplaceableCollection, ts_collection_array, Slice, SliceBounds, ts_slice, ts_string_of_chars,
 };
 pub use random::{RandomNumberGenerator, SystemRandomNumberGenerator};
 pub use task::{AsyncIteratorProtocol, AsyncSequence};
 pub use global::Global;
 pub use hasher::{HashFloat, HashUnordered, Hasher, ts_hash_map_by, ts_hash_set_by};
 pub use set::SwiftOptionSet;
+pub use key_path::{KeyPath, KeyPathKind};
 pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};
 
 /// Everything a rustyswift crate needs in scope: every extension trait (imported
@@ -183,8 +200,8 @@ pub mod prelude {
         SwiftConcatAssign as _,
     };
     pub use crate::describe::{
-        DebugDescribeDebug as _, DebugDescribeDisplay as _, DebugDescribeSwift as _, Describe, DescribeDebug,
-        DescribeDisplay, DescribeSwift, StringInitChars as _, StringInitDebug as _,
+        DebugDescribeContainer as _, DebugDescribeDebug as _, DebugDescribeDisplay as _, DebugDescribeSwift as _, Describe,
+        DescribeContainer as _, DescribeDebug, DescribeDisplay, DescribeSwift, StringInitChars as _, StringInitDebug as _,
         StringInitDisplay as _, StringInitSwift as _, SwiftDescription as _,
     };
     pub use crate::errors::{CatchDyn as _, CatchSame as _, ErrorCastClone as _, ErrorCastRef as _};
@@ -206,7 +223,7 @@ pub mod prelude {
     pub use crate::slice::SwiftSliceOps as _;
     pub use crate::sequence::{
         SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftRangeLower as _,
-        SwiftRangeClamp as _, SwiftRangeOverlaps as _, SwiftRangeUpper as _, SwiftSequence as _,
+        SwiftRangeClamp as _, SwiftRangeOverlaps as _, SwiftRangeUpper as _, SwiftSequence as _, EnumeratingSeq as _, EnumeratingOnce as _, LentRef as _, LentValue as _,
     };
     pub use crate::lazy::{SwiftLazy as _, repeatElement___count, sequence__first_, sequence__first_next};
     pub use crate::set::{SwiftOptionSet as _, SwiftSet as _};

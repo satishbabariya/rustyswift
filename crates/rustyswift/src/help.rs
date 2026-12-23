@@ -58,6 +58,8 @@ and its program run.
 
 OPTIONS:
     --release, -O                optimized build
+    --threads <N | auto>         run tasks on the threaded executor with N workers (auto: one per
+                                 CPU); a package's `[async] threads` sets it too
     --package-path <dir>         the package directory
 {CRATES}    -h, --help                   print this help
     -V, --version                print the version and the pinned toolchain
@@ -73,6 +75,8 @@ USAGE:
 
 OPTIONS:
     --release, -O                optimized build
+    --threads <N | auto>         run tasks on the threaded executor with N workers (auto: one per
+                                 CPU); a package's `[async] threads` sets it too
     -o <out>                     the executable to write (default: the program's name)
     --package-path <dir>         the package directory
 {CRATES}    -- <rustc flags>...          passed to rustc as they are
@@ -93,6 +97,8 @@ equals that file.
 
 OPTIONS:
     --release, -O                optimized build
+    --threads <N | auto>         run tasks on the threaded executor with N workers (auto: one per
+                                 CPU); a package's `[async] threads` sets it too
     --package-path <dir>         the package directory
 {CRATES}    -h, --help                   print this help
     -V, --version                print the version and the pinned toolchain

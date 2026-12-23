@@ -461,7 +461,67 @@ print(shapes[0] === square, largest(square, Square(side: 1.0)))
 true 9.0
 ```
 
-`[AnyObject]` holds references to objects of any class.
+A class-constrained protocol's requirement can take or return `Self`. As in Swift, a non-final
+class meets it with a method that takes the class itself and returns `Self`, a subclass can
+override that method, and the result has the type of the object it is called on. Generic code
+gets its own type back, and so does a call on `any P` for a requirement returning `Self`.
+
+```swift
+protocol Linked: AnyObject {
+    var name: String { get }
+    func joined(_ other: Self) -> Self
+    func copy() -> Self
+}
+
+class Node: Linked {
+    let name: String
+    required init(_ name: String) { self.name = name }
+    func joined(_ other: Node) -> Self { Self(name + other.name) }
+    func copy() -> Self { Self(name) }
+}
+
+final class Leaf: Node {
+    override func copy() -> Self { Self(name + "2") }
+    func shout() -> String { name.uppercased() }
+}
+
+func pair<T: Linked>(_ a: T, _ b: T) -> T { a.joined(b).copy() }
+
+let leaf = Leaf("b")
+print(pair(Node("a"), Node("b")).name, pair(leaf, leaf).shout())
+print(leaf.joined(Node("c")).shout())
+let all: [any Linked] = [Node("x"), leaf]
+print(all.map { $0.copy().name })
+```
+
+```output
+ab BB2
+BC
+["x", "b2"]
+```
+
+`[AnyObject]` holds references to objects of any class. An Array of a class converts to an
+Array of `AnyObject` or of a class-constrained protocol, as it converts to an Array of a
+superclass: the new Array holds the same objects.
+
+```swift
+protocol Shape: AnyObject { func area() -> Double }
+final class Square: Shape {
+    let side: Double
+    init(side: Double) { self.side = side }
+    func area() -> Double { side * side }
+}
+
+let squares = [Square(side: 2), Square(side: 3)]
+let shapes: [any Shape] = squares
+var objects: [AnyObject] = squares
+objects += shapes as [AnyObject]
+print(shapes.map { $0.area() }, objects.count, objects[0] === squares[0])
+```
+
+```output
+[4.0, 9.0] 4 true
+```
 
 ## Casts
 
@@ -705,8 +765,8 @@ target: 20 -> 21
 - The class that declares a stored property sets it directly in its own designated
   initializers: a subclass's observers do not run there, as in Swift.
 - Static members are inherited: `LoggingThermostat.make()` calls `Thermostat`'s
-  `static func make()`. Overriding a `class func` or `class var` is an error (RustySwift has no
-  metatypes to dispatch on).
+  `static func make()`. `class func` and `class var` members can be overridden: see
+  [Type members and metatypes](#type-members-and-metatypes).
 - Changing part of an overridden property in place (`items.append(x)`, `items[i] = v`) goes
   through its getter and setter, so the overriding observers run, as in Swift.
 
@@ -787,6 +847,197 @@ print(ib.value + 1, Tagged(value: "s", tag: "t").get(), ib.get())
 2 s 10
 ```
 
+### Type members and metatypes
+
+A `class func` or a computed `class var` can be overridden in a subclass with `override class`,
+and `super.m()` in the override calls the superclass's. The call goes to the class it is made
+on, also when it is made inside an inherited type member: `Self.m()`, `self.m()` and a bare `m()`
+in a `class func` or `static func` call the override of the class the member was called on, as
+in Swift. A metatype value (`Shape.Type`, `Triangle.self`, `type(of: shape)`) dispatches the
+same way, and constructs an object through a `required init`:
+
+```swift
+class Shape {
+    required init() {}
+    class var sides: Int { 0 }
+    class func name() -> String { "shape" }
+    class func describe() -> String { "\(name()) with \(sides) sides" }
+}
+
+class Triangle: Shape {
+    override class var sides: Int { 3 }
+    override class func name() -> String { "triangle" }
+}
+
+final class RightTriangle: Triangle {
+    override class func name() -> String { "right " + super.name() }
+}
+
+print(RightTriangle.describe())
+let shapes: [Shape] = [Shape(), Triangle(), RightTriangle()]
+for s in shapes {
+    print(type(of: s), type(of: s).sides)
+}
+let kind: Shape.Type = Triangle.self
+let made = kind.init()
+print(type(of: made), kind.describe())
+```
+
+```output
+right triangle with 3 sides
+Shape 0
+Triangle 3
+RightTriangle 3
+Triangle triangle with 3 sides
+```
+
+- `Self.m()` in an instance method, and `type(of: obj).m()`, call the object's class's `m`.
+  `Self()` and `self.init()` in a class method construct the class it was called on.
+- A `class var` with a setter can be overridden with one; `Triangle.count = 3`, `t.count += 1`
+  and a bare `count = 3` in a type member call the setter of the class named.
+- `static` members are `final`, and so are `final class` ones, as in Swift: overriding one is an
+  error (`cannot override static method`, `class method overrides a 'final' class method`).
+  `override static func` overrides a `class func` and is final from there on.
+- Metatypes are values: a `Shape.Type` can be stored, passed, returned, put in an Array or a
+  Dictionary, compared with `==` and printed. `Triangle.self` converts to `Shape.Type` where
+  that type is expected, and `c ? Triangle.self : RightTriangle.self` is a `Triangle.Type`.
+- Constructing through a metatype needs a `required init`, as in Swift. A failable one gives an
+  optional (`t.init(size: 3)?.area()`), a throwing one needs `try`, and an `async` one `await`.
+- A type member declared in an extension of the class cannot be overridden, as in Swift, but
+  `Self` in it is the class it was called on, so it calls the overrides of the others.
+- An `async` `class func` can be overridden like any other.
+- A closure over metatypes needs no annotation: `types.map { $0.init() }`.
+
+```swift
+class Loader {
+    let name: String
+    required init?(name: String) {
+        if name.isEmpty { return nil }
+        self.name = name
+    }
+    required init(remote: String) async { name = "remote " + remote }
+    class func kind() -> String { "loader" }
+    class func warmUp() async -> String { "warm " + kind() }
+}
+
+extension Loader {
+    class func banner() -> String { "<\(kind())>" }
+}
+
+final class Cache: Loader {
+    override class func kind() -> String { "cache" }
+    override class func warmUp() async -> String { "cache then " + (await super.warmUp()) }
+}
+
+let kinds: [Loader.Type] = [Loader.self, Cache.self]
+print(kinds.map { $0.banner() }, kinds.map { $0.init(name: "")?.name ?? "nil" })
+for k in kinds {
+    let l = await k.init(remote: "db")
+    print(type(of: l), l.name, await k.warmUp())
+}
+```
+
+```output
+["<loader>", "<cache>"] ["nil", "nil"]
+Loader remote db warm loader
+Cache remote db cache then warm cache
+```
+- An `open class func` or `open class var` of a library can be overridden by another module's
+  subclass, and the library's code that calls it through `Self` or a metatype calls the
+  override.
+
+These are errors or differ for now:
+- overriding a generic `class func`, or an `async` one with an `inout` parameter, and overriding
+  a `class` member in a hierarchy of generic classes, are errors (calling them works,
+  statically);
+- constructing through a metatype with a generic `required init` is an error (calling it on a
+  class works).
+
+### `Self` results
+
+A method or type member that returns `Self` (or `Self?`) returns an object of the class it is
+called on, as in Swift. A call on a subclass has the subclass's type, so a fluent chain keeps
+it, and a `class func` that returns `Self` makes the class it is called on:
+
+```swift
+class Request {
+    var headers: [String] = []
+    required init() {}
+    class func make() -> Self { Self() }
+    func header(_ h: String) -> Self {
+        headers.append(h)
+        return self
+    }
+    func validated() -> Self? { headers.isEmpty ? nil : self }
+}
+
+final class Upload: Request {
+    var bytes = 0
+    func size(_ n: Int) -> Self {
+        bytes = n
+        return self
+    }
+}
+
+let u: Upload = Upload.make().header("A").size(42).header("B")
+print(u.headers, u.bytes, u.validated()?.bytes ?? 0)
+```
+
+```output
+["A", "B"] 42 42
+```
+
+As in Swift, `Self` is the whole result or `Self?`; inside another type (`-> [Self]`) it is an
+error, `covariant 'Self' or 'Self?' can only appear at the top level of method result type`.
+A protocol extension's method returning `Self`, `Self?` or `[Self]` returns the class's
+reference too.
+
+A class meets a protocol *requirement* that returns `Self` (`func copied() -> Self`,
+`static func make() -> Self`) and an initializer requirement (`init(seed:)`) as in Swift, and
+is used through a generic `T: P` (`x.copied()`, `T.make()`, `T(seed: 1)`, `T.init(seed: 1)`)
+or an `any P`, where the requirement's result is an `any P`. A subclass inherits the
+conformance: a call through `T` or `any P` gives an object of the dynamic class.
+
+```swift
+protocol Copying {
+    init(seed: Int)
+    var seed: Int { get }
+    func copied() -> Self
+}
+
+class Doc: Copying {
+    let seed: Int
+    required init(seed: Int) { self.seed = seed }
+    func copied() -> Self { Self(seed: seed + 1) }
+}
+final class Memo: Doc {}
+
+func twice<T: Copying>(_ x: T) -> T { x.copied().copied() }
+func blank<T: Copying>(_ t: T.Type) -> T { T(seed: 0) }
+
+let m: Memo = twice(Memo(seed: 1))
+let d: Doc = Memo(seed: 7)
+print(m.seed, blank(Memo.self).seed, twice(d) is Memo, twice(d).seed)
+```
+
+```output
+3 0 true 9
+```
+
+Swift's rules for a class that may have subclasses apply: its method meeting such a
+requirement must return `Self` (`method 'copied()' in non-final class 'Doc' must return 'Self'
+to conform to protocol 'Copying'`; a `final class` may name itself instead), an initializer
+meeting an initializer requirement must be `required` (`initializer requirement 'init(seed:)'
+can only be satisfied by a 'required' initializer in non-final class 'Doc'`), and `Self(…)`
+needs a `required` initializer. Still errors: a class relying on a protocol extension's
+implementation of such a requirement, and, for a class in a hierarchy, a static or `async`
+method requirement returning `Self` and one with `Self` inside another type (`-> [Self]`). An
+`async` initializer requirement works in a hierarchy, throwing or not.
+
+`Self` works the same in a class with no superclass or subclass, generic ones included:
+`func copy() -> Self { Self(v) }`, `Self.init(v)` and `return self`. In such a class
+`type(of: x).init(…)` constructs the class, which is `x`'s dynamic type too.
+
 ### `open` and other modules
 
 As in Swift, `open` is the access level above `public`: an `open class` can be subclassed in
@@ -806,28 +1057,60 @@ as a subclass in the same module would. An `open var` that is a stored property 
 overridable storage, so that a client can override it with observers or accessors. See
 [Modules](modules.md#subclassing-across-modules).
 
-Class inheritance follows its [design](../../design/proposals/class-inheritance.md), which also
-lists what RustySwift leaves out on purpose: metatypes and overridden `class` members. A method
+Class inheritance follows its [design](../../design/proposals/class-inheritance.md); overridden
+`class` members and metatypes are described in [the classes design](../../design/classes.md),
+section 14. A method
 override can narrow its return type, as in Swift (`override func copy() -> Dog` where the base
 returns `Animal`, or `Dog` where it returns `Animal?`); a call on a `Dog` returns a `Dog`. A
 subscript or property override cannot narrow its type yet. These shapes are errors for now, each one saying so:
 - conformances of a class in a hierarchy to the standard library protocols other than
   `Equatable`, `Hashable`, `Comparable`, `Error`, `Identifiable`, `Sendable`, `Codable`,
   `CustomStringConvertible` and `CustomDebugStringConvertible` (`Sequence`, …); protocols with
-  associated types or static requirements;
+  associated types; a static requirement whose type mentions `Self` (`static func make() ->
+  Self`), and any static requirement met by a generic class (other static requirements work,
+  see [initializer requirements and metatypes](generics-and-protocols.md#initializer-requirements-and-metatypes));
 - a client's subclass adopting a protocol whose requirement is met by a member of a library's
   class (declare the conformance in the library);
 - a generic constraint to a class without subclasses (`T: Puppy`): use the type itself;
 - generic or static subscripts in a hierarchy;
 - a `where` clause on a generic class in a hierarchy that constrains more than its own type
   parameters (`where S.Element: Equatable`); `where T: P` works;
-- a client's override of a library class's generic method; an override of a generic method that
-  uses its class's type parameters, in a subclass that fixes them (`IntBox: Box<Int>`); a member
-  of a hierarchy that returns a `some` type.
+- a client's override of a library class's generic method, unless the method is `open` and has
+  the shape below; an override of a generic method that is not `open` and uses its class's type
+  parameters, in a subclass that fixes them (`IntBox: Box<Int>`); a member of a hierarchy that
+  returns a `some` type.
 
 Generic and `async` methods of the other classes of a hierarchy work, generic classes included,
 and are dispatched on the object's class as in Swift. Another module's subclass can override an
-`open` `async` method.
+`open` `async` method, and an `open` generic method whose type parameters are each constrained
+by one protocol (`CustomStringConvertible`, or a protocol of the class's module whose `any P`
+exists) and are only the types of parameters passed by value:
+
+```swift
+public protocol Labeled { var label: String { get } }
+struct Tag: Labeled { let label: String }
+
+open class Doc {
+    open func stamp<T: CustomStringConvertible>(_ t: T) -> String { "doc#" + t.description }
+    open func tag<L: Labeled>(_ l: L, times: Int) -> String { String(repeating: l.label, count: times) }
+}
+
+// (in a client module, this works the same)
+final class Letter: Doc {
+    override func stamp<T: CustomStringConvertible>(_ t: T) -> String { "letter(\(t)) " + super.stamp(t) }
+    override func tag<L: Labeled>(_ l: L, times: Int) -> String { "<" + super.tag(l, times: times) + ">" }
+}
+
+let d: Doc = Letter()
+print(d.stamp(7), d.tag(Tag(label: "ab"), times: 2))
+```
+
+```output
+letter(7) doc#7 <abab>
+```
+
+Such a method's bodies run with each type parameter bound to the erased value (`any Labeled`),
+so code that asks for the parameter's type itself (`T.self`) sees the erased type.
 
 ```swift
 class Box<T> {
@@ -913,18 +1196,22 @@ the conformance of a class in a hierarchy to 'Sequence' is not supported in rust
 | `deinit` | `impl Drop` |
 | `copy a` | `Rc::clone(&a)` |
 | `a === b` | `Rc::ptr_eq` |
+| a `Sendable` class `C` | `Arc<C>`, built with `alloc_sendable` (its properties are all `let`s) |
 
 Every property access is one short access to its `Field`; no borrow is held across a method
 body, so a method can call other methods on the same object.
 
 ## How this differs from Swift
 
-- Inheritance has no metatypes and no overridden `class` members, and a few shapes are still errors; see [Inheritance](#inheritance).
+- A few shapes of inheritance are still errors, among them overriding a generic `class func`;
+  see [Inheritance](#inheritance) and
+  [Type members and metatypes](#type-members-and-metatypes).
 - A reference held in a variable moves; `copy` makes a second reference.
-- Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
-- In a class that has a superclass or subclasses, a method's `-> Self` result has the declaring
-  class's type: `p.learn("sit").learn("roll")` chains on a `Puppy`, but the result is a `Dog`
-  (the class that declares `learn`). Store it as a `Dog`, or cast it with `as!`.
+- A class is `Sendable` only under Swift 6's rules (a `final class` with only `let`s of Sendable
+  types, see [Sendable](concurrency.md#sendable)); such a class is an `Arc`. Other class objects
+  are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
+- A class cannot rely on a protocol extension's implementation of a requirement returning
+  `Self` (an error: implement it in the class). See [`Self` results](#self-results).
 - A class cannot declare `mutating` methods. It can declare subscripts, operators, and
   `willSet`/`didSet` observers on its stored properties.
 - `is`, `as?` and `as!` from a class reference or `AnyObject` work only to class types. From an

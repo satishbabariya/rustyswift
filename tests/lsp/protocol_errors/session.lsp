@@ -6,7 +6,7 @@
 -> {"method":"initialize","params":{"capabilities":{}}}
 <- {"id":3,"error":{"code":-32600}}
 # an unknown request, an ignored notification, a cancellation
--> {"method":"workspace/symbol","params":{"query":"x"}}
+-> {"method":"textDocument/codeAction","params":{"textDocument":{"uri":"$ROOT/none.swift"}}}
 <- {"id":4,"error":{"code":-32601}}
 -> {"method":"$/cancelRequest","params":{"id":4}}
 -> {"method":"$/setTrace","params":{"value":"off"}}

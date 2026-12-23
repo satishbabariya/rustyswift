@@ -77,8 +77,10 @@ hi hi  6765 39
 The rules follow Swift's `main.swift`:
 
 - A global of `main.swift` (or of a one-file program) is initialized when its declaration runs,
-  in source order. A function that uses it before that traps with "global variable 'x' used
-  before its declaration ran" (Swift reads zeroed memory there).
+  in source order. A function, or a top-level statement above the declaration, that uses it
+  before that traps with "global variable 'x' used before its declaration ran" (Swift reads
+  zeroed memory there). A `let` whose initializer is a constant expression is its value
+  wherever it is used.
 - A global declared in another file of the module, or in a library, is initialized the first
   time it is used, once.
 - Accesses are checked at run time, as for class properties. A read copies the value out at
@@ -245,6 +247,60 @@ print(scale(3))
 
 ```error
 ambiguous use of `scale(_:)`
+```
+
+Functions, methods and static methods may also differ only in their result type. The call's
+context then picks one: a type annotation, the type of the parameter it is passed to, an `as`
+coercion, or the result type a `return` gives it:
+
+```swift
+func value() -> Int { 42 }
+func value() -> String { "forty-two" }
+
+struct Reading {
+    var celsius: Double
+    func shown() -> String { "\(celsius)°C" }
+    func shown() -> Double { celsius * 9 / 5 + 32 }
+}
+
+func twice(_ n: Int) -> Int { n * 2 }
+
+let n: Int = value()
+let r = Reading(celsius: 20)
+let f: Double = r.shown()
+print(n, value() as String, twice(value()), r.shown() as String, f)
+```
+
+```output
+42 forty-two 84 20.0°C 68.0
+```
+
+An operator's other operand is such a context too, as in Swift: `value() + 1` takes the overload
+whose result works with the literal's default type (`Int` for `1`, then `Double`), and
+`value() * rate` the one of `rate`'s type.
+
+```swift
+func value() -> Int { 42 }
+func value() -> Double { 0.5 }
+func value() -> String { "forty-two" }
+let rate = 2.0
+print(value() + 1, value() + 1.5, value() * rate, value() + "!")
+```
+
+```output
+43 2.0 1.0 forty-two!
+```
+
+Without any context the call is ambiguous, as in Swift (`let x = value()`):
+
+```swift,fail
+func value() -> Int { 42 }
+func value() -> String { "forty-two" }
+let x = value()
+```
+
+```error
+ambiguous use of 'value()'
 ```
 
 ## Structs
@@ -481,6 +537,286 @@ generic types".
 
 An implicit member expression (`.origin`, `.at(5)`) names a static property or static method of
 the type the context expects, for structs as well as enums.
+
+### Property wrappers
+
+A struct or class marked `@propertyWrapper` with a `wrappedValue` property is a property wrapper.
+Writing it as an attribute on a variable, `@Clamped(0...10) var level = 5`, stores a `Clamped`
+made by `Clamped(wrappedValue: 5, 0...10)`, as in Swift: the attribute's arguments follow the
+initial value. The variable reads and writes the wrapper's `wrappedValue`, so `level += 20`,
+`level.append(x)` and `&level` go through its getter and setter; `$level` is the wrapper's
+`projectedValue`, if it has one; `_level` is the wrapper itself.
+
+A wrapper can be used on a stored property of a struct or class, a `static var`, a local
+variable (in a function, method, initializer or closure) and a global variable:
+
+```swift
+@propertyWrapper
+struct Clamped {
+    private var value: Int
+    let range: ClosedRange<Int>
+    init(wrappedValue: Int, _ range: ClosedRange<Int>) {
+        self.range = range
+        value = min(max(wrappedValue, range.lowerBound), range.upperBound)
+    }
+    var wrappedValue: Int {
+        get { value }
+        set { value = min(max(newValue, range.lowerBound), range.upperBound) }
+    }
+    var projectedValue: ClosedRange<Int> { range }
+}
+
+struct Thermostat {
+    @Clamped(10...30) var target: Int = 20
+}
+
+enum Audio {
+    @Clamped(0...11) static var volume = 5
+}
+
+func addTen(_ n: inout Int) { n += 10 }
+
+var t = Thermostat(target: 25)
+t.target += 10
+print(t.target, t.$target)
+
+Audio.volume += 4
+addTen(&Audio.volume)
+print(Audio.volume, Audio.$volume)
+
+func score(_ moves: [Int]) -> Int {
+    @Clamped(0...100) var points = 50
+    for m in moves {
+        points += m
+    }
+    return points
+}
+print(score([30, 40]), score([-80]))
+```
+
+```output
+30 10...30
+11 0...11
+100 0
+```
+
+- **Initial values.** A wrapper is made with `init(wrappedValue:)` and the attribute's arguments
+  (`init(wrappedValue:_:)` above) when the variable has an initial value. Without one, a wrapper
+  with an initializer that takes no value (`init()`, or one taking the attribute's arguments) is
+  made with it; otherwise the first assignment makes it (`@Box var total: Int` and then
+  `total = 1`, in a local), or the type's initializer does (`self.target = 25` in `init`; a
+  struct's memberwise initializer takes `target: Int`).
+- **Generic wrappers.** A wrapper with one generic parameter, `struct Logged<Value>`, gets the
+  variable's type as its argument: `@Logged var names: [String]` stores a `Logged<[String]>`. A
+  local's type can be left to inference: `@Logged var count = 0`.
+- **Composition.** `@A @B var x: Int` stores an `A<B<Int>>`, made by
+  `A(wrappedValue: B(wrappedValue: v))`; `x` is the inner wrapper's wrapped value, and `$x` is the
+  outer wrapper's projected value.
+- **Captures.** A closure that uses a wrapped local captures its storage, as in Swift: the
+  closure and the function see the same wrapper.
+- **Statics and globals.** A wrapped `static var` is initialized the first time it is used, like
+  any static, and a wrapped global follows the rules of globals (above): one of `main.swift` is
+  initialized when its declaration runs; its accesses are checked; it belongs to the main thread.
+  Inside the type, `volume`, `Self.volume` and `Audio.volume` all name a wrapped static; a
+  subclass names its class's statics too. Swift does not allow wrappers on global variables yet
+  ("property wrappers are not yet supported in top-level code"); RustySwift does.
+
+```swift
+@propertyWrapper
+struct Logged<Value> {
+    private var stored: Value
+    private(set) var projectedValue: [String] = []
+    init(wrappedValue: Value) { stored = wrappedValue }
+    var wrappedValue: Value {
+        get { stored }
+        set {
+            projectedValue.append("\(stored) -> \(newValue)")
+            stored = newValue
+        }
+    }
+}
+
+@propertyWrapper
+struct Uppercased {
+    private var text = ""
+    init(wrappedValue: String) { self.wrappedValue = wrappedValue }
+    var wrappedValue: String {
+        get { text }
+        set { text = newValue.uppercased() }
+    }
+}
+
+@Logged var visits = 0
+
+func visit() { visits += 1 }
+
+func counter() -> () -> Int {
+    @Logged var n = 0
+    return {
+        n += 1
+        return n
+    }
+}
+
+visit()
+visit()
+print(visits, $visits)
+
+let next = counter()
+print(next(), next(), next())
+
+func greeting() -> String {
+    @Logged @Uppercased var word = "hi"
+    word += " there"
+    return "\(word) \($word.count)"
+}
+print(greeting())
+
+func total(_ fast: Bool) -> Int {
+    @Logged var total: Int
+    if fast { total = 1 } else { total = 2 }
+    total *= 10
+    return total
+}
+print(total(true), total(false))
+```
+
+```output
+2 ["0 -> 1", "1 -> 2"]
+1 2 3
+HI THERE 1
+10 20
+```
+
+A wrapper is an error on a `let`, a computed property, a `lazy var`, a tuple pattern and a
+protocol requirement, as in Swift; so is a wrapper type without a non-static `wrappedValue`, and
+an attribute whose arguments no initializer takes:
+
+```swift,fail
+@propertyWrapper
+struct Box<T> {
+    var wrappedValue: T
+}
+func f() {
+    @Box let fixed = 1
+    print(fixed)
+}
+```
+
+```error
+property wrapper can only be applied to a 'var'
+```
+
+Not supported yet: `willSet`/`didSet` on a wrapped variable, a capture list that names a wrapped
+local (`{ [count] in … }`; use `count` in the closure, or copy it to a `let` first), and wrappers
+with more than one generic parameter.
+
+### Result builders
+
+A type marked `@resultBuilder` with static `build…` methods is a result builder (SE-0289). Marking
+a function parameter with it, `@HTMLBuilder _ content: () -> [Node]`, makes each closure passed
+for that parameter (a trailing closure too) a list of statements whose values the builder
+combines; marking a function, a method or a computed property with it does the same for its body.
+The closure or body is rewritten before it is compiled, as Swift does:
+
+- each expression is passed to `buildExpression` (when the builder has one), and the block's
+  values are combined by `buildBlock` (variadic or one overload per count), or pairwise by
+  `buildPartialBlock(first:)` and `buildPartialBlock(accumulated:next:)` when the builder has
+  both (SE-0348); `buildFinalResult`, if there is one, finishes the outermost block;
+- `if` without `else` uses `buildOptional`; `if`/`else`, `else if` chains and `switch` use
+  `buildEither(first:)` and `buildEither(second:)`; `for … in` uses `buildArray`; `do { }`
+  is a nested block;
+- `let` and `var` declarations are allowed and are not part of the result.
+
+```swift
+indirect enum Node {
+    case text(String)
+    case element(String, [Node])
+    var html: String {
+        switch self {
+        case .text(let s): return s
+        case .element(let tag, let children):
+            return "<\(tag)>" + children.map { $0.html }.joined() + "</\(tag)>"
+        }
+    }
+}
+
+@resultBuilder
+struct HTMLBuilder {
+    static func buildBlock(_ parts: [Node]...) -> [Node] { parts.flatMap { $0 } }
+    static func buildExpression(_ s: String) -> [Node] { [.text(s)] }
+    static func buildExpression(_ n: Node) -> [Node] { [n] }
+    static func buildExpression(_ ns: [Node]) -> [Node] { ns }
+    static func buildOptional(_ c: [Node]?) -> [Node] { c ?? [] }
+    static func buildEither(first c: [Node]) -> [Node] { c }
+    static func buildEither(second c: [Node]) -> [Node] { c }
+    static func buildArray(_ c: [[Node]]) -> [Node] { c.flatMap { $0 } }
+}
+
+func tag(_ name: String, @HTMLBuilder _ content: () -> [Node]) -> Node {
+    .element(name, content())
+}
+
+@HTMLBuilder
+func list(_ items: [String], title: String?) -> [Node] {
+    if let t = title {
+        tag("h2") { t }
+    }
+    for item in items {
+        let upper = item.uppercased()
+        tag("li") { upper }
+    }
+    if items.isEmpty {
+        "empty"
+    } else {
+        "\(items.count) items"
+    }
+}
+
+let page = tag("div") {
+    "Shopping"
+    list(["tea", "milk"], title: nil)
+}
+print(page.html)
+```
+
+```output
+<div>Shopping<li>TEA</li><li>MILK</li>2 items</div>
+```
+
+A protocol requirement can be marked with a builder; a conforming type's implementation of it
+gets the builder too (`protocol View { @ViewBuilder var body: Content { get } }`). A builder can
+be generic (`@ArrayBuilder<Int>`; `func make<T>(@ArrayBuilder<T> _ f: () -> [T])` lets the call
+choose `T`), and its methods can return a different type for each number of components, like
+SwiftUI's view builder.
+
+An explicit `return` in the body turns the builder off (with a warning on a marked function). A
+statement the builder cannot rewrite is Swift's error:
+
+```swift,fail
+@resultBuilder
+struct Lines {
+    static func buildBlock(_ parts: String...) -> [String] { parts }
+}
+func lines(@Lines _ make: () -> [String]) -> [String] { make() }
+let n = 3
+print(lines {
+    "first"
+    if n > 2 {
+        "big"
+    }
+})
+```
+
+```error
+closure containing control flow statement cannot be used with result builder 'Lines'
+add 'buildOptional(_:)' to the result builder 'Lines' to add support for 'if' statements without an 'else'
+```
+
+`guard`, loops other than `for … in`, `break`, `continue`, `defer` and `do`/`catch` are not
+allowed in a builder body, nor are local functions and types. Which closures get a builder is
+decided from the callee's name and argument labels (see
+[Differences from Swift](../differences-from-swift.md#result-builders-are-found-by-name)).
 
 ### Option sets
 
@@ -795,10 +1131,15 @@ print(ledger)
   `@available`, `@objc`, …) are accepted and ignored. See
   [Rust interop](rust-interop.md#attributes).
 - `public`, `internal` (the default), `fileprivate` and `private` control what other files and
-  other modules see; see [Modules, access control and packages](modules.md#access-control).
-  `private(set)` is accepted and ignored.
+  other modules see, and `private` members are visible only in their type's declaration and its
+  extensions in the same file; see [Modules, access control and packages](modules.md#access-control).
+  `private(set)` is accepted and does not restrict the setter.
 - `final`, `convenience`, `override`, `required`, `weak` and `unowned` are for classes; see
   [Classes](classes.md).
+- `@propertyWrapper` declares a property wrapper; `@Name(…)` on a variable wraps it (see
+  [Property wrappers](#property-wrappers)).
+- `@resultBuilder` declares a result builder; `@Name` on a parameter, a function or a computed
+  property applies it (see [Result builders](#result-builders)).
 - `lazy var` is a stored property of a struct or class computed by its initializer when it is
   first read (the initializer can use `self`). Its type is the annotation, or the type of an
   integer, floating-point, string or Boolean literal, or of an initializer call

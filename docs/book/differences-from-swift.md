@@ -82,15 +82,18 @@ variable) is a compile-time error. Swift checks some of these statically and the
 Class `var` properties and global variables are the exception: they are checked at run time, as
 in Swift.
 
-### Closures do not share captured variables
+### Only escaping closures share captured variables
 
-A Swift closure captures variables by reference, through a shared box: changes are visible on both
-sides. A RustySwift closure borrows its captures (if it does not escape) or moves them into itself (if
-it is stored or returned). A closure that changes its captures borrows them mutably while it is alive.
+A Swift closure captures every variable by reference, through a shared box. A RustySwift closure
+that does not escape borrows its captures, and one that changes them borrows them mutably while it is
+alive. An escaping closure (stored, returned, or passed to an `@escaping` parameter) shares a
+variable through a box, `Rc<rustyswift_rt::Field<T>>`, when it or the enclosing code changes the
+variable after the closure is made, so changes are visible on both sides as in Swift; it copies the
+variables nobody changes.
 
-**Why:** shared mutable boxes are reference-counted, mutable shared state, which Rust only allows
-through `Rc<RefCell<…>>`. Rust closures give the same expressiveness for the common cases without
-any allocation. See [Closures](reference/closures.md).
+**Why:** a box is reference-counted, mutable shared state, which costs an allocation and a check
+on each access. Rust closures give the same behaviour without it wherever no one can see the
+difference. See [Closures](reference/closures.md#escaping-closures-share-the-variables-they-change).
 
 ### A stored closure is reference-counted
 
@@ -112,6 +115,13 @@ can be printed. Swift requires them to be `Sendable` instead. A `catch GraphErro
 on an untyped `throws` needs the type arguments to be known from the clause. With typed throws they
 always are.
 
+A `rethrows` algorithm of the standard library (`sorted(by:)`, `reduce`, `split(whereSeparator:)`, …)
+is compiled twice, once for a closure that throws and once for one that does not; the call picks
+one by its closure. **Why:** a closure that throws returns a `Result`, so it has a different type
+from one that does not, and the plain algorithm stays as fast as before. A String's
+`split(maxSplits:…)` and `split(omittingEmptySubsequences:…)`, and a Substring's
+`split`, `prefix(while:)` and `drop(while:)`, take only a closure that does not throw.
+
 ### `Int` is always 64 bits; `UInt` is word-sized
 
 `Int` is `i64` on every target. Swift's `Int` is pointer-sized, which is 64 bits on every platform
@@ -126,33 +136,90 @@ integer type, such as `sync_channel(4)`, `std.process.exit(0)` and `Duration.fro
 Any other integer literal passed to a Rust function is an `Int`, so `Mutex.new(0)` holds an
 `Int`. Convert other values explicitly, with `UInt(n)` or `Int(s.len())`.
 
-### No runtime type information
+### Dynamic casts ask the value, or a table the compiler builds
 
-`is`, `as?` and `as!` are supported in three places only:
+Rust values carry no type metadata, so `is`, `as?` and `as!` work on the values that can be seen
+as Rust's `&dyn Any`: an `Any`, an `any P` (or `any A & B`), a value of a generic type `T`, a
+function, or a value of a concrete type, optionally wrapped in an `Optional`. They also work on
+errors (an `any Error` is a `Box<dyn Error>`) and on class references, whose objects know their
+class; see [Classes](reference/classes.md#casts).
 
-- On errors. An `any Error` is a `Box<dyn Error>` that can be downcast, in `catch` clauses and with
-  `error as? T`.
-- From a class reference to a class. A class object knows its class, so `as`/`is` patterns work in
-  a `switch` over one too; see [Classes](reference/classes.md#casts).
-- From an `any P` value to a concrete type that conforms to `P`: a struct, enum or class of the
-  program, or a standard type such as `Int` that an extension makes conform. Every conformer of a protocol used
-  as `any P` can hand out its value as Rust's `&dyn Any`, so `event as? Click`,
-  `case let k as Key:` and `for case let k as Key in events` work. A struct or enum comes out as a
-  copy, as in Swift.
+- `Any` is a box (`Box<dyn SwiftAny>`) that holds a copy of any value. Putting an `any P` into an
+  `Any` puts in the value the existential holds, as Swift does. A class object stays itself, so
+  the `Any` casts to its class.
+- A cast to a type (`x as? Int`, `x as! Point`, `x is [Int]`, `x as? T`,
+  `x as? (Int) -> Int`) compares the exact type. A cast to a class also accepts a subclass.
+- A cast to a protocol (`x as? any P`, `x is P`, `x as? any A & B`, a `typealias` of a
+  composition) first asks the value. Every struct and enum, generic ones too, lists the
+  protocols it conforms to for every type argument; an `any P` and an `Any` holding one answer
+  through it. Then the cast tries a table the compiler emits for each protocol the program casts
+  to: the non-generic types that conform, of this module or another (a class, or a standard type
+  such as `Int` that an extension makes conform). Conformances inherited through a refined
+  protocol or a superclass count.
+- `x is Equatable`, `Hashable`, `Comparable` and `CustomStringConvertible` work the same way.
+  The standard types answer for themselves (`[1, 2]` is `Equatable`, `[Any]` is not), and so does
+  an enum without payloads, which is `Hashable` without saying so.
 
-There is no `Any` and no `Mirror`;
-`type(of: x)` is the static type of `x` (printing it prints the type's name).
+Differences:
 
-**Why:** Rust values carry no type metadata. Generics are compiled per type, and `any P` is a trait
-object with a vtable for `P` only.
+- A few conformances are seen by neither the value nor the table. The compiler warns at the cast
+  about each:
+  - a conformance that depends on the type arguments (`extension Box: P where T: Equatable`);
+  - a generic class's conformance;
+  - the conformance of a generic type, for a value of a generic parameter type `T` or an `Any`
+    made from one;
+  - the conformance this module gives a generic type of another module;
+  - a generic type, in a cast to a composition with `as?`.
+- `x is P` works for any protocol of the program, one with associated types too. `x as? any P`
+  needs `P` usable as `any P`. There is no `any CustomStringConvertible`, a cast to `any Equatable` or `any Hashable` is not
+  supported, and some protocols with associated types have no `any P` (see below), so casting to
+  one with `as?` is an error; test with `is`.
+- `any P` of a protocol with associated types: a protocol with a `where` clause other than
+  bounds on its associated types or `==` on an inherited one, or a class-constrained one that
+  refines `Sendable`, has no `any P` yet (an error). A class-constrained protocol's requirement
+  cannot have `Self` in a function type or a dictionary's key (an error). A generic
+  requirement called on `any P` gets `Any` for its type parameters (a type parameter with a
+  constraint other than `CustomStringConvertible` is an error there, and so is opening such an
+  `any P`). `any Hashable` (and `any Equatable`, `any Comparable`) values compare with `==`,
+  which Swift does not allow on them.
+- A value of a type that does not print (such as a struct with a closure property) prints as
+  `<value>` inside an `Any`.
+- There is no `Mirror`. `type(of: x)` is the static type of `x` (printing it prints the type's
+  name), except for a class object, whose `type(of:)` is its dynamic class. The metatypes of a class
+  hierarchy with overridable type members (`class func`, `class var`, `required init`) are values
+  that dispatch on the class (`let t: Shape.Type = Triangle.self; t.describe()`); see
+  [Classes](reference/classes.md#type-members-and-metatypes).
+
+```swift
+protocol Named { var name: String { get } }
+struct Robot: Named { var name: String }
+struct Crate<T>: Named { var items: [T]; var name: String { "crate of \(items.count)" } }
+extension Int: Named { var name: String { "number \(self)" } }
+let things: [Any] = [Robot(name: "R2"), Crate(items: ["a", "b"]), 7, "text"]
+for t in things {
+    if let n = t as? any Named { print(n.name) } else { print("not named:", t, t is any Equatable) }
+}
+```
+
+```output
+R2
+crate of 2
+number 7
+not named: text true
+```
+
+**Why:** Generics are compiled per type, and `any P` is a trait object with a vtable for `P` only.
+A Rust value cannot be asked which traits its type implements, so each type lists its
+conformances itself, and the compiler lists the rest in the tables. A generic impl cannot list a
+conformance that holds only for some type arguments.
 
 ```swift,fail
-let x = 3
-if x is Int { print("int") }
+let x: Any = 3
+if let d = x as? CustomStringConvertible { print(d.description) }
 ```
 
 ```error
-dynamic casts (`as?`, `as!`, `is`) are not supported
+dynamic cast from 'Any' to 'CustomStringConvertible' is not supported in rustyswift
 ```
 
 ### Globals belong to the main thread and are checked when used
@@ -183,6 +250,10 @@ see: a concrete parameter type is preferred to a generic one, and an overload th
 defaulted arguments out is preferred. The differences:
 
 - A referenced but uncalled overloaded name (`let f = describe`) is an error.
+- Overloads that differ only in their result type are chosen by the type an annotation, a
+  parameter, an `as` coercion, a `return` or an operator's other operand (`value() + 1`)
+  gives the call; Swift's solver also weighs other uses of the result, where RustySwift may
+  report the call as ambiguous.
 - Methods named like a protocol requirement must differ in labels: a witness is found by name.
 - Local functions (declared in a function body) cannot be overloaded by parameter type; give
   them different labels. Initializers can be (`init(_ x: Int)` and `init(_ x: String)`), except
@@ -219,6 +290,14 @@ in the first file mean its private `x`, and uses elsewhere mean the internal one
 an ambiguous use in the first file. **Why:** the private declaration is renamed per file before
 the files are combined.
 
+### `private(set)` does not restrict the setter
+
+`private(set) var total = 0` (and `fileprivate(set)`, `internal(set)`) is accepted, and the
+property's setter has the property's own access level. `private` itself is Swift's: see
+[Access control](reference/modules.md#access-control). **Why:** a Rust field has one visibility
+for reading and writing, and the compiler does not check assignments against the setter's level
+yet.
+
 ### A bare name in a pattern is an error
 
 `case x:` is rejected; write `case let x:` to bind, or `.x` for an enum case. **Why:** in Rust a
@@ -236,6 +315,23 @@ See [Strings](reference/strings.md).
 Overflow traps as in Swift, with Rust's message (`attempt to add with overflow`). Index-out-of-range
 and conversion traps use Swift's messages.
 
+### Codable is serde
+
+`Codable` is synthesized by serde's derives, when the package depends on serde, and JSON is
+serde_json's (`try serde_json.to_string(p)`, `try serde_json.from_str(text)`). There is no
+`JSONEncoder` or `JSONDecoder`. The JSON differs from Swift's in a few places:
+- A whole `Double` is written `2.0`; Swift writes `2`.
+- A case without a payload is `"point"`; Swift writes `{"point":{}}`.
+- An unlabeled payload is `{"polygon":[…]}`; Swift writes `{"polygon":{"_0":[…]}}`.
+- Decoding errors are serde's messages ("missing field `id` at line 1 column 17"), not
+  `DecodingError` values.
+- Strategies such as `.convertToSnakeCase` have no equivalent: rename with `CodingKeys` or
+  `@serde(rename: …)`.
+
+A custom `encode(to:)` or `init(from:)` is an error (rustyswift has no `Encoder` or `Decoder`), and
+so is a `Codable` class. Without serde, `Codable` is accepted and does nothing. See
+[Rust interop](reference/rust-interop.md#codable).
+
 ### Additions that Swift does not have
 
 - Single-quoted character literals: `'x'`.
@@ -245,6 +341,10 @@ and conversion traps use Swift's messages.
 - Rust methods and Rust types (`s.len()`, `std.collections.BTreeMap<K, V>`); see
   [Rust interop](reference/rust-interop.md).
 - `borrow x` as an expression, giving a shared borrow that can be kept in a local.
+- A property wrapper on a global variable (`@Clamped(0...10) var level = 5` at the top level). Swift
+  6 rejects it ("property wrappers are not yet supported in top-level code"); in RustySwift the
+  storage `_level` is a global like any other, and a trap names it (`global variable '_level'
+  used before its declaration ran`). See [Property wrappers](reference/declarations.md#property-wrappers).
 - `.pointee` on a Rust value that refers to another (`MutexGuard`, `RefMut`, `&mut V`) reads or
   assigns the value it refers to (`guard.pointee += 1`). Assigning to a call's result assigns
   through it (`counts.entry(k).or_insert(0) += 1`). In Swift, `pointee` exists only on unsafe
@@ -258,24 +358,38 @@ and conversion traps use Swift's messages.
 
 A class reference is an `Rc`: `let b = a` moves the reference at `a`'s last use and adds a second
 reference (an `Rc` clone, not a copy of the object) when `a` is used again; `copy a` writes that
-explicitly. Class objects are not `Sendable`.
+explicitly. A class object is `Sendable` only when Swift 6 allows it (a `final class` whose
+stored properties are all `let`s of Sendable types); such a class is an `Arc`
+([Sendable](reference/concurrency.md#sendable)).
 
 Single inheritance works for the common cases: a superclass, `override` of methods, properties
 and subscripts, `super`, upcasts and dynamic dispatch, with Swift's initializer rules, casts
 (`as?`, `as!`, `is`), inherited protocol conformances, `T: Base` constraints, `deinit` chains,
-generic superclasses and subclasses (`IntBox: Box<Int>`, `Sub<T>: Box<T>`) and subclasses of a
-library's `open` classes, generic ones included.
+generic superclasses and subclasses (`IntBox: Box<Int>`, `Sub<T>: Box<T>`), subclasses of a
+library's `open` classes, generic ones included, and overridden `class func` and `class var`
+members dispatched through metatypes (`type(of: obj).make()`, `Self.make()`, `t.init()` with
+`t: Base.Type`), failable, throwing and `async` ones included. Overriding a generic `class func`,
+or a `class` member of a generic class, is an error for now.
 These are errors for now: a hierarchy's conformances to the standard library protocols other
 than `Equatable`, `Hashable`, `Comparable`, `Error`, `Identifiable`, `Sendable`, `Codable` and
-the description protocols (those work, generic classes included), or to protocols with associated types or
-static requirements; a `where` clause on a generic class in a hierarchy that constrains more
-than its type parameters (`where S.Element: Equatable`; `where T: P` works). Two more are errors,
+the description protocols (those work, generic classes included), or to protocols with
+associated types; a static requirement whose type mentions `Self` (`static func make() ->
+Self`) or that a generic class of a hierarchy meets (other static requirements work); a `where`
+clause on a generic class in a hierarchy that constrains more than its type parameters (`where S.Element: Equatable`; `where T: P` works). Two more are errors,
 each message saying what to
 write instead: a generic constraint to a class without subclasses (`T: Puppy`, which admits only
 `Puppy`: write `Puppy`), and a client's subclass adopting a protocol through a method that a
 library's class declares (declare the conformance in the library). The second is because the
 library's dispatch trait and the protocol would both have the method, which Rust calls
 ambiguous; within one module the compiler renames the class's method to avoid it.
+Another module's subclass can override a library's `open` generic method only when each type
+parameter is constrained by one protocol and is only the type of parameters passed by value; the
+method's bodies then see each type parameter as the erased `any P`, so `T.self` names that type.
+A method returning `Self` has the type of the class it is called on, as in Swift, and a class
+meets a protocol requirement returning `Self`. It meets it through the protocol extension's
+implementation only for a class-constrained protocol (otherwise implement it in the class).
+`x as? Self`, `x is Self` and `x as! Self` in a class's methods check the dynamic class of
+`self`, as Swift does.
 
 **Why:** a class is an `Rc` to its storage, so a move is what Rust does with an `Rc`, and `copy`
 is `Rc::clone`. A class with subclasses is a trait object (`Rc<dyn Animal__Class>`), and the
@@ -360,6 +474,17 @@ an exclusivity message. A value that cannot be copied (one holding an `any P & Q
 captured by a closure that is created inside another closure and stored. **Why:** a stored closure is shared, and it is called
 through a `RefCell`; its captures are copied each time the inner closure is created.
 
+### Result builders are found by name
+
+A closure gets a parameter's result builder when every function, method or initializer of the
+callee's name whose labels fit the call marks that parameter with the same builder; Swift picks
+the callee by type first. A `buildExpression` overload is chosen from the expression's type, so a
+closure parameter whose type comes from a generic parameter may need an annotation
+(`{ (p: Product) in p.name }`). `buildLimitedAvailability` is never called, as there is no
+`if #available`. **Why:** the builder transform runs on the syntax tree before the lowering,
+which has no type checker; rustc infers the types of the partial results. See
+[Result builders](reference/declarations.md#result-builders).
+
 ### Local types
 
 A type declared inside a function prints its qualified name as `main.Shape.Kind`. Swift prints
@@ -382,8 +507,12 @@ A `Set` or `Dictionary` index is an `Int`, the element's position in iteration o
 `ClosedRange`'s index is its element. A collection's `Index` must be copyable; a struct of copyable
 values is. Algorithms
 such as `map`, `filter`, `reversed()` and `prefix(_:)` on a collection return an Array, not a lazy
-view or a `SubSequence`. **Why:** the runtime's `Collection` trait gives one index type per
-collection, and Arrays are the one result type the rest of the language already handles.
+view or a `SubSequence`. A range subscript on the program's own collection (`ring[2..<5]`) and
+its `SubSequence` are a `Slice` that copies the elements it covers and keeps the base's
+indices. An `any Collection<T>` value is a copy of the elements in an Array, and an
+`any Sequence<T>` is a type-erased sequence. **Why:** the runtime's `Collection` trait gives one
+index type per collection, and Arrays are the one result type the rest of the language already
+handles.
 
 ### Rust's std instead of Foundation
 
@@ -412,8 +541,10 @@ the library otherwise.
 ### Async code runs on one thread, in a fixed order
 
 `async` functions, `await`, tasks, `async let`, task groups and actors work as in Swift (see
-[Concurrency](reference/concurrency.md)). The program runs on a single-threaded executor that
-is part of the RustySwift runtime:
+[Concurrency](reference/concurrency.md)). By default the program runs on a single-threaded
+executor that is part of the RustySwift runtime (with `--threads N` it runs on several threads
+instead, and the points about order below no longer hold; see
+[Running tasks on several threads](reference/concurrency.md#running-tasks-on-several-threads)):
 
 - Ready tasks run in the order they became ready, and a task gives up the thread only at an
   `await` that suspends. Every run of a program therefore prints the same output. Swift makes
@@ -422,29 +553,55 @@ is part of the RustySwift runtime:
   ties in the order they started sleeping. A task that never suspends delays every sleeper.
 - When every task is waiting and nothing (no timer, no other task) can wake one, the program
   traps with `Fatal error: all tasks are suspended; nothing can resume them`. Swift would hang.
-- `Sendable` is accepted and not checked: nothing crosses a thread.
+- A class that conforms to `Sendable` is checked with Swift 6's rules and messages (Swift 5 only
+  warns): it must be `final`, and its stored properties `let`s of Sendable types. A
+  `T: Sendable` constraint accepts value types of Sendable values, Sendable classes and
+  actors, and a `@Sendable` closure cannot mutate what it captured or capture a non-Sendable
+  value. On the default executor nothing crosses a thread, so `Sendable` changes what compiles,
+  not what runs ([Sendable](reference/concurrency.md#sendable)); with `--threads N` it decides
+  which tasks run in parallel. `@Sendable` on an `async` function type
+  changes nothing yet.
 - A task body owns what it captures, like any escaping closure: write `copy x` inside it to
   give the task its own copy and keep using `x` outside. Mutating a captured `var` is an error,
-  as in Swift 6.
+  as in Swift 6. Changing a property of a captured class object is not: the task shares the
+  object.
 - A throwing task's error can be read once (`try await task.value`); reading it again traps.
 - An `async let` that is never awaited is cancelled when its scope ends, but the scope does not
   wait for it to finish.
 - An actor is shared between tasks like any class reference: `let a = copy account` before
   `Task { await a.deposit(1) }`, because a task body owns what it captures.
-- `@MainActor` is accepted and has no effect, since every task runs on the main thread;
-  `MainActor.run { … }` runs its body.
+- `@MainActor` and the program's own global actors are checked at compile time, with Swift's
+  messages. At run time they change nothing on the default executor, since every task runs on
+  the main thread (with `--threads N`, a global actor's code runs on the main thread). A global
+  actor's own members, which are isolated to that actor instance, are not checked. Overloads
+  that differ in isolation are told apart by their labels, then by the types of the arguments
+  the compiler knows; where those do not decide, the first one declared is checked.
 - Task group results arrive in the order the children finish, which here is the same on every
   run; in Swift it is not, so portable code should not depend on it.
-- An `@escaping` async closure parameter that a task or another closure calls is shared, and
-  its calls may overlap, so it cannot mutate what it captured (Swift allows that for a closure
-  that is not `@Sendable`). Each task that calls it holds its own reference.
+- An `@escaping` async closure parameter may be stored or shared, and its calls may overlap, so
+  it cannot mutate what it captured (Swift allows that for a closure that is not `@Sendable`).
+  Each task that calls it holds its own reference.
+- A stored async closure that changes a variable it captured holds that variable for the whole
+  call, so two calls that overlap (in two tasks, across an `await`) trap. Swift 6 rejects
+  calling such a closure from two tasks.
 - `copy x` inside an escaping closure (not only a task body) gives the closure its own copy when
   the closure is created, so `x` stays usable afterwards.
 - `for await` over a concrete type checks the `AsyncSequence` conformance by shape: it calls
   `makeAsyncIterator()` and `next()` directly. Over a generic `S: AsyncSequence`, `next()` always
   throws, as in Swift 5, so the loop is `for try await`. `any AsyncSequence` is not supported.
-  An `AsyncStream` buffers every element (no buffering policies or `onTermination`). A
-  continuation that is never resumed ends in the deadlock trap rather than a leak warning.
+  The `AsyncSequence` operators (`map`, `filter`, …) take synchronous closures only, and the
+  sequence one returns is typed `AsyncOps<T>` (Swift's `AsyncMapSequence<Base, T>` & co.).
+  A continuation that is never resumed ends in the deadlock trap rather than a leak warning.
+- An `AsyncStream` and its continuation are Swift's, with buffering policies, `yield`'s result
+  and `onTermination`. The differences:
+  - A buffering policy is written in the call that makes the stream, not passed in a variable.
+  - Dropping the last copy of a stream's continuation finishes the stream (`onTermination` gets
+    `.finished`).
+  - A stream is cancelled when the last copy of it and of its iterator is dropped. A stream
+    passed to a function is dropped when that function is done with it, which can be earlier
+    than Swift releases it.
+  - When the consuming task is cancelled, `onTermination` gets `.cancelled` when that task next
+    runs, not inside `cancel()`.
 
 ### Conditional compilation follows the Rust target
 
@@ -472,6 +629,29 @@ with these differences:
   `::` stay rustc's `--deny`. A package manifest has no build settings, so a package's
   conditions come from the command line (`rustyswift build -D NAME`), for the root module only.
 
+### Key paths
+
+Key paths work as functions and as values (`KeyPath`, `WritableKeyPath`,
+`ReferenceWritableKeyPath`, `x[keyPath:]`, `appending(path:)`: see
+[Expressions](reference/expressions.md#key-paths)), with these differences:
+
+- `PartialKeyPath` and `AnyKeyPath` are not supported: they read a value as `Any`.
+- A key path's `description` is `\Root.components` for every path (`\Dog.tricks`,
+  `\[Int].[0]`, `\Person.scores["math"]`). Swift prints that for stored properties of structs,
+  tuples and `.self`, but `<computed 0x… (Type)>` for class properties, computed properties and
+  subscripts. `type(of:)` of a key path prints `_`.
+- Two key paths are equal (and hash alike) when their root types and components are, as written,
+  with a subscript's arguments compared by their `debugDescription`. `==` compares key paths of
+  the same `Root` and `Value` types.
+- Writing through a key path replaces the whole value: a change below it
+  (`p[keyPath: kp].append(x)`, `p[keyPath: kp] += 1`) reads the value, changes it and writes it
+  back, as for a computed property with a setter.
+- A key path literal passed as an argument where the parameter's type is not known to be a key
+  path (a generic `T`, a Rust function) is a function, as when a function is expected.
+- Whether a literal is writable is decided from what the compiler knows of each component; a
+  component it cannot see (a member of a Rust type, a protocol requirement) makes the path
+  read-only.
+
 ### Exhaustiveness and other errors come from rustc
 
 Diagnostics are rustc's, rewritten into Swift terms; their wording differs from swiftc's. See the
@@ -493,14 +673,12 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 
 | feature | status | issue |
 |---|---|---|
-| `Sendable` classes | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
-| a member's own `where` on its type's parameters (`func f() where First == Second` inside `Pair`); the same constraint on an extension works | planned | |
-| throwing closures passed to `sorted(by:)`, `reduce` and other standard-library methods (`map`, `filter`, `compactMap`, `forEach`, `allSatisfy`, `contains(where:)`, `first(where:)` work) | not decided | |
-| `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, stored or returned async closures, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
-| `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
+| `@unchecked Sendable` classes; `weak`/`unowned` references to a `Sendable` class, and one as `AnyObject`, conforming to a class-constrained protocol or to `Error`; actors as `Sendable`; `@Sendable` `async` function types (`Sendable` classes and synchronous `@Sendable` closures work: [Sendable](reference/concurrency.md#sendable)) | designed in [multi-threaded concurrency](../design/proposals/multithreaded-concurrency.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
+| a global `@TaskLocal var` or a library's `public` one (task-local `static var`s work), multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
-| macro declarations (Rust macros can be called, `#vec(…)`), key paths as values (`KeyPath`, `x[keyPath:]`; a key path as a function works), result builders | not planned for v1 | |
-| property wrappers on locals, globals and `static` properties (wrappers on instance properties of structs and classes work, with `$x` projected values) | not yet | |
+| macro declarations (Rust macros can be called, `#vec(…)`) | not planned for v1 | |
+| a generic `enum` without cases (write a generic result builder as a `struct`) | not yet | |
+| `willSet`/`didSet` on a property with a wrapper; a capture list naming a wrapped local (`{ [count] in … }`); a property wrapper with more than one generic parameter (wrappers on properties, statics, locals and globals work: [Property wrappers](reference/declarations.md#property-wrappers)) | not yet | |
 | `defer` running on a trap | not planned: a trap stops the program | |
 | `String(format:)` | removed; use `"\(x, format: ".2")"` (Rust's format spec) | [#427](https://github.com/satishbabariya/rustyswift/issues/427) |
 | generic code comparing `String`s canonically (`T: Equatable`, `T = String`) | not decided | |

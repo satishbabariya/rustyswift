@@ -29,6 +29,8 @@ const IGNORED: &[&str] = &[
     // the standard library's `@_arrayLike extension Sequence` (`stdlib_core.rs`; read by
     // `foreign_extension`)
     "_arrayLike",
+    // an `extension Substring` or `extension StringProtocol`, made an `extension String` (`main.rs`)
+    "_textExtension",
     "available",
     "main",
     "objc",
@@ -38,6 +40,10 @@ const IGNORED: &[&str] = &[
     "usableFromInline",
     "testable",
     "MainActor",
+    // a global actor type (`isolation.rs`; its name as an attribute is skipped by `rust_attrs`)
+    "globalActor",
+    // a task-local value (`task_local.rs`)
+    "TaskLocal",
     "preconcurrency",
     "Sendable",
     "escaping",
@@ -45,8 +51,15 @@ const IGNORED: &[&str] = &[
     "warn_unqualified_access",
     "dynamicMemberLookup",
     "propertyWrapper",
+    // a result builder type (`result_builders.rs` applies it before the lowering)
+    "resultBuilder",
     "_spi",
     "_implementationOnly",
+    // a struct whose initializer with a `where` clause moved to an extension (`member_where.rs`)
+    "_bodyInit",
+    // `Codable` through serde (`codable.rs`; read by `lower/item.rs`)
+    "_codableRawValue",
+    "_codableDefault",
 ];
 
 /// `@inlinable`, `@inline(__always)`, `@inline(never)`: the attributes a computed property takes,
@@ -65,7 +78,7 @@ impl Lcx<'_> {
     pub fn rust_attrs(&mut self, attrs: &[Attribute]) -> r::AttrVec {
         let mut out = r::AttrVec::new();
         for a in attrs {
-            if is_rustyswift_attr(a) {
+            if is_rustyswift_attr(a) || self.is_global_actor_attr(a) {
                 continue;
             }
             out.push(self.rust_attr(a));
@@ -76,7 +89,7 @@ impl Lcx<'_> {
     /// Report the Rust attributes in a position that cannot carry them.
     pub fn reject_rust_attrs(&mut self, attrs: &[Attribute], what: &str) {
         for a in attrs {
-            if !is_rustyswift_attr(a) {
+            if !is_rustyswift_attr(a) && !self.is_global_actor_attr(a) {
                 let name = a.path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
                 self.diags.push(
                     rustyswift_syntax::Diagnostic::error(a.span, format!("attribute `@{name}` is not supported on {what}"))

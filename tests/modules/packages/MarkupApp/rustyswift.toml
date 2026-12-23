@@ -1,0 +1,6 @@
+[package]
+name = "MarkupApp"
+type = "bin"
+
+[dependencies]
+Markup = { path = "../Markup" }

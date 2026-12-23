@@ -214,6 +214,19 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
 
     fn visit_expr(&mut self, e: &'tcx hir::Expr<'tcx>) {
         if let Some(r) = self.results {
+            // a wrapped variable's use, `level` read as `_level.wrappedValue` (`wrappers.rs`): the
+            // member's name has an empty span; the name written has the wrapped value's type
+            let member = match e.kind {
+                hir::ExprKind::MethodCall(seg, ..) => Some(seg.ident),
+                hir::ExprKind::Field(_, ident) => Some(ident),
+                _ => None,
+            };
+            if let Some(ident) = member
+                && ident.span.is_empty()
+                && ident.name.as_str() == "wrappedValue"
+            {
+                self.add_type(e.span, r.expr_ty_opt(e));
+            }
             match e.kind {
                 hir::ExprKind::Path(ref qpath) => {
                     let sp = match qpath {

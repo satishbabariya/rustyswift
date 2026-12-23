@@ -23,6 +23,7 @@ use rustyswift_syntax::ast::*;
 use crate::module::Unit;
 
 pub fn rewrite(units: &mut [Unit], externals: &mut [Unit]) {
+    composition_aliases(units, externals);
     // the generic parameters of every type the module can extend
     let mut params: HashMap<String, Vec<String>> = HashMap::default();
     for u in units.iter().chain(externals.iter()) {
@@ -125,7 +126,7 @@ pub fn ext_substitution(params: &[String], reqs: &[Requirement]) -> (HashMap<Str
             rest.push(r.clone());
             continue;
         };
-        let (pa, pb) = (simple(a).and_then(|n| pos(n)), simple(b).and_then(|n| pos(n)));
+        let (pa, pb) = (simple(a).and_then(pos), simple(b).and_then(pos));
         let (gone, to) = match (pa, pb) {
             (Some(x), Some(y)) if x == y => continue,
             (Some(x), Some(y)) if x < y => (simple(b).unwrap().to_string(), a.clone()),
@@ -188,7 +189,14 @@ fn extension(it: &mut Item, params: &HashMap<String, Vec<String>>) {
         return;
     }
     let map: HashMap<String, String> = subst.iter().filter_map(|(k, t)| simple(t).map(|n| (k.clone(), n.to_string()))).collect();
-    crate::file_private::substitute_in(&mut x.members, &mut rest, &map, &subst);
+    // the bare name of a generic type is the type with its parameters (`-> Pair` is
+    // `Pair<First, First>` in `extension Pair where Second == First`)
+    let mut types = subst.clone();
+    if params.get(&head).is_some_and(|p| !p.is_empty()) {
+        let args = names.iter().map(|n| subst.get(n).cloned().unwrap_or_else(|| path_ty(n, sp))).collect();
+        types.insert(head.clone(), Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: head.clone(), span: sp }, generic_args: args }]), span: sp });
+    }
+    crate::file_private::substitute_in(&mut x.members, &mut rest, &map, &types);
     // the same-type requirements stay first, unchanged, for the lowering
     let mut reqs: Vec<Requirement> = x
         .where_clause
@@ -281,5 +289,86 @@ fn func(it: &mut Item) {
     }
     if !map.is_empty() {
         crate::file_private::rename_in(it, &map);
+    }
+}
+
+/// `typealias Codec = Serializable & Deserializable`, as Swift's `Codable` is: a conformance to
+/// the alias (`extension Int: Codec`, `protocol Model: Codec`) or a constraint by it
+/// (`T: Codec`, `where T: Codec`) is to each of its protocols. Those uses are expanded here and
+/// the alias goes away; as a value's type (`any Codec`) it is the composition.
+fn composition_aliases(units: &mut [Unit], externals: &mut [Unit]) {
+    let mut aliases: HashMap<String, Vec<Type>> = HashMap::default();
+    for u in units.iter().chain(externals.iter()) {
+        for it in &u.file.items {
+            if let ItemKind::TypeAlias(t) = &it.kind
+                && t.generics.params.is_empty()
+                && let TypeKind::Composition(ps) = &t.ty.kind
+            {
+                aliases.insert(t.name.name.clone(), ps.clone());
+            }
+        }
+    }
+    if aliases.is_empty() {
+        return;
+    }
+    let expand = |ts: &mut Vec<Type>| {
+        let mut out = Vec::with_capacity(ts.len());
+        for t in ts.drain(..) {
+            match &t.kind {
+                TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() && aliases.contains_key(&segs[0].name.name) => {
+                    out.extend(aliases[&segs[0].name.name].iter().map(|p| Type { kind: p.kind.clone(), span: t.span }));
+                }
+                _ => out.push(t),
+            }
+        }
+        *ts = out;
+    };
+    fn generics(g: &mut Generics, expand: &impl Fn(&mut Vec<Type>)) {
+        for p in &mut g.params {
+            expand(&mut p.bounds);
+        }
+        reqs(&mut g.where_clause, expand);
+    }
+    fn reqs(rs: &mut [Requirement], expand: &impl Fn(&mut Vec<Type>)) {
+        for r in rs {
+            if let Requirement::Conforms(_, ps) = r {
+                expand(ps);
+            }
+        }
+    }
+    fn walk(it: &mut Item, expand: &impl Fn(&mut Vec<Type>)) {
+        match &mut it.kind {
+            ItemKind::Struct(d) | ItemKind::Class(d) => {
+                expand(&mut d.inherits);
+                generics(&mut d.generics, expand);
+                d.members.iter_mut().for_each(|m| walk(m, expand));
+            }
+            ItemKind::Enum(e) => {
+                expand(&mut e.inherits);
+                generics(&mut e.generics, expand);
+                e.members.iter_mut().for_each(|m| walk(m, expand));
+            }
+            ItemKind::Protocol(p) => {
+                expand(&mut p.inherits);
+                reqs(&mut p.where_clause, expand);
+            }
+            ItemKind::Extension(x) => {
+                expand(&mut x.inherits);
+                reqs(&mut x.where_clause, expand);
+                x.members.iter_mut().for_each(|m| walk(m, expand));
+            }
+            ItemKind::Func(f) => generics(&mut f.generics, expand),
+            ItemKind::Init(f) => generics(&mut f.generics, expand),
+            _ => {}
+        }
+    }
+    for u in units.iter_mut().chain(externals.iter_mut()) {
+        u.file.items.retain(|it| !matches!(&it.kind, ItemKind::TypeAlias(t) if aliases.contains_key(&t.name.name) && t.generics.params.is_empty()));
+        for it in &mut u.file.items {
+            walk(it, &expand);
+        }
+        // and a value's type, `any Codec` (or a bare `Codec`): the composition itself
+        let types: HashMap<String, Type> = aliases.iter().map(|(n, ps)| (n.clone(), Type { kind: TypeKind::Composition(ps.clone()), span: rustyswift_syntax::Span::DUMMY })).collect();
+        crate::file_private::substitute_in(&mut u.file.items, &mut [], &HashMap::default(), &types);
     }
 }

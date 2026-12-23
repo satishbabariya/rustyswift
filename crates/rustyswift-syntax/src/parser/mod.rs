@@ -46,6 +46,13 @@ pub(crate) const MAX_DEPTH: u32 = 128;
 /// and the lowering and rustc recurse once per link (issue #84).
 pub(crate) const MAX_CHAIN: u32 = 4096;
 
+/// Maximum height of an expression tree. `MAX_DEPTH` and `MAX_CHAIN` bound nesting and the
+/// length of one chain, but a chain can sit at the leaf of another (`(a + … + b) + c + …`),
+/// up to `MAX_DEPTH` times; every pass after the parser recurses once per level of the tree,
+/// so its height is bounded on its own, with room for one chain of `MAX_CHAIN` links in
+/// `MAX_DEPTH` levels of nesting.
+pub(crate) const MAX_TREE_HEIGHT: u32 = 6000;
+
 pub(crate) struct Parser<'a> {
     src: &'a str,
     /// the offset of `src`'s first byte in the spans
@@ -61,6 +68,13 @@ pub(crate) struct Parser<'a> {
     no_trailing_closure: bool,
     pub(crate) diags: Vec<Diagnostic>,
     depth: u32,
+    /// The height of the tree parsed so far at this nesting level (`MAX_TREE_HEIGHT`): what
+    /// the chain being built adds to, and what `leave` passes up one level
+    height: u32,
+    /// `height` of each enclosing nesting level, saved by `enter`
+    heights: Vec<u32>,
+    /// whether a tree taller than `MAX_TREE_HEIGHT` has been reported
+    too_tall_reported: bool,
     /// Token position of the last "expected ..." error, to avoid duplicate reports.
     last_err_pos: Option<(usize, u32)>,
     /// > 0 while parsing speculatively.
@@ -76,6 +90,11 @@ pub(crate) struct Parser<'a> {
     if_config_depth: u32,
     /// the directives and inactive branches of `#if` blocks (`File::inactive`)
     pub(crate) inactive: Vec<Span>,
+    /// `File::actor_fn_types`
+    actor_fn_types: bool,
+    /// the span of `@unchecked` in the inheritance list just parsed (`class C: @unchecked
+    /// Sendable`), taken by the declaration that owns the list
+    unchecked: Option<Span>,
 }
 
 /// How far above (or below) its only bound a `precedencegroup` is placed.
@@ -281,13 +300,18 @@ impl<'a> Parser<'a> {
             no_trailing_closure: false,
             diags: Vec::new(),
             depth: 0,
+            height: 0,
+            heights: Vec::new(),
+            too_tall_reported: false,
             last_err_pos: None,
             speculating: 0,
             custom_ops: std::collections::HashMap::new(),
             fn_names: Vec::new(),
+            unchecked: None,
             config: crate::ifconfig::current(),
             if_config_depth: 0,
             inactive: Vec::new(),
+            actor_fn_types: false,
         }
         .with_operators()
     }
@@ -383,6 +407,7 @@ impl<'a> Parser<'a> {
 
     /// Enter a nesting level; returns false (after reporting) when nested too deeply.
     pub(crate) fn enter(&mut self) -> bool {
+        self.heights.push(std::mem::take(&mut self.height));
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             if self.depth == MAX_DEPTH + 1 {
@@ -396,6 +421,45 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn leave(&mut self) {
         self.depth -= 1;
+        let outer = self.heights.pop().unwrap_or(0);
+        self.height = outer.max(self.height + 1);
+    }
+
+    /// Count one more level of the tree for a link of a chain; past `MAX_TREE_HEIGHT`, report
+    /// once and return false (the caller drops the link, so the tree stays shallow).
+    pub(crate) fn grow(&mut self) -> bool {
+        self.height += 1;
+        self.height_ok()
+    }
+
+    /// Whether `height` is within `MAX_TREE_HEIGHT`; if not, report once and start counting
+    /// again (the caller drops what made the tree too tall).
+    pub(crate) fn height_ok(&mut self) -> bool {
+        if self.height <= MAX_TREE_HEIGHT {
+            return true;
+        }
+        if !std::mem::replace(&mut self.too_tall_reported, true) {
+            let d = Diagnostic::error(self.prev_span, format!("expression is too complex: nested more than {MAX_TREE_HEIGHT} levels deep"))
+                .with_note("split it into several statements with intermediate `let`s");
+            self.emit(d);
+        }
+        self.height = 0;
+        false
+    }
+
+    /// Take the height of the tree so far, to parse a part that hangs below it and then
+    /// `hang_below` it. A left-deep chain starts so: its links (`chain_link`) count from the
+    /// height of its first operand, not from what was parsed before it at this nesting level,
+    /// and it ends with `hang_below(outer, 0)`. (No closure for that: the chains are on the
+    /// parser's recursion, and a closure would be one more stack frame per level of nesting.)
+    pub(crate) fn take_height(&mut self) -> u32 {
+        std::mem::take(&mut self.height)
+    }
+
+    /// The part just parsed hangs `at` levels below the top of the tree, whose height so far
+    /// is `tree`.
+    pub(crate) fn hang_below(&mut self, tree: u32, at: u32) {
+        self.height = tree.max(self.height + at);
     }
 
     /// Run `f` one nesting level deeper; past `MAX_DEPTH`, report once and return `bail` at
@@ -411,6 +475,9 @@ impl<'a> Parser<'a> {
     /// shallow.
     pub(crate) fn chain_link(&mut self, links: &mut u32, e: crate::ast::Expr) -> crate::ast::Expr {
         *links += 1;
+        if !self.grow() {
+            return crate::ast::Expr { kind: crate::ast::ExprKind::Error, span: e.span };
+        }
         if *links <= MAX_CHAIN {
             return e;
         }
@@ -500,6 +567,17 @@ impl<'a> Parser<'a> {
         } else {
             false
         }
+    }
+
+    /// `sending` before a parameter's or a result's type (SE-0430).
+    pub(crate) fn eat_sending(&mut self) -> bool {
+        let at = self.at_contextual("sending")
+            && !self.nth(1).at_line_start
+            && matches!(self.nth(1).kind, TokenKind::Ident { .. } | TokenKind::LParen | TokenKind::LBracket | TokenKind::Keyword(Keyword::SelfType));
+        if at {
+            self.bump();
+        }
+        at
     }
 
     pub(crate) fn at_contextual(&self, text: &str) -> bool {
@@ -650,13 +728,59 @@ impl<'a> Parser<'a> {
             ),
         };
         let tok = self.tok().clone();
+        // (a list missing its `,` before what can start another element: Swift's "expected ','
+        // separator"; a keyword such as `let` instead ends the list)
+        let starts_element = match &tok.kind {
+            TokenKind::Keyword(k) => matches!(k.as_str(), "true" | "false" | "nil" | "self" | "Self" | "super" | "try" | "await"),
+            TokenKind::Ident { .. }
+            | TokenKind::Dollar(_)
+            | TokenKind::Backslash
+            | TokenKind::Underscore
+            | TokenKind::Int(_)
+            | TokenKind::Float(_)
+            | TokenKind::Str(_)
+            | TokenKind::Char(_)
+            | TokenKind::LParen
+            | TokenKind::LBracket => true,
+            _ => false,
+        };
+        let separator = exp.len() == 2 && exp[0] == "`,`" && matches!(exp[1].as_str(), "`)`" | "`]`") && starts_element;
+        let msg = if separator { "expected `,` separator".to_string() } else { msg };
         let mut d = Diagnostic::error(tok.span, msg);
-        if (tok.at_line_start || tok.kind == TokenKind::Eof) && self.prev_span != Span::DUMMY {
+        if separator && tok.at_line_start && self.prev_span != Span::DUMMY {
+            // what the line lacks is reported at its end, as Swift does
+            let end = self.prev_span.shrink_to_hi();
+            d = Diagnostic::error(end, d.message.clone()).with_label(end, label).with_label(tok.span, "unexpected token");
+        } else if (tok.at_line_start || tok.kind == TokenKind::Eof) && self.prev_span != Span::DUMMY {
             d = d.with_label(self.prev_span.shrink_to_hi(), label).with_label(tok.span, "unexpected token");
         } else {
             d = d.with_label(tok.span, label);
         }
         Some(d)
+    }
+
+    /// A `.` with no member name after it, reported at the `.` as Swift does: "expected member
+    /// name following `.`", or, when whitespace follows it, "extraneous whitespace after `.` is
+    /// not permitted".
+    pub(crate) fn error_member_name(&mut self, dot: Span) {
+        let key = (self.pos, self.span().lo);
+        if self.last_err_pos == Some(key) {
+            return;
+        }
+        self.last_err_pos = Some(key);
+        self.expected.clear();
+        let found = self.found_desc();
+        let msg = if self.span().lo > dot.hi && self.tok().kind != TokenKind::Eof {
+            "extraneous whitespace after `.` is not permitted"
+        } else {
+            "expected member name following `.`"
+        };
+        // (Swift reports it at what directly follows the `.` when that opens something, `(`,
+        // `[`, `{` or a string, else at the `.`)
+        let opens = matches!(self.tok().kind, TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace | TokenKind::Str(_));
+        let at = if self.span().lo == dot.hi && opens { self.span() } else { dot };
+        let d = Diagnostic::error(at, msg).with_label(self.span(), format!("expected member name, found {found}"));
+        self.emit(d);
     }
 
     /// Report "expected one of ..., found ..." at the current token.
@@ -822,7 +946,7 @@ impl<'a> Parser<'a> {
         inactive.retain(|s| s.lo < s.hi);
         inactive.sort_by_key(|s| (s.lo, s.hi));
         inactive.dedup();
-        File { items, span: Span::new(self.base, self.base + self.src.len() as u32), inactive }
+        File { items, span: Span::new(self.base, self.base + self.src.len() as u32), inactive, actor_fn_types: self.actor_fn_types }
     }
 }
 

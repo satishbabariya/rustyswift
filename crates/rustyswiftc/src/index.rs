@@ -11,11 +11,24 @@ use rustyswift_syntax::ast::*;
 
 /// `f(a:b:)` → `f__a_b`; unlabeled params contribute "" (`insert(_:at:)` → `insert___at`);
 /// all-unlabeled (or no params) keeps the base name.
+/// The method names of the std traits that every value has or that the lowering calls with
+/// method syntax (`Clone`, `ToString`, `PartialEq`, `Ord`, `Hash`, `Display`, `Into`, `Drop`,
+/// `Deref`, `Borrow`, `AsRef`, `Any`): a program's method of one of these names, without argument
+/// labels, is lowered as `ts_<name>`, so that it neither shadows the trait's method in the
+/// lowering's own calls (an inherent `clone()` would be called for each implicit copy) nor is
+/// ambiguous with it.
+pub const RESERVED_METHOD_NAMES: &[&str] = &[
+    "drop", "clone", "clone_from", "to_owned", "to_string", "eq", "ne", "cmp", "partial_cmp", "lt", "le", "gt", "ge", "hash", "fmt", "into",
+    "try_into", "deref", "deref_mut", "borrow", "borrow_mut", "as_ref", "as_mut", "type_id",
+];
+
 pub fn mangle(base: &str, labels: &[Option<String>]) -> String {
     if labels.iter().all(|l| l.is_none()) {
-        // `func drop(_:)` would be shadowed by `Drop::drop` on a class reference (`Rc<C>`) (#257)
-        if base == "drop" {
-            return "ts_drop".to_string();
+        // `func drop(_:)` would be shadowed by `Drop::drop` on a class reference (`Rc<C>`) (#257),
+        // and a method named like a std trait's that the lowering calls (`x.clone()` for a
+        // copy, `a.eq(&b)`) would shadow it, or be ambiguous with it on a class reference
+        if RESERVED_METHOD_NAMES.contains(&base) {
+            return format!("ts_{base}");
         }
         return base.to_string();
     }
@@ -81,6 +94,8 @@ pub struct StructInfo {
     /// an `init` is declared in the struct's body (otherwise only in extensions, which keep
     /// the memberwise initializer, as in Swift)
     pub body_init: bool,
+    /// the stored properties declared with `let` (a key path to one is read-only)
+    pub let_fields: Vec<String>,
 }
 
 /// How a class's stored property is stored (`docs/design/classes.md`, "Stored properties").
@@ -118,6 +133,14 @@ pub struct ClassInfo {
     pub default_init: bool,
     /// the class's own generic parameter names
     pub generic_params: Vec<String>,
+    /// `final class`
+    pub is_final: bool,
+    /// `actor A` (lowered as a class)
+    pub is_actor: bool,
+    /// `class C: @unchecked Sendable`
+    pub unchecked_sendable: bool,
+    /// the stored properties declared `nonisolated(unsafe)`
+    pub unsafe_props: HashSet<String>,
 }
 
 impl ClassInfo {
@@ -177,6 +200,9 @@ pub struct ProtocolInfo {
     /// associated types the protocol's `where` clause fixes (`BinaryInteger`'s
     /// `where Stride == Int`): name → type (`Self` for the conforming type)
     pub same_types: HashMap<String, Type>,
+    /// whether it has a subscript requirement (its trait then refines the runtime's
+    /// `SubscriptGet`, whose associated `Value` a projection `Self::Value` would also name)
+    pub has_subscript: bool,
 }
 
 impl ProtocolInfo {
@@ -199,6 +225,8 @@ pub enum MemberKind {
 
 #[derive(Default, Debug)]
 pub struct Index {
+    /// the types an extension declares `@unchecked Sendable` (`extension C: @unchecked Sendable`)
+    pub unchecked_extensions: HashSet<String>,
     /// type (or protocol) name → member base name → kind
     pub type_members: HashMap<String, HashMap<String, MemberKind>>,
     /// free functions by mangled name
@@ -253,6 +281,9 @@ pub struct Index {
     pub subscripts: HashMap<String, Vec<SubscriptInfo>>,
     /// type name → properties assigned through `ts_set_<name>` (computed setters, observed stored properties)
     pub setters: HashMap<String, HashSet<String>>,
+    /// (type, name) of the `static` computed properties with a setter (`T.s = v` calls
+    /// `T::ts_set_s(v)`)
+    pub static_setters: HashSet<(String, String)>,
     /// every property name in `setters`
     pub setter_names: HashSet<String>,
     /// classes (also recorded in `structs`, for member lookup)
@@ -274,6 +305,10 @@ pub struct Index {
     /// the mangled names of the standard library's `@_arrayLike extension Sequence` members
     /// (`contains(_:)`): not members of a Set, Dictionary or String, which keep their own
     pub array_like_members: HashSet<String>,
+    /// `(text type, member)` of the instance members of the program's `extension String`,
+    /// `extension Substring` and `extension StringProtocol` (as written: the latter two are
+    /// `extension String`s by the time the index sees them, `main.rs`), by mangled name
+    pub text_ext_members: HashSet<(String, String)>,
     /// the standard library's RustySwift part, indexed from its interface: its protocols'
     /// requirements (`BinaryInteger`'s `var magnitude: Magnitude`) type a generic parameter's
     /// members (`x.magnitude` for `x: T`, `T: BinaryInteger`, is a `T.Magnitude`)
@@ -309,6 +344,11 @@ impl Index {
             ix.item(item, None);
         }
         ix.hierarchy = crate::inherit::Hierarchy::build(&file.items);
+        for n in &ix.unchecked_extensions {
+            if let Some(c) = ix.classes.get_mut(n) {
+                c.unchecked_sendable = true;
+            }
+        }
         // a static needs lazy initialization unless its initializer is a Rust `const` (this
         // needs every type's initializers, so it runs after indexing, #174)
         for (owner, name, init) in std::mem::take(&mut ix.static_inits) {
@@ -460,21 +500,28 @@ impl Index {
                 if let (Some(o), PatternKind::Ident(id)) = (owner, &v.pattern.kind)
                     && (v.setter.is_some() || v.will_set.is_some() || v.did_set.is_some())
                 {
+                    if item.mods.is_static {
+                        self.static_setters.insert((o.to_string(), id.name.clone()));
+                    }
                     self.setters.entry(o.to_string()).or_default().insert(id.name.clone());
                     self.setter_names.insert(id.name.clone());
                 }
-                if owner.is_some() {
-                    if v.getter.is_some() || (v.init.is_none() && v.ty.is_some() && self.protocols.contains_key(owner.unwrap_or(""))) {
-                        if let PatternKind::Ident(id) = &v.pattern.kind {
+                if owner.is_some()
+                    && (v.getter.is_some() || (v.init.is_none() && v.ty.is_some() && self.protocols.contains_key(owner.unwrap_or(""))))
+                        && let PatternKind::Ident(id) = &v.pattern.kind {
                             self.computed.insert(id.name.clone());
                             self.computed_on.insert((owner.unwrap_or_default().to_string(), id.name.clone()));
                         }
-                    }
-                }
             }
             ItemKind::Class(s) => {
                 let name = s.name.name.clone();
-                let mut info = ClassInfo { generic_params: s.generics.params.iter().map(|p| p.name.name.clone()).collect(), ..ClassInfo::default() };
+                let mut info = ClassInfo {
+                    generic_params: s.generics.params.iter().map(|p| p.name.name.clone()).collect(),
+                    is_final: item.mods.is_final,
+                    is_actor: item.mods.is_actor,
+                    unchecked_sendable: item.mods.unchecked_sendable.is_some(),
+                    ..ClassInfo::default()
+                };
                 for m in &s.members {
                     match &m.kind {
                         ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => {
@@ -487,6 +534,9 @@ impl Index {
                                     (None, false) => PropKind::Var,
                                 };
                                 let ty = ty.or_else(|| v.init.as_ref().and_then(|e| swift_literal_type(e).or_else(|| constructed_type(e))));
+                                if m.mods.nonisolated_unsafe {
+                                    info.unsafe_props.insert(n.clone());
+                                }
                                 info.props.push(ClassProp { name: n, kind, ty, default: v.init.clone(), span: m.span });
                             }
                         }
@@ -497,7 +547,7 @@ impl Index {
                         _ => {}
                     }
                 }
-                let has_init = s.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_)));
+                let has_init = s.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_))) || item.attrs.iter().any(|a| a.path.len() == 1 && a.name.name == crate::member_where::BODY_INIT_ATTR);
                 // `init()` is synthesized when every stored property has a default (an optional
                 // `var` defaults to `nil`)
                 info.default_init = !has_init
@@ -528,12 +578,12 @@ impl Index {
                 let mut info = StructInfo {
                     generic_params: s.generics.params.iter().map(|p| p.name.name.clone()).collect(),
                     generic_bounds: generic_bounds(&s.generics),
-                    body_init: s.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_))),
+                    body_init: s.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_))) || item.attrs.iter().any(|a| a.path.len() == 1 && a.name.name == crate::member_where::BODY_INIT_ATTR),
                     ..Default::default()
                 };
                 for m in &s.members {
-                    if let ItemKind::Var(v) = &m.kind {
-                        if v.getter.is_none() && !m.mods.is_static {
+                    if let ItemKind::Var(v) = &m.kind
+                        && v.getter.is_none() && !m.mods.is_static {
                             let names = stored_names(&v.pattern, v.ty.as_ref());
                             if let (Some(init), [(n, _)]) = (&v.init, names.as_slice()) {
                                 info.field_defaults.insert(n.clone(), init.clone());
@@ -548,10 +598,12 @@ impl Index {
                             }
                             for (n, ty) in names {
                                 self.stored_fields.insert(n.clone());
+                                if v.is_let {
+                                    info.let_fields.push(n.clone());
+                                }
                                 info.fields.push((n, ty));
                             }
                         }
-                    }
                 }
                 self.structs.insert(name.clone(), info);
                 for m in &s.members {
@@ -598,7 +650,7 @@ impl Index {
                     && RAW_TYPES.contains(&segs[0].name.name.as_str())
                 {
                     let label = Ident { name: "rawValue".into(), span: raw.span };
-                    let p = Param { label: Some(label.clone()), name: Some(label), mode: ParamMode::Owned, ty: raw.clone(), default: None, variadic: false, escaping: false, autoclosure: false, span: raw.span };
+                    let p = Param { label: Some(label.clone()), name: Some(label), mode: ParamMode::Owned, ty: raw.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, sending: false, span: raw.span };
                     let mut info = Self::func_info("init", &[p], &Effects::default(), Some(&named_type(&name)), true);
                     info.failable = true;
                     self.inits.entry(name.clone()).or_default().push(info.clone());
@@ -651,6 +703,7 @@ impl Index {
                         ItemKind::AssociatedType(a) => {
                             info.assoc_types.insert(a.name.name.clone());
                         }
+                        ItemKind::Subscript(s) if s.getter.is_none() && s.setter.is_none() => info.has_subscript = true,
                         _ => {}
                     }
                 }
@@ -662,6 +715,24 @@ impl Index {
             ItemKind::Extension(x) => {
                 let owner_name = type_head_name(&x.ty).unwrap_or_default();
                 self.conforms(&owner_name, &x.inherits);
+                if item.mods.unchecked_sendable.is_some() {
+                    self.unchecked_extensions.insert(owner_name.clone());
+                }
+                if let Some(written) = text_extension_owner(item, &owner_name) {
+                    for m in x.members.iter().filter(|m| !m.mods.is_static) {
+                        let key = match &m.kind {
+                            ItemKind::Func(f) => Some(mangle(&f.name.name, &param_labels(&f.params))),
+                            ItemKind::Var(v) if v.getter.is_some() => match &v.pattern.kind {
+                                PatternKind::Ident(id) => Some(id.name.clone()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(k) = key {
+                            self.text_ext_members.insert((written.clone(), k));
+                        }
+                    }
+                }
                 if item.attrs.iter().any(|a| a.path.len() == 1 && a.name.name == "_arrayLike") {
                     for m in &x.members {
                         if let ItemKind::Func(f) = &m.kind {
@@ -682,14 +753,22 @@ impl Index {
                             }
                             p.methods.insert(k);
                         }
-                        if let ItemKind::Var(v) = &m.kind {
-                            if let PatternKind::Ident(id) = &v.pattern.kind {
+                        // (an initializer too: `init?(from:)` in `extension Model` is the
+                        // default of a refined protocol's requirement)
+                        if let ItemKind::Init(i) = &m.kind {
+                            let k = init_mangled(i);
+                            if !p.methods.contains(&k) {
+                                p.ext_only.insert(k.clone());
+                            }
+                            p.methods.insert(k);
+                        }
+                        if let ItemKind::Var(v) = &m.kind
+                            && let PatternKind::Ident(id) = &v.pattern.kind {
                                 if !p.properties.contains(&id.name) {
                                     p.ext_only.insert(id.name.clone());
                                 }
                                 p.properties.insert(id.name.clone());
                             }
-                        }
                     }
                 }
             }
@@ -728,6 +807,28 @@ impl Index {
     fn conforms(&mut self, name: &str, inherits: &[Type]) {
         let v = self.conformances.entry(name.to_string()).or_default();
         v.extend(inherits.iter().filter_map(type_head_name));
+    }
+
+    /// For an associated type `name` of a value bound by `protos`: the protocol of this program
+    /// that declares it, when its projection must be written `<T as P>::name`, because a trait
+    /// the protocols refine that is not one of the program's (`Iterator`, `Add`, the runtime's
+    /// `SubscriptGet`) may have an associated type of the same name (`Item`, `Output`, `Value`),
+    /// which would make `T::name` ambiguous (E0221) or cyclic (E0391).
+    pub fn assoc_qualifier(&self, protos: &[String], name: &str) -> Option<String> {
+        let mut chain: Vec<String> = vec![];
+        for p in protos {
+            for q in self.owners_for(p) {
+                if !chain.contains(&q) {
+                    chain.push(q);
+                }
+            }
+        }
+        let mut decl = chain.iter().filter(|p| self.types.contains(*p) && self.protocols.get(*p).is_some_and(|i| i.assoc_types.contains(name)));
+        let d = decl.next()?.clone();
+        if decl.next().is_some() {
+            return None;
+        }
+        chain.iter().any(|p| self.protocols.get(p).is_none_or(|i| i.has_subscript)).then_some(d)
     }
 
     /// `name` and every protocol it conforms to, transitively (for member lookup).
@@ -950,6 +1051,16 @@ pub fn named_type(n: &str) -> Type {
 }
 
 /// `Foo<Int>` / `Foo` → "Foo"; `[Int]` → "Array"; `Int?` → "Optional"
+/// The text type an `extension String` was written for: `Substring` or `StringProtocol` when
+/// `main.rs` marked it `@_textExtension(Substring)`, else `String`; `None` for another type's.
+pub fn text_extension_owner(item: &Item, head: &str) -> Option<String> {
+    if head != "String" {
+        return None;
+    }
+    let marked = item.attrs.iter().find(|a| a.path.len() == 1 && a.name.name == "_textExtension").and_then(|a| a.args.first());
+    Some(marked.map_or_else(|| "String".to_string(), |a| a.name.clone()))
+}
+
 pub fn type_head_name(t: &Type) -> Option<String> {
     match &t.kind {
         TypeKind::Path(segs) => segs.last().map(|s| s.name.name.clone()),

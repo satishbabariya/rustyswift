@@ -2,7 +2,7 @@
 
 use crate::fx::HashMap;
 
-use rustyswift_syntax::Diagnostic;
+use rustyswift_syntax::{Diagnostic, Span};
 use rustyswift_syntax::ast::*;
 
 use super::Lcx;
@@ -388,7 +388,8 @@ impl Lcx<'_> {
         }
         let numeric = numeric_name(n);
         let integer = numeric && !matches!(n, "Double" | "Float" | "Float32" | "Float64");
-        let builtin = match p {
+        
+        match p {
             "Equatable" | "Hashable" => numeric || matches!(n, "String" | "Character" | "Bool" | "Substring"),
             "Comparable" => numeric || matches!(n, "String" | "Character" | "Substring"),
             "CustomStringConvertible" | "CustomDebugStringConvertible" | "LosslessStringConvertible" => numeric || matches!(n, "String" | "Character" | "Bool" | "Substring"),
@@ -401,8 +402,7 @@ impl Lcx<'_> {
             // a crate protocol: conformed to only by declaration (`extension Int: P`)
             _ if self.ix.conformances.contains_key(p) || self.ix.types.contains(p) => false,
             _ => true,
-        };
-        builtin
+        }
     }
 
     /// How an argument fits a parameter type that mentions the candidate's generic parameters:
@@ -440,12 +440,58 @@ impl Lcx<'_> {
 
     /// `callee(args)` with an overloaded name: the call of the overload its argument types
     /// choose, or the error when none or several fit.
-    pub fn resolve_overload(&self, callee: &Expr, args: &[Arg], span: rustyswift_syntax::Span) -> Option<Result<Expr, Diagnostic>> {
+    /// Whether `e` is a call of functions overloaded by result type that only the context type
+    /// `t` decides (`value()` for an `Int` with `value() -> Int` and `value() -> String`).
+    pub fn chosen_by_result(&self, e: &Expr, t: &Type) -> bool {
+        let ExprKind::Call(callee, args) = &e.kind else { return false };
+        matches!(self.resolve_overload(callee, args, e.span, None), Some(Err(_))) && matches!(self.resolve_overload(callee, args, e.span, Some(t)), Some(Ok(_)))
+    }
+
+    /// `value() + 1` with `value` overloaded by result type: the operand that chooses one by the
+    /// other operand, as Swift's solver does (a literal's default type first: `Int` for `1`,
+    /// `Double` for `1.5`), rewritten as a coercion (`value() as Int + 1`).
+    pub fn disambiguate_by_operand(&self, e: &Expr, expected: Option<&Type>) -> Option<Expr> {
+        let ExprKind::Binary(op, l, r) = &e.kind else { return None };
+        if !*self.ret_overloads.get_or_init(|| self.overloads.values().flatten().any(|c| c.ret.is_some())) {
+            return None;
+        }
+        if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+            return None;
+        }
+        let ambiguous = |x: &Expr| match &x.kind {
+            ExprKind::Call(c, args) => matches!(self.resolve_overload(c, args, x.span, None), Some(Err(_))),
+            _ => false,
+        };
+        let (call, other, left) = if ambiguous(l) { (l, r, true) } else if ambiguous(r) { (r, l, false) } else { return None };
+        let named = |n: &str| crate::index::named_type(n);
+        let arith = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem);
+        let mut tries: Vec<Type> = match &other.kind {
+            ExprKind::Int(_) => ["Int", "Double", "Float", "Int64", "Int32", "Int16", "Int8", "UInt", "UInt64", "UInt32", "UInt16", "UInt8"].iter().map(|n| named(n)).collect(),
+            ExprKind::Float(_) => ["Double", "Float"].iter().map(|n| named(n)).collect(),
+            ExprKind::Str(_) => vec![named("String")],
+            ExprKind::Bool(_) => vec![named("Bool")],
+            _ if ambiguous(other) => return None,
+            _ => vec![self.type_of(other)?],
+        };
+        // the context's type first (`func half() -> Double { value() / 2 }`)
+        if let (true, Some(x)) = (arith, expected) {
+            tries.insert(0, x.clone());
+        }
+        let t = tries.into_iter().find(|t| self.chosen_by_result(call, t))?;
+        let cast = Expr { kind: ExprKind::Cast(call.clone(), CastKind::As, t), span: Span { lo: call.span.lo, hi: call.span.lo } };
+        let (l2, r2) = if left { (Box::new(cast), r.clone()) } else { (l.clone(), Box::new(cast)) };
+        Some(Expr { kind: ExprKind::Binary(*op, l2, r2), span: Span { lo: e.span.lo, hi: e.span.lo } })
+    }
+
+    /// `expected`, the type the call's context gives its result (an annotation, a parameter, an
+    /// `as` coercion), chooses among overloads that differ only by result type.
+    pub fn resolve_overload(&self, callee: &Expr, args: &[Arg], span: rustyswift_syntax::Span, expected: Option<&Type>) -> Option<Result<Expr, Diagnostic>> {
         let (set, exact, shown, rebuild) = self.overload_set(callee, args)?;
         // (fit, fewer defaults used, fewer generic parameters): Swift's ranking, roughly
         // (fit, fewer bare generic parameters taking arguments: `[T]` is more specialized than
-        // `T`, fewer defaults used, fewer generic parameters)
-        let mut best: Vec<((u32, i64, i64, i64), &Candidate)> = vec![];
+        // `T`, fewer defaults used, fewer generic parameters, fewer variadic parameters: a
+        // result builder's `buildBlock(_ a: T)` over its `buildBlock(_ parts: T...)`)
+        let mut best: Vec<((u32, i64, i64, i64, i64), &Candidate)> = vec![];
         for c in &set {
             let Some(bound) = bind(&c.shape, args) else { continue };
             let mut score = 0;
@@ -480,11 +526,64 @@ impl Lcx<'_> {
                     .enumerate()
                     .filter(|(pi, ais)| !ais.is_empty() && matches!(&c.params[*pi].kind, TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() && c.generics.iter().any(|(g, _)| *g == segs[0].name.name)))
                     .count() as i64;
-                best.push(((score, -bare, -defaults, -(c.generics.len() as i64)), c));
+                let variadic = c.shape.iter().filter(|p| p.2).count() as i64;
+                best.push(((score, -bare, -defaults, -(c.generics.len() as i64), -variadic), c));
             }
         }
         let top = best.iter().map(|(s, _)| *s).max();
-        let winners: Vec<&Candidate> = best.iter().filter(|(s, _)| Some(*s) == top).map(|(_, c)| *c).collect();
+        let mut winners: Vec<&Candidate> = best.iter().filter(|(s, _)| Some(*s) == top).map(|(_, c)| *c).collect();
+        // overloads by result type (`func value() -> Int`, `func value() -> String`): the one
+        // whose result is the expected type, else the one whose result it makes optional; with
+        // no context that decides, Swift's error
+        if winners.len() > 1 && winners.iter().any(|c| c.ret.is_some()) {
+            // (a generic type's method: its parameters as the receiver's type binds them,
+            // `T` → `String` for a `G<String>`)
+            let owner_map = match &callee.kind {
+                ExprKind::Member(b, _) => self.type_of(b).map(|t| self.norm_ty(&t)).map(|t| self.owner_subst(&t, |_| true)).unwrap_or_default(),
+                _ => HashMap::default(),
+            };
+            let ret_of = |c: &Candidate| c.ret.as_ref().map(|t| type_text(&self.norm_ty(&super::tyenv::subst(t, &owner_map, None))));
+            // (Swift's error when a concrete expected type fits none of them)
+            let mut fits_none: Option<String> = None;
+            if let Some(exp) = expected.map(|t| self.norm_ty(t)).filter(|t| !type_text(t).contains('_')) {
+                let exact: Vec<&Candidate> = winners.iter().copied().filter(|c| ret_of(c).as_deref() == Some(type_text(&exp).as_str())).collect();
+                let promoted: Vec<&Candidate> = match &exp.kind {
+                    TypeKind::Optional(i) => {
+                        let i = type_text(&self.norm_cow(i));
+                        winners.iter().copied().filter(|c| ret_of(c).as_deref() == Some(i.as_str())).collect()
+                    }
+                    _ => vec![],
+                };
+                let concrete = |t: &Type| {
+                    let txt = type_text(t);
+                    let words: Vec<&str> = txt.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
+                    !words.iter().any(|w| matches!(*w, "Any" | "AnyObject" | "Self" | "any" | "some") || self.is_generic_name(w) || self.ix.protocols.contains_key(*w))
+                };
+                if !exact.is_empty() {
+                    winners = exact;
+                } else if !promoted.is_empty() {
+                    winners = promoted;
+                } else if winners.iter().all(|c| c.ret.is_some()) && concrete(&exp) {
+                    fits_none = Some(type_text(&exp));
+                }
+            }
+            if winners.len() > 1 && winners.iter().all(|c| c.ret.is_some()) {
+                let base = shown.split('(').next().unwrap_or_default().rsplit('.').next().unwrap_or_default().to_string();
+                let at = match &callee.kind {
+                    ExprKind::Member(_, n) => n.span,
+                    _ => callee.span,
+                };
+                let found = |d: Diagnostic| winners.iter().fold(d, |d, c| d.with_note(format!("found candidate returning {}", ret_of(c).unwrap_or_default())));
+                if let Some(exp) = fits_none {
+                    return Some(Err(found(Diagnostic::error(at, format!("no '{base}' candidates produce the expected contextual result type '{exp}'")))));
+                }
+                // (Swift: the base name alone when every argument is unlabeled)
+                let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+                let quoted = if !labels.is_empty() && labels.iter().all(Option::is_none) { base } else { signature(&base, &labels) };
+                let d = found(Diagnostic::error(at, format!("ambiguous use of '{quoted}'")));
+                return Some(Err(d.with_note("give the result a type: an annotation (`let x: Int = …`) or a coercion (`… as Int`)")));
+            }
+        }
         let listed = |cs: &[&Candidate], d: Diagnostic| {
             cs.iter().fold(d, |d, c| {
                 let ps: Vec<String> = c.params.iter().zip(&c.shape).map(|(t, (_, _, variadic))| format!("{}{}", type_text(t), if *variadic { "..." } else { "" })).collect();

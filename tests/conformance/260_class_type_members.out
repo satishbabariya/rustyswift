@@ -1,0 +1,19 @@
+["== plugin (0) ==", "== logger (5) ==", "== audit (5) =="]
+["plugin[default]", "logger[default]", "audit[default]"]
+["logger", "audit", "plugin"]
+["plugin[off]", "logger[off]"]
+["audit[default]", "audit[default]"] logger at 5 audit at 5
+plugin[x] nil
+plugin[short]
+error: rejected: far too long
+plugin[remote:host] warm plugin
+logger[x] nil
+logger[short]
+error: rejected: far too long
+logger[remote:host] log warm logger
+audit[X] nil
+audit[short!]
+error: rejected: far too long!
+audit[remote:host/audit] audit then log warm audit
+audit audit true audit then log warm audit
+log logger true log warm logger

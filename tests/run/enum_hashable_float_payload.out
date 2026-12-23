@@ -1,0 +1,11 @@
+new number(1.5)
+new text("x")
+dup number(1.5)
+new pair(2.0, label: "p")
+new number(0.0)
+dup number(-0.0)
+new none
+dup none
+dup pair(2.0, label: "p")
+5
+2 true false

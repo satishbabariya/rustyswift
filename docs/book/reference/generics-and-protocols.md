@@ -1,8 +1,9 @@
 # Generics and protocols
 
 A `protocol` is a Rust trait. A generic function or type is a Rust generic, compiled once for each
-concrete type it is used with (monomorphization). There is no runtime type information and no
-dynamic dispatch unless you ask for it with `any P`.
+concrete type it is used with (monomorphization). There is no dynamic dispatch unless you ask for
+it with `any P` (or `Any`, which a dynamic cast looks into; see
+[Expressions](expressions.md#casts)).
 
 ## Protocols
 
@@ -163,6 +164,139 @@ print(total([1, 2, 3], { $0 + $1 }))
 6
 ```
 
+### Initializer requirements and metatypes
+
+An initializer requirement may be failable (`init?`), `throws` or `async`, as in Swift. Static
+and initializer requirements are called on the type (`T.make()`, `T(text: s)`) or on a metatype
+value (`t.make()`, `t.init(text: s)` with `t: T.Type`). A protocol with such requirements has
+`any P` values like any other protocol, and `any P.Type` holds the metatype of any conforming
+type: its static and initializer requirements are called on it, and a `Self` result is an
+`any P`. `type(of: x)` of an `any P` is its dynamic type's metatype.
+
+```swift
+struct BadInput: Error {}
+protocol Unit {
+    init?(text: String) throws
+    static var symbol: String { get }
+    var amount: Int { get }
+}
+struct Meters: Unit {
+    let amount: Int
+    init?(text: String) throws {
+        guard text.hasSuffix("m") else { throw BadInput() }
+        guard let n = Int(text.dropLast()) else { return nil }
+        amount = n
+    }
+    static var symbol: String { "m" }
+}
+struct Grams: Unit {
+    let amount: Int
+    init?(text: String) throws {
+        guard text.hasSuffix("g") else { throw BadInput() }
+        guard let n = Int(text.dropLast()) else { return nil }
+        amount = n
+    }
+    static var symbol: String { "g" }
+}
+func parse<T: Unit>(_ t: T.Type, _ s: String) -> String {
+    do {
+        guard let v = try t.init(text: s) else { return "nil" }
+        return "\(v.amount)"
+    } catch {
+        return "bad"
+    }
+}
+print(parse(Meters.self, "12m"), parse(Meters.self, "xm"), parse(Grams.self, "12m"))
+
+let units: [any Unit.Type] = [Meters.self, Grams.self]
+for u in units {
+    if let v = try? u.init(text: "5\(u.symbol)") {
+        print(u, v.amount, type(of: v).symbol)
+    }
+}
+```
+
+```output
+12 nil bad
+Meters 5 m
+Grams 5 g
+```
+
+A static or initializer requirement is a member of the type: calling one on a value
+(`x.symbol`, `x.init(text: s)`) is an error, as in Swift.
+
+A struct's memberwise initializer meets an initializer requirement with the same labels (every
+stored property except a `let` with a value, in order), even a throwing, failable or `async`
+one. An `async` static or initializer requirement is awaited on `any P.Type` too. A class of a
+hierarchy (`required init`) is an `any P.Type` as well: its initializers make an object of the
+dynamic class.
+
+```swift
+protocol Shape {
+    init(width: Int, height: Int)
+    var area: Int { get }
+}
+struct Rect: Shape {
+    var width: Int
+    var height: Int
+    var area: Int { width * height }
+}
+class Frame: Shape {
+    let w: Int
+    let h: Int
+    required init(width: Int, height: Int) { w = width; h = height }
+    var area: Int { w * h }
+}
+class Border: Frame {
+    override var area: Int { 2 * (w + h) }
+}
+let kinds: [any Shape.Type] = [Rect.self, Frame.self, Border.self]
+for k in kinds {
+    let s = k.init(width: 2, height: 3)
+    print(k, s.area, type(of: s))
+}
+```
+
+```output
+Rect 6 Rect
+Frame 6 Frame
+Border 10 Border
+```
+
+A class of a hierarchy meets a static requirement with a `static` or `class` member, or a
+`static let`, its own or a superclass's. The requirement is called on the class it is called on
+(`T.label(2)` with `T` = `Bird`), and an overridden `class var` dispatches on the metatype,
+through `any P.Type` too. An `async` initializer requirement works as well, throwing or not. A
+static requirement whose type mentions `Self` (`static func make() -> Self`) and one met by a
+generic class of a hierarchy are errors for now.
+
+```swift
+protocol Kind {
+    static var kind: String { get }
+    static func label(_ n: Int) -> String
+}
+class Animal: Kind {
+    class var kind: String { "animal" }
+    static let legs = 4
+    static func label(_ n: Int) -> String { "\(n) \(kind)s on \(legs) legs" }
+}
+class Bird: Animal {
+    override class var kind: String { "bird" }
+}
+func describe<T: Kind>(_ t: T.Type) -> String { T.label(2) }
+let kinds: [any Kind.Type] = [Animal.self, Bird.self]
+for k in kinds {
+    print(k, k.kind, k.label(1))
+}
+print(describe(Bird.self))
+```
+
+```output
+Animal animal 1 animals on 4 legs
+Bird bird 1 birds on 4 legs
+2 birds on 4 legs
+```
+
 ### Standard protocols
 
 These Swift protocols map to Rust traits, and declaring them derives the implementation:
@@ -291,8 +425,10 @@ order, as Swift's do.
 `Identifiable` is the standard library's protocol (`associatedtype ID: Hashable`, `var id: ID`):
 a struct, enum or class conforms through its `id`, and generic code can use it
 (`func index<T: Identifiable>(_ xs: [T]) -> [T.ID: T]`), across libraries too. In a class
-hierarchy it is accepted but has no effect yet. `Codable` and `Sendable` are accepted and have
-no effect yet (a program may also declare its own protocol with one of those names).
+hierarchy it is accepted but has no effect yet. `Codable` is synthesized with
+serde's derives when the package depends on serde, and has no effect otherwise (see
+[Rust interop](rust-interop.md#codable)), and `Sendable` is described in [Concurrency](concurrency.md#sendable) (a program
+may also declare its own protocol with one of those names).
 
 `Sequence` can be used as a constraint (`func f<S: Sequence>(_ s: S) where S.Element: Shape`). It
 maps to the runtime's `Sequence` trait, which every Rust `IntoIterator` (Arrays, Sets, ranges)
@@ -548,9 +684,8 @@ A same-type constraint on an associated type works (`where S.Element == Int`,
 associated type (`where T.Stride == Int` with `T: Strideable`). On a function's own type parameter,
 `where T == U` and `where T == Int` make the two the same type, so one is enough: the function
 is compiled as if it had only `T`, and `U` means `T`. Extensions can be constrained the same
-way (see [Generic types](#generic-types)). A member's own `where` on its type's parameters
-(`func both() -> [First] where First == Second` inside `Pair`) is not supported yet. Put the
-member in a constrained extension instead.
+way (see [Generic types](#generic-types)), and so can a single member (see
+[A member's own `where` clause](#a-members-own-where-clause)).
 
 ```swift
 func sum<S: Sequence>(_ s: S) -> Int where S.Element == Int {
@@ -688,6 +823,84 @@ print(Box(value: "hi").shout(), Box(value: 21).twice(), Pair(first: 1, second: 2
 ```output
 HI! 42 [1, 2]
 ```
+
+### A member's own `where` clause
+
+A method, initializer, subscript or static method of a generic type (or of an extension,
+including a protocol extension) can have its own `where` clause on the type's parameters, as in
+Swift: `func same() -> Bool where First == Second, First: Equatable` inside `Pair`. The member
+exists only for the instantiations that meet it, exactly as if it were written in
+`extension Pair where First == Second, First: Equatable`, and inside it the requirements hold
+(`first == second` compares two `First`s). Requirements on the member's own type parameters stay
+with it (`func f<S: Sequence>(_ s: S) where S.Element == First, First: Equatable`). A computed
+property cannot have a `where` clause in Swift; put it in a constrained extension.
+
+```swift
+struct Pair<First, Second> {
+    var first: First
+    var second: Second
+
+    init(first: First, second: Second) {
+        self.first = first
+        self.second = second
+    }
+
+    init(both: First) where First == Second {
+        first = both
+        second = both
+    }
+
+    func same() -> Bool where First == Second, First: Equatable { first == second }
+
+    subscript(i: Int) -> First where First == Second {
+        i == 0 ? first : second
+    }
+
+    func label() -> String where First: CustomStringConvertible { "first: \(first.description)" }
+}
+
+extension Array {
+    func total() -> Int where Element == Int {
+        var s = 0
+        for x in self { s += x }
+        return s
+    }
+}
+
+func check<T: Equatable>(_ p: Pair<T, T>) -> Bool { p.same() }
+
+let p = Pair(both: 7)
+print(p.same(), p[1], Pair(first: 1, second: "one").label(), [1, 2, 3].total(), check(Pair(first: "a", second: "b")))
+```
+
+```output
+true 7 first: 1 6 false
+```
+
+A call that does not meet the requirements is an error in Swift's words:
+
+```swift,fail
+struct Pair<First, Second> {
+    var first: First
+    var second: Second
+    func same() -> Bool where First == Second, First: Equatable { first == second }
+}
+
+print(Pair(first: 1, second: "one").same())
+```
+
+```error
+instance method `same()` requires the types `Int` and `String` be equivalent
+```
+
+(Initializers, subscripts and static methods, and conformance requirements, "instance method
+`hashed()` requires that `Opaque` conform to `Hashable`", read the same way.) The same holds inside the type: an unconstrained method of `Pair` cannot call
+`same()`, but another member with the requirement can. A protocol requirement cannot be met by
+such a member, as in Swift: `struct Box<T>: Measured { func size() -> Int where T: Equatable }`
+is "type `Box<T>` does not conform to protocol `Measured`" (unless the protocol's extension
+gives `size()` a default). An initializer with a same-type `where` clause is not supported on a
+class yet, nor is a same-type `where` clause on a member of a class with a superclass or
+subclasses (see [Classes](classes.md)).
 
 ## Associated types
 
@@ -866,8 +1079,11 @@ for s in borrow shapes {
 
 Requirements may take closures (`@escaping` or not) and return them, as in a visitor or a
 callback API. A closure read from a function-typed property requirement (`let a = listener.accepts`)
-can be stored, captured by an escaping closure, or returned, as in Swift. A protocol with a generic requirement (`func f<T>(_ x: T)`) cannot
-be used as `any P` yet; use a generic parameter or `some P` there. A protocol with `async`
+can be stored, captured by an escaping closure, or returned, as in Swift. A protocol with a generic requirement (`func f<T>(_ x: T)`) has
+an `any P` too; on it the requirement is called with `Any` for its type parameters, so each must
+be unconstrained (or only `CustomStringConvertible`) and the type of a parameter (`T`, `[T]` or
+`T?`), not of the result. A generic member of a protocol
+extension (`func encode<T: Codec>(value: T)`) is fine: `any P` values have it too. A protocol with `async`
 requirements can (see [Concurrency](concurrency.md#async-protocol-requirements-and-function-parameters)).
 
 ```swift
@@ -896,7 +1112,9 @@ print(total, next(), next())
 
 A composition works too: `any Named & Aged` (in an array, a parameter or a variable) holds
 any value that conforms to both, and converts to `any Named`. It is a box of a hidden trait that
-refines both protocols.
+refines both protocols. A composition can be named (`typealias Record = Named & Aged`) and used
+in a conformance list, as a generic bound (`struct Item: Record`, `<T: Record>`) and as a value's
+type (`any Record`).
 
 A `borrowing any P` parameter is a `&dyn P` and takes no box. An `any P` value cannot be printed
 or compared, so a struct holding one gets no automatic `Debug` or `Equatable`.
@@ -906,8 +1124,8 @@ copyable, as Swift requires: a struct, an enum (generic or not), or a class (cop
 that holds a class object copies the reference). So `[any P]` supports the operations that copy
 elements (`map`, `forEach`, `filter`, `reduce`, `removeAll(where:)`, reading `xs[i]`, and
 dictionary lookups on `[K: any P]`), and a struct holding an `any P` can be copied with `copy`.
-This holds for every protocol that `any P` can be formed from: one whose requirements do not
-mention `Self` and have no associated types, and that refines only such protocols.
+This holds for every protocol that `any P` can be formed from, those with associated types
+included (below).
 
 ```swift
 protocol Shape { func area() -> Int }
@@ -924,6 +1142,109 @@ print(shapes[1].area())
 [4, 10, 1]
 10
 ```
+
+An `any P` passed for a generic parameter (`func f<T: P>(_ x: T)`, `func f(_ x: some P)`) is
+opened, as in Swift (SE-0352): the function runs with the value inside. Requirements that take or
+return `Self` work on the opened value, and so do static requirements and initializers
+(`T.make()`, `T(v: 1)`): they are called on the type of the value the call opened. As in Swift,
+an `any P` is not opened for a type parameter that another parameter mentions too
+(`func same<T: P>(_ a: T, _ b: T)`): that is an error.
+
+### `any P` of a protocol with associated types
+
+A protocol with associated types or `Self` requirements forms an `any P` too (Swift 5.7). Its
+members that do not take an associated type or `Self` are called on it; one that returns an
+associated type gives it erased to its bound (`Any`, or `any Q` for `associatedtype Item: Q`),
+also inside an Optional or an Array, and one returning `Self` gives an `any P`. A member that
+takes an associated type or `Self` cannot be used on `any P`, as in Swift: pass the value to a
+generic function, which opens it. With primary associated types, `any Container<Int>` fixes
+them: its members take and return `Int`, and it converts to `any Container`. Casts work both ways:
+`x as? any Container`, `x as? any Container<Int>` (which also checks the associated types), and
+`is`.
+
+```swift
+protocol Container<Item> {
+    associatedtype Item
+    var count: Int { get }
+    func first() -> Item?
+    mutating func push(_ x: Item)
+}
+struct Stack<T>: Container {
+    var xs: [T]
+    var count: Int { xs.count }
+    func first() -> T? { xs.first }
+    mutating func push(_ x: T) { xs.append(x) }
+}
+struct Word: Container {
+    var s: String
+    var count: Int { s.count }
+    func first() -> Character? { s.first }
+    mutating func push(_ x: Character) { s.append(x) }
+}
+func grow<C: Container>(_ c: C) -> C {
+    var d = c
+    if let f = c.first() { d.push(f) }
+    return d
+}
+let all: [any Container] = [Stack(xs: [1, 2]), Word(s: "hi")]
+for c in all {
+    print(c.count, grow(c).count)
+}
+var ints: any Container<Int> = Stack(xs: [5])
+ints.push(6)
+print(ints.count, (ints.first() ?? 0) + 1)
+let anything: Any = Word(s: "abc")
+print(anything is any Container<Int>, (anything as? any Container)?.count ?? 0)
+```
+
+```output
+2 3
+2 3
+2 6
+false 3
+```
+
+The associated types' bounds carry over: one bounded by `Hashable`, `Equatable` or `Comparable`
+erases to `any Hashable` (or `any Equatable`, `any Comparable`), one
+bounded by a protocol whose `any` exists to `any Q`, and any other to `Any`. A result built from
+associated types (`-> [(Item, Int)]`, `-> [Key: Item]`) is erased piece by piece, and an argument
+of such a type is converted back. A protocol that refines another (`protocol Shelf: Container`)
+has an `any` too, with the parent's members and requirements such as `Hashable`, and converts to
+`any Container`; a `where` clause that bounds its associated types (`where Key: Hashable`) or fixes
+an inherited one (`where Item == Int`) is supported. `async` requirements are awaited on `any P`,
+and subscript requirements work on it (a setter only with `var`). A class-constrained protocol
+(`protocol Node: AnyObject`) has an `any` that is a shared reference to the object, as for a
+protocol without associated types, `any Node<Int>` included. The standard library's `any Identifiable` exists too, and
+`any Sequence`, `any Collection` and `any IteratorProtocol` without their element type have
+elements of type `Any`. An `any P` prints the value inside.
+
+```swift
+protocol Store {
+    associatedtype Key: Hashable
+    associatedtype Entry
+    func pairs() -> [(Key, Entry)]
+}
+struct Ages: Store {
+    var d: [String: Int]
+    func pairs() -> [(String, Int)] { d.sorted { $0.key < $1.key }.map { ($0.key, $0.value) } }
+}
+let s: any Store = Ages(d: ["ann": 30, "bob": 25])
+for (k, v) in s.pairs() { print(k, v) }
+let ks = s.pairs().map { $0.0 }
+print(ks)
+```
+
+```output
+ann 30
+bob 25
+["ann", "bob"]
+```
+
+Some protocols still have no `any P` in rustyswift, and using one is an error that says why: a
+`where` clause other than the ones above, or a class-constrained protocol that refines
+`Sendable`. Calling a generic requirement whose type
+parameter has another constraint (`func put<T: Hashable>`) on `any P` is an error, and so is
+opening such an `any P` for a generic parameter.
 
 When the set of types is closed, an enum with one case per type is the alternative without boxing:
 

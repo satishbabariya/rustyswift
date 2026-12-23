@@ -227,6 +227,65 @@ print(debugText([1, 2]))
 [1, 2]
 ```
 
+A parameter constrained by a Rust trait stands for Rust types, which are rarely copyable (a reader,
+a lock, a file), so it is not implicitly `Copyable` the way a Swift generic parameter is: a
+`BufReader`, a `StdinLock` or a `Cursor` can be passed to it. Add `& std.clone.Clone` to copy one.
+`enumerated()` on such an iterator reads it once:
+
+```swift
+import std.io
+import std.io.BufRead
+
+func numbered<R: BufRead>(_ reader: R) throws -> [String] {
+    var out: [String] = []
+    for (i, line) in reader.lines().enumerated() {
+        out.append("\(i + 1) \(try line)")
+    }
+    return out
+}
+print(try numbered(io.Cursor.new("a\nb\n")))
+```
+
+```output
+["1 a", "2 b"]
+```
+
+## Fields of Rust values
+
+A value of a Rust type has Rust's methods, called with parentheses, so a member read without them
+is one of its public fields. The compiler needs the value's type for that. It knows what the
+common std calls return: a `Command`'s `output()` under `try` is an `Output`,
+`Instant.now().elapsed()` a `Duration`, `map.get(k)` an optional of the map's value type, and
+`map.entry(k).or_insert(v)` its value. A labeled tuple used as a type argument keeps its labels
+when its values come back from such calls. For other calls, give the value its type
+(`let out: Output = …`).
+
+```swift
+import std.collections.HashMap
+import std.process.Command
+
+let out = try Command.new("echo").arg("hi").output()
+print(out.status.success(), String.from_utf8_lossy(borrow out.stdout).trim_end())
+
+var byExt = HashMap<String, (count: Int, bytes: Int)>()
+for (ext, size) in [("md", 10), ("swift", 4), ("md", 5)] {
+    let tally = byExt.entry(ext).or_insert((count: 0, bytes: 0))
+    tally.count += 1
+    tally.bytes += size
+}
+if let md = byExt.get("md") {
+    print(md.count, md.bytes)
+}
+```
+
+```output
+true hi
+2 15
+```
+
+An element of a Rust collection (`for k in names.iter()`) is a borrow already. Passed to a Rust
+function that takes a reference (`map.get(k)`), it is passed on as it is; `copy k` copies it.
+
 ## Derives
 
 `@derive(…)` passes Rust's built-in derives through to a struct or enum. RustySwift already derives
@@ -357,6 +416,59 @@ error[E0277]: type `Secret` does not conform to protocol `serde.Serialize`
    | |_^ unsatisfied protocol requirement
 ```
 
+### `Codable`
+
+When the package depends on serde, `Codable` (and `Encodable`, `Decodable`) is synthesized by
+serde's derives. There is no `JSONEncoder`: JSON is serde_json's, called as a crate, and its errors
+are thrown. This sample needs crates too (`tests/interop/codable_roundtrip.swift` runs it):
+
+```swift,ignore
+import serde_json
+
+enum Role: String, Codable {
+    case admin
+    case guest = "visitor"
+}
+
+struct User: Codable {
+    var userName: String
+    var role: Role
+    var email: String?
+
+    enum CodingKeys: String, CodingKey {
+        case userName = "user_name"
+        case role
+        case email
+    }
+}
+
+func load(_ text: String) throws -> User {
+    try serde_json.from_str(text)
+}
+
+let json = try serde_json.to_string(User(userName: "ann", role: .guest, email: nil))
+print(json)                                  // {"user_name":"ann","role":"visitor"}
+print(try load(json).role == .guest)         // true
+```
+
+- A conformance in an extension (`extension User: Codable {}`) works too. Nested types,
+  optionals, arrays, sets and dictionaries are coded as serde codes `Option`, `Vec`, `HashSet`
+  and `HashMap`.
+- A `nil` optional is left out of the output, and a missing key decodes as `nil`, as in Swift.
+- A raw-value enum is coded as its raw value. A value with no matching case is Swift's error:
+  "Cannot initialize Role from invalid String value owner".
+- `CodingKeys` renames properties. A stored property without a key is skipped, and decoding
+  gives it its default value.
+- `T: Codable`, `T: Encodable` and `T: Decodable` are serde's traits as constraints, so a generic
+  function can encode or decode.
+- serde's own attributes (`@serde(rename_all: …)`, `@serde(default)`) can be added to a
+  `Codable` type.
+- A custom `encode(to:)` or `init(from:)` is an error, and so is a `Codable` class. Without serde,
+  `Codable` is accepted and does nothing.
+
+See [Differences from Swift](../differences-from-swift.md#codable-is-serde) for how the JSON
+differs from `JSONEncoder`'s.
+
 ## Rust macros
 
 A Rust macro is called with Swift's macro syntax: `#` directly followed by its name, then its
@@ -463,7 +575,8 @@ translated:
 A label `name: value` becomes `name = value`, a dotted name becomes a `::` path, and literals
 (strings, integers, floats, `true`/`false`) and nested `name(…)` lists are copied as they are.
 Swift attributes without a Rust meaning (`@discardableResult`, `@available`, `@objc`, `@frozen`,
-`@MainActor`, …) are accepted and ignored.
+…) are accepted and ignored. `@MainActor` and the program's global actors are not passed to
+rustc: they are checked (see [Concurrency](concurrency.md#global-actors)).
 
 Rust attributes go on functions, methods, initializers, structs, enums, enum cases and stored
 properties of structs (a computed property takes only `@inlinable` and `@inline(…)`, which apply
@@ -509,7 +622,9 @@ A Rust crate can then link it with `--extern mylib=libmylib.rlib` (plus `-L` for
 `librustyswift_rt.rlib`, and for the directory of `librustyswift_core.rlib`, which
 `rustyswiftc --build-core` prints) and call its items. Function names include the argument labels, so
 `public func greet(person name: String)` is `mylib::greet__person` in Rust (and an unlabeled
-`drop(_:)` is `ts_drop`, so that it does not collide with `Drop::drop`). This mangling is an
+`drop(_:)` is `ts_drop`, so that it does not collide with `Drop::drop`; so are the other names of
+the std traits' methods, such as `clone()`, `eq(_:)`, `hash()` and `into()`, and computed
+properties of those names). This mangling is an
 implementation detail, not a stable interface yet. Only `public` declarations, and the `public`
 members of public types, are visible outside the crate (see
 [access control](modules.md#access-control)); another RustySwift module imports the library with

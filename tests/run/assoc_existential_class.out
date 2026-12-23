@@ -1,0 +1,14 @@
+leaf:3 3
+box["a"] ["a"]
+changed true
+opened["a"]
+leaf 3
+["cat", "dog"] cat 2
+[3, 4] 4 2
+3 3
+Ms 3 true
+owner [3, 4]
+false true
+assoc_existential_class.Bob
+3 true
+3 3

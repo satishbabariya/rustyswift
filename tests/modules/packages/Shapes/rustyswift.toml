@@ -1,0 +1,5 @@
+# A library of shapes, generic ones too, that ShapesApp casts to its protocols and to the
+# library's (dynamic casts across modules).
+[package]
+name = "Shapes"
+type = "lib"

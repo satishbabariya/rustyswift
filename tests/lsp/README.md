@@ -17,6 +17,8 @@ ones marked `# needs-compiler`; `tests/lsp/run.sh [filter]` builds `rustyswiftc`
   and match, other fields are ignored; arrays must have the same length and match element by
   element; `null` must be present as `null`. Notifications that do not match are skipped; a
   response that does not match fails the session.
+- `<~ <json>` is the same, except that an array in it matches any array that holds its elements
+  in that order, among others (for completion lists, references and the like).
 - `exit <status>` closes the server's input and expects it to exit with that status.
 - `copy <from> <to>` copies a file of the session (to change what is on disk before a save).
 - `sleep <ms>` waits.

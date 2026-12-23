@@ -48,6 +48,15 @@ pub struct Hierarchy {
     /// class → the type arguments of its superclass (`class IntBox: Box<Int>` → `[Int]`), in
     /// terms of its own type parameters
     pub super_args: HashMap<String, Vec<Type>>,
+    /// the classes of the hierarchies with overridable type members (a `class func`, a
+    /// computed `class var` or a `required init`), which get metatypes (`lower/meta.rs`)
+    pub meta: HashSet<String>,
+    /// a class of `meta` → the Rust names of its computed type members (functions by their
+    /// mangled name, a property's getter by its name and its setter as `ts_set_<name>`), each
+    /// with whether it is a new overridable member (a slot of the class's metatype trait)
+    pub meta_members: HashMap<String, Vec<(String, bool)>>,
+    /// a class of `meta` → the mangled names of its `required` initializers
+    pub meta_inits: HashMap<String, Vec<String>>,
 }
 
 impl Hierarchy {
@@ -79,7 +88,85 @@ impl Hierarchy {
                 h.superclass.insert(name, sup);
             }
         }
+        h.meta = h.meta_classes(items);
+        for it in items {
+            let ItemKind::Class(s) = &it.kind else { continue };
+            if !h.meta.contains(&s.name.name) {
+                continue;
+            }
+            let mut members = vec![];
+            let mut inits = vec![];
+            // the class's own members, then those of its extensions: a type member of an
+            // extension cannot be overridden (Swift's rule), but `Self` in it is still the class
+            // it was called on, so it is a body taking the metatype, with no slot
+            let exts = items.iter().filter_map(|x| match &x.kind {
+                ItemKind::Extension(x) if type_head_name(&x.ty).as_deref() == Some(s.name.name.as_str()) => Some(x.members.iter().map(|m| (m, true))),
+                _ => None,
+            });
+            for (m, in_ext) in s.members.iter().map(|m| (m, false)).chain(exts.flatten()) {
+                let slot = !in_ext && m.mods.is_class && !m.mods.is_final && m.mods.subclassing_mod("override").is_none();
+                match &m.kind {
+                    ItemKind::Func(f) if m.mods.is_static => {
+                        let slot = slot && type_member_slot(f);
+                        members.push((crate::index::mangle(&f.name.name, &crate::index::param_labels(&f.params)), slot));
+                    }
+                    ItemKind::Var(v) if m.mods.is_static && v.getter.is_some() => {
+                        if let PatternKind::Ident(id) = &v.pattern.kind {
+                            members.push((id.name.clone(), slot));
+                            if v.setter.is_some() {
+                                members.push((format!("ts_set_{}", id.name), slot));
+                            }
+                        }
+                    }
+                    ItemKind::Init(i) if !in_ext && m.mods.subclassing_mod("required").is_some() && i.generics.params.is_empty() => {
+                        inits.push(crate::index::init_mangled(i));
+                    }
+                    _ => {}
+                }
+            }
+            h.meta_members.insert(s.name.name.clone(), members);
+            h.meta_inits.insert(s.name.name.clone(), inits);
+        }
         h
+    }
+
+    /// The classes of the non-generic hierarchies (a dispatch root and its subclasses) in
+    /// which a class declares a `class func`, a computed `class var` that is not `final`, or a
+    /// `required init`, and of those with an `open` root.
+    fn meta_classes(&self, items: &[Item]) -> HashSet<String> {
+        let dynamic = |m: &Item| match &m.kind {
+            ItemKind::Func(f) => m.mods.is_class && !m.mods.is_final && type_member_slot(f),
+            ItemKind::Var(v) => m.mods.is_class && !m.mods.is_final && v.getter.is_some(),
+            ItemKind::Init(_) => m.mods.subclassing_mod("required").is_some(),
+            _ => false,
+        };
+        let has: HashSet<&str> = items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                ItemKind::Class(s) if s.members.iter().any(dynamic) => Some(s.name.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut out = HashSet::default();
+        for it in items {
+            let ItemKind::Class(s) = &it.kind else { continue };
+            let root = &s.name.name;
+            if self.superclass.contains_key(root) || self.kind(root) != ClassKind::Dispatch {
+                continue;
+            }
+            let mut tree = vec![root.clone()];
+            let mut i = 0;
+            while i < tree.len() {
+                tree.extend(self.subclasses.get(&tree[i]).cloned().unwrap_or_default());
+                i += 1;
+            }
+            // (an `open` root always: a library and its clients see the same metatypes, whatever
+            // classes either one adds)
+            if (self.open_classes.contains(root) || tree.iter().any(|c| has.contains(c.as_str()))) && !tree.iter().any(|c| self.generics.contains_key(c)) {
+                out.extend(tree);
+            }
+        }
+        out
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -170,6 +257,8 @@ struct Member {
     param_tys: Vec<Type>,
     ret_ty: Option<Type>,
     is_static: bool,
+    /// a `class` type member (overridable unless `final`)
+    is_class: bool,
     is_final: bool,
     /// declared in an extension of the class
     in_extension: bool,
@@ -178,15 +267,31 @@ struct Member {
     /// a property that can be assigned (a stored `var`, or a computed one with a setter)
     settable: bool,
     convenience: bool,
+    /// a generic or `async` function
+    generic: bool,
+    is_async: bool,
+    /// an `async` function with an `inout` parameter, which a metatype slot (a boxed future
+    /// that borrows only the metatype) cannot take
+    async_inout: bool,
     span: Span,
     mods: Modifiers,
+}
+
+/// Whether a `class func` gets a slot in its class's metatype trait (`lower/meta.rs`), so
+/// that a subclass can override it: not a generic one, and not an `async` one with an `inout`
+/// parameter (its slot returns a boxed future that borrows only the metatype).
+pub fn type_member_slot(f: &FuncDecl) -> bool {
+    f.generics.params.is_empty() && !(f.effects.is_async && f.params.iter().any(|p| matches!(p.mode, ParamMode::Inout)))
 }
 
 impl Member {
     fn describe(&self) -> &'static str {
         match self.kind {
+            MemberKind::Method if self.is_class => "class method",
             MemberKind::Method if self.is_static => "static method",
             MemberKind::Method => "instance method",
+            MemberKind::Property if self.is_class => "class property",
+            MemberKind::Property if self.is_static => "static property",
             MemberKind::Property => "property",
             MemberKind::Init => "initializer",
             MemberKind::Subscript => "subscript",
@@ -215,6 +320,18 @@ impl Member {
         m
     }
 
+    /// Why this `class` member cannot be overridden by rustyswift: generic, or `async` with an
+    /// `inout` parameter (`type_member_slot`).
+    fn not_overridable_type_member(&self) -> Option<(&'static str, &'static str)> {
+        if self.generic {
+            Some(("generic", ""))
+        } else if self.async_inout {
+            Some(("`async`", " with an `inout` parameter"))
+        } else {
+            None
+        }
+    }
+
     /// The same declaration as `other` for overriding: kind, name, labels and parameter types.
     fn same_slot(&self, other: &Member) -> bool {
         self.kind == other.kind && self.name == other.name && (self.kind == MemberKind::Property || (self.labels == other.labels && self.params == other.params))
@@ -233,11 +350,15 @@ fn members_of(items: &[Item], in_extension: bool) -> Vec<Member> {
             param_tys: params.iter().map(|p| p.ty.clone()).collect(),
             ret_ty: None,
             is_static: m.mods.is_static,
+            is_class: m.mods.is_class,
             is_final: m.mods.is_final,
             in_extension,
             stored: false,
             settable: false,
             convenience: m.mods.is_convenience,
+            generic: false,
+            is_async: false,
+            async_inout: false,
             span: m.span,
             mods: m.mods.clone(),
         };
@@ -246,6 +367,9 @@ fn members_of(items: &[Item], in_extension: bool) -> Vec<Member> {
                 let mut x = base(MemberKind::Method, f.name.name.clone(), &f.params, Some(f.ret.as_ref().map_or("()".to_string(), type_text)));
                 x.ret_ty = f.ret.clone();
                 x.span = f.name.span;
+                x.generic = !f.generics.params.is_empty();
+                x.is_async = f.effects.is_async;
+                x.async_inout = f.effects.is_async && !type_member_slot(f);
                 out.push(x);
             }
             ItemKind::Init(i) => {
@@ -307,7 +431,7 @@ pub fn rewrite_with_externals(file: &mut File, externals: &mut [crate::module::U
     }
     let own = file.items.len();
     let counts: Vec<usize> = externals.iter().map(|u| u.file.items.len()).collect();
-    let mut all = File { items: std::mem::take(&mut file.items), span: file.span, inactive: vec![] };
+    let mut all = File { items: std::mem::take(&mut file.items), span: file.span, inactive: vec![], actor_fn_types: file.actor_fn_types };
     for u in externals.iter_mut() {
         all.items.append(&mut u.file.items);
     }
@@ -336,6 +460,27 @@ pub fn check(file: &File, externals: &[&File]) -> Vec<Diagnostic> {
     let classes = class_names(&all);
     let extern_classes: HashSet<String> = externals.iter().flat_map(|f| class_names(&f.items)).collect();
     let mut diags = vec![];
+    // Swift's rule for a class's methods: `Self` only as the whole result, or `Self?`
+    let actor_names: HashSet<&str> = all.iter().filter_map(|it| match &it.kind {
+        ItemKind::Class(s) if it.mods.is_actor => Some(s.name.name.as_str()),
+        _ => None,
+    }).collect();
+    let class_members = file.items.iter().flat_map(|it| match &it.kind {
+        ItemKind::Class(s) if !it.mods.is_actor => s.members.iter().collect::<Vec<_>>(),
+        ItemKind::Extension(x) if type_head_name(&x.ty).is_some_and(|n| classes.contains(&n) && !actor_names.contains(n.as_str())) => x.members.iter().collect(),
+        _ => vec![],
+    });
+    for m in class_members {
+        if let ItemKind::Func(f) = &m.kind
+            && let Some(r) = &f.ret
+            && crate::lower::mentions_self_value(r)
+            && !matches!(&r.kind, TypeKind::SelfType)
+            && !matches!(&r.kind, TypeKind::Optional(w) if matches!(w.kind, TypeKind::SelfType))
+        {
+            diags.push(Diagnostic::error(f.name.span, "covariant 'Self' or 'Self?' can only appear at the top level of method result type"));
+        }
+    }
+    self_conformances(file, &all, &h, &classes, &mut diags);
     // each class's members: its body, then its extensions
     let mut members: HashMap<String, Vec<Member>> = HashMap::default();
     let mut actors: HashSet<String> = HashSet::default();
@@ -370,60 +515,57 @@ pub fn check(file: &File, externals: &[&File]) -> Vec<Diagnostic> {
     }
     let ours = |sp: Span| file.items.iter().any(|it| it.span.lo <= sp.lo && sp.hi <= it.span.hi);
     for it in &file.items {
-        match &it.kind {
-            ItemKind::Class(s) => {
-                let name = &s.name.name;
-                // the inheritance clause
-                let supers: Vec<(usize, &Type, String)> = s.inherits.iter().enumerate().filter_map(|(i, t)| type_head_name(t).filter(|n| classes.contains(n)).map(|n| (i, t, n))).collect();
-                if let [(_, _, a), (_, t, b), ..] = supers.as_slice() {
-                    diags.push(Diagnostic::error(t.span, format!("multiple inheritance from classes '{a}' and '{b}'")));
-                }
-                // `class H<T>: T`
-                for t in &s.inherits {
-                    if let Some(n) = type_head_name(t).filter(|n| s.generics.params.iter().any(|p| &p.name.name == n)) {
-                        diags.push(Diagnostic::error(t.span, format!("inheritance from non-protocol, non-class type '{n}'")));
-                    }
-                }
-                if let Some((i, t, sup)) = supers.first() {
-                    // the superclass's type arguments: as many as its parameters
-                    let got = match &t.kind {
-                        TypeKind::Path(segs) => segs.last().map_or(0, |s| s.generic_args.len()),
-                        _ => 0,
-                    };
-                    let want = h.generics.get(sup).map_or(0, Vec::len);
-                    if got != want {
-                        let msg = if want == 0 {
-                            format!("cannot specialize non-generic type '{sup}'")
-                        } else if got == 0 {
-                            format!("reference to generic type '{sup}' requires arguments in <...>")
-                        } else {
-                            let more = if got > want { "many" } else { "few" };
-                            format!("generic type '{sup}' specialized with too {more} type parameters (got {got}, but expected {want})")
-                        };
-                        diags.push(Diagnostic::error(t.span, msg));
-                        continue;
-                    }
-                    if *i > 0 {
-                        diags.push(Diagnostic::error(t.span, format!("superclass '{sup}' must appear first in the inheritance clause")));
-                    }
-                    if actors.contains(name) || actors.contains(sup) {
-                        diags.push(Diagnostic::error(t.span, "actor types do not support inheritance"));
-                    } else if h.final_classes.contains(sup) {
-                        diags.push(Diagnostic::error(t.span, format!("inheritance from a final class '{sup}'")));
-                    } else if extern_classes.contains(sup) && !h.open_classes.contains(sup) {
-                        // Swift's access rule: only an `open` class is subclassed outside its module
-                        diags.push(Diagnostic::error(t.span, format!("cannot inherit from non-open class '{sup}' outside of its defining module")));
-                    } else if h.open_classes.contains(name) && !extern_classes.contains(sup) && !h.open_classes.contains(sup) {
-                        diags.push(Diagnostic::error(t.span, format!("superclass '{sup}' of open class '{name}' must be open")));
-                    }
-                    if sup == name || h.ancestors(sup).contains(name) {
-                        diags.push(Diagnostic::error(s.name.span, format!("'{name}' inherits from itself")));
-                        continue;
-                    }
-                }
-                check_members(name, &h, &members, &extern_classes, &mut diags);
+        if let ItemKind::Class(s) = &it.kind {
+            let name = &s.name.name;
+            // the inheritance clause
+            let supers: Vec<(usize, &Type, String)> = s.inherits.iter().enumerate().filter_map(|(i, t)| type_head_name(t).filter(|n| classes.contains(n)).map(|n| (i, t, n))).collect();
+            if let [(_, _, a), (_, t, b), ..] = supers.as_slice() {
+                diags.push(Diagnostic::error(t.span, format!("multiple inheritance from classes '{a}' and '{b}'")));
             }
-            _ => {}
+            // `class H<T>: T`
+            for t in &s.inherits {
+                if let Some(n) = type_head_name(t).filter(|n| s.generics.params.iter().any(|p| &p.name.name == n)) {
+                    diags.push(Diagnostic::error(t.span, format!("inheritance from non-protocol, non-class type '{n}'")));
+                }
+            }
+            if let Some((i, t, sup)) = supers.first() {
+                // the superclass's type arguments: as many as its parameters
+                let got = match &t.kind {
+                    TypeKind::Path(segs) => segs.last().map_or(0, |s| s.generic_args.len()),
+                    _ => 0,
+                };
+                let want = h.generics.get(sup).map_or(0, Vec::len);
+                if got != want {
+                    let msg = if want == 0 {
+                        format!("cannot specialize non-generic type '{sup}'")
+                    } else if got == 0 {
+                        format!("reference to generic type '{sup}' requires arguments in <...>")
+                    } else {
+                        let more = if got > want { "many" } else { "few" };
+                        format!("generic type '{sup}' specialized with too {more} type parameters (got {got}, but expected {want})")
+                    };
+                    diags.push(Diagnostic::error(t.span, msg));
+                    continue;
+                }
+                if *i > 0 {
+                    diags.push(Diagnostic::error(t.span, format!("superclass '{sup}' must appear first in the inheritance clause")));
+                }
+                if actors.contains(name) || actors.contains(sup) {
+                    diags.push(Diagnostic::error(t.span, "actor types do not support inheritance"));
+                } else if h.final_classes.contains(sup) {
+                    diags.push(Diagnostic::error(t.span, format!("inheritance from a final class '{sup}'")));
+                } else if extern_classes.contains(sup) && !h.open_classes.contains(sup) {
+                    // Swift's access rule: only an `open` class is subclassed outside its module
+                    diags.push(Diagnostic::error(t.span, format!("cannot inherit from non-open class '{sup}' outside of its defining module")));
+                } else if h.open_classes.contains(name) && !extern_classes.contains(sup) && !h.open_classes.contains(sup) {
+                    diags.push(Diagnostic::error(t.span, format!("superclass '{sup}' of open class '{name}' must be open")));
+                }
+                if sup == name || h.ancestors(sup).contains(name) {
+                    diags.push(Diagnostic::error(s.name.span, format!("'{name}' inherits from itself")));
+                    continue;
+                }
+            }
+            check_members(name, &h, &members, &extern_classes, &mut diags);
         }
         // a struct or enum cannot inherit from a class, and its members cannot be `override`
         let (tname, inherits, ms): (&Ident, &[Type], &[Item]) = match &it.kind {
@@ -478,7 +620,7 @@ pub fn check(file: &File, externals: &[&File]) -> Vec<Diagnostic> {
             let Some(sp) = m.mods.subclassing_mod("open") else { continue };
             if matches!(&m.kind, ItemKind::Var(v) if v.is_let) && class {
                 diags.push(Diagnostic::error(sp, "'let' properties are implicitly 'final'; use 'public' instead of 'open'"));
-            } else if !class || m.mods.is_static || m.mods.is_final || !matches!(m.kind, ItemKind::Func(_) | ItemKind::Var(_) | ItemKind::Subscript(_)) {
+            } else if !class || (m.mods.is_static && !m.mods.is_class) || m.mods.is_final || !matches!(m.kind, ItemKind::Func(_) | ItemKind::Var(_) | ItemKind::Subscript(_)) {
                 diags.push(Diagnostic::error(sp, NOT_OPEN));
             }
         }
@@ -574,8 +716,26 @@ fn check_members(class: &str, h: &Hierarchy, members: &HashMap<String, Vec<Membe
             continue;
         }
         if m.is_static {
-            diags.push(Diagnostic::error(osp, format!("overriding the static or `class` member `{}` is not supported in rustyswift", m.signature())).with_note("rustyswift has no metatypes, which `class` members dispatch on"));
-            continue;
+            // `static` is `final class`: Swift's error
+            if !base.is_class {
+                let what = if m.kind == MemberKind::Property { "property" } else { "method" };
+                diags.push(Diagnostic::error(osp, format!("cannot override static {what}")).with_label(base.span, "overridden declaration is here"));
+                continue;
+            }
+            // a generic `class func`, or an `async` one with an `inout` parameter: not in the
+            // metatype's trait (`type_member_slot`)
+            if let Some((what, with)) = base.not_overridable_type_member() {
+                diags.push(
+                    Diagnostic::error(osp, format!("overriding the {what} `class func` `{}`{with} is not supported in rustyswift yet", m.signature()))
+                        .with_note("such a class method is called statically; make it `static`, or an instance method"),
+                );
+                continue;
+            }
+            // a generic class's: no metatype (`Hierarchy::meta`)
+            if !h.meta.contains(class) {
+                diags.push(Diagnostic::error(osp, format!("overriding the {} `{}` in a generic class hierarchy is not supported in rustyswift yet", base.describe(), m.signature())));
+                continue;
+            }
         }
         match m.kind {
             MemberKind::Property => {
@@ -624,35 +784,6 @@ pub fn covariant(h: &Hierarchy, base: Option<&str>, over: Option<&str>) -> bool 
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn hierarchy(src: &str) -> Hierarchy {
-        let (file, diags) = rustyswift_syntax::parse_file(src);
-        assert!(diags.is_empty(), "{diags:?}");
-        Hierarchy::build(&file.items)
-    }
-
-    #[test]
-    fn kinds() {
-        let h = hierarchy("class A {}\nclass B: A {}\nfinal class C: B {}\nclass D: P {}\nprotocol P {}\nfinal class E {}\n");
-        assert_eq!(h.kind("A"), ClassKind::Dispatch);
-        assert_eq!(h.kind("B"), ClassKind::Dispatch);
-        assert_eq!(h.kind("C"), ClassKind::Leaf);
-        assert_eq!(h.kind("D"), ClassKind::Plain);
-        assert_eq!(h.kind("E"), ClassKind::Plain);
-        assert_eq!(h.ancestors("C"), vec!["B".to_string(), "A".to_string()]);
-        assert_eq!(h.subclasses["A"], vec!["B".to_string()]);
-    }
-
-    #[test]
-    fn cycles_end() {
-        let h = hierarchy("class A: B {}\nclass B: A {}\n");
-        assert_eq!(h.ancestors("A"), vec!["B".to_string()]);
-    }
-}
-
 /// The parameter signature of an initializer: labels and parameter types.
 fn init_signature(i: &InitDecl) -> String {
     let parts: Vec<String> = i.params.iter().map(|p| format!("{}:{}", p.label.as_ref().map_or("_", |l| l.name.as_str()), type_text(&p.ty))).collect();
@@ -666,19 +797,19 @@ fn init_display(i: &InitDecl) -> String {
 
 fn is_super_init(s: &Stmt) -> bool {
     let StmtKind::Expr(e) = &s.kind else { return false };
-    let inner = match &e.kind {
-        ExprKind::Try(_, i) => &**i,
-        _ => e,
-    };
+    let mut inner = e;
+    while let ExprKind::Try(_, i) | ExprKind::Await(i) = &inner.kind {
+        inner = i;
+    }
     matches!(&inner.kind, ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(b.kind, ExprKind::Super) && n.name == "init"))
 }
 
 fn is_self_init(s: &Stmt) -> bool {
     let StmtKind::Expr(e) = &s.kind else { return false };
-    let inner = match &e.kind {
-        ExprKind::Try(_, i) => &**i,
-        _ => e,
-    };
+    let mut inner = e;
+    while let ExprKind::Try(_, i) | ExprKind::Await(i) = &inner.kind {
+        inner = i;
+    }
     matches!(&inner.kind, ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(b.kind, ExprKind::SelfValue) && n.name == "init"))
 }
 
@@ -941,7 +1072,7 @@ pub fn subscripts_to_methods(file: &mut File) {
             if let Some(set) = &sd.setter {
                 let mut ps = params.clone();
                 let pname = set.param.clone().unwrap_or(Ident { name: "newValue".into(), span: set.span });
-                ps.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: sd.ret.clone(), default: None, variadic: false, escaping: false, autoclosure: false, span: set.span });
+                ps.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: sd.ret.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, sending: false, span: set.span });
                 let f = FuncDecl { name: Ident { name: format!("{SUBSCRIPT_PREFIX}set_{stem}"), span: sp }, generics: Generics::default(), params: ps, effects: Effects::default(), ret: None, body: Some(set.body.clone()) };
                 members.push(Item { attrs: vec![], vis: m.vis, mods, kind: ItemKind::Func(f), span: m.span });
             }
@@ -1018,9 +1149,12 @@ pub fn redirect_statics(file: &mut File) {
             },
             _ => continue,
         };
+        // (the computed type members of a class of a hierarchy with metatypes, its extensions'
+        // too, are found by the lowering, which keeps the type they are called on: `lower/meta.rs`)
+        let meta = h.meta.contains(&name);
         let set = own.entry(name).or_default();
         for m in members_of(members, false) {
-            if m.is_static && m.kind != MemberKind::Init {
+            if m.is_static && m.kind != MemberKind::Init && !(meta && !m.stored) {
                 set.insert(m.name);
             }
         }
@@ -1139,7 +1273,7 @@ pub fn synthesize_inits(file: &mut File) -> Vec<Diagnostic> {
         // rule 1: inherited designated inits
         if !has_designated && props_have_defaults(&s.members) {
             for (d, mods) in &sup_d {
-                if d.params.iter().any(|p| p.variadic) || !d.generics.params.is_empty() {
+                if d.params.iter().any(|p| p.variadic) {
                     continue;
                 }
                 let sp = d.kw_span;
@@ -1166,7 +1300,8 @@ pub fn synthesize_inits(file: &mut File) -> Vec<Diagnostic> {
                 }
                 let decl = InitDecl {
                     failable: d.failable,
-                    generics: Generics::default(),
+                    // (a generic one's type parameters are the subclass's initializer's too)
+                    generics: d.generics.clone(),
                     params,
                     effects: d.effects.clone(),
                     body: Some(Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp }),
@@ -1218,4 +1353,232 @@ pub fn synthesize_inits(file: &mut File) -> Vec<Diagnostic> {
         convenience.insert(c.clone(), conv);
     }
     diags
+}
+
+/// Swift's rules for a class that may have subclasses conforming to a protocol whose
+/// requirements produce `Self` (`lower/self_reqs.rs`): its method meeting a requirement returning
+/// `Self` (or `Self?`) must return `Self`, and its initializer meeting an initializer requirement
+/// must be `required` (declared in the class itself, as `required` cannot be in an extension).
+fn self_conformances(file: &File, all: &[Item], h: &Hierarchy, classes: &HashSet<String>, diags: &mut Vec<Diagnostic>) {
+    let protocols: HashMap<&str, &ProtocolDecl> = all
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::Protocol(p) => Some((p.name.name.as_str(), p)),
+            _ => None,
+        })
+        .collect();
+    if protocols.is_empty() {
+        return;
+    }
+    // a protocol and those it refines, each once
+    fn with_parents<'a>(n: &str, protocols: &HashMap<&str, &'a ProtocolDecl>, out: &mut Vec<&'a ProtocolDecl>) {
+        let Some(p) = protocols.get(n) else { return };
+        if out.iter().any(|q| q.name.name == n) {
+            return;
+        }
+        out.push(p);
+        for t in &p.inherits {
+            if let Some(m) = type_head_name(t) {
+                with_parents(&m, protocols, out);
+            }
+        }
+    }
+    let labels = |ps: &[Param]| ps.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>();
+    let self_result = |t: &Option<Type>| match t.as_ref().map(|t| &t.kind) {
+        Some(TypeKind::SelfType) => true,
+        Some(TypeKind::Optional(w)) => matches!(w.kind, TypeKind::SelfType),
+        _ => false,
+    };
+    for it in &file.items {
+        let ItemKind::Class(c) = &it.kind else { continue };
+        let name = &c.name.name;
+        if it.mods.is_actor || h.final_classes.contains(name) {
+            continue;
+        }
+        // the class's members (with whether each is in an extension) and the protocols it adopts
+        let mut members: Vec<(&Item, bool)> = c.members.iter().map(|m| (m, false)).collect();
+        let mut adopted: Vec<&Type> = c.inherits.iter().collect();
+        for x in &file.items {
+            if let ItemKind::Extension(x) = &x.kind
+                && type_head_name(&x.ty).as_deref() == Some(name.as_str())
+            {
+                members.extend(x.members.iter().map(|m| (m, true)));
+                adopted.extend(x.inherits.iter());
+            }
+        }
+        // `Self(…)` constructs the dynamic class: only a `required` initializer is sure to exist
+        // in every subclass
+        let mut inits: Vec<(Vec<Option<String>>, bool)> = vec![];
+        let mut chain = vec![name.clone()];
+        chain.extend(h.ancestors(name));
+        for k in &chain {
+            for x in all {
+                let ms: &[Item] = match &x.kind {
+                    ItemKind::Class(d) if &d.name.name == k => &d.members,
+                    ItemKind::Extension(d) if type_head_name(&d.ty).as_deref() == Some(k.as_str()) => &d.members,
+                    _ => continue,
+                };
+                for m in ms {
+                    if let ItemKind::Init(i) = &m.kind {
+                        inits.push((labels(&i.params), m.mods.subclassing_mod("required").is_some()));
+                    }
+                }
+            }
+        }
+        for (m, _) in &members {
+            let bodies: Vec<&Block> = match &m.kind {
+                ItemKind::Func(f) => f.body.iter().collect(),
+                ItemKind::Var(v) => v.getter.iter().collect(),
+                _ => vec![],
+            };
+            for b in bodies {
+                crate::lower::walk_block(b, &mut |e| {
+                    if let ExprKind::Call(callee, args) = &e.kind
+                        && matches!(callee.kind, ExprKind::SelfType)
+                    {
+                        let want: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+                        let found: Vec<bool> = inits.iter().filter(|(l, _)| *l == want).map(|(_, r)| *r).collect();
+                        if !found.is_empty() && !found.iter().any(|r| *r) {
+                            diags.push(Diagnostic::error(e.span, "constructing an object of class type 'Self' with a metatype value must use a 'required' initializer"));
+                        }
+                    }
+                    true
+                });
+            }
+        }
+        // (a member of that name in the class or a superclass)
+        let chain_has = |n: &str| {
+            chain.iter().any(|k| {
+                all.iter().any(|x| {
+                    let ms: &[Item] = match &x.kind {
+                        ItemKind::Class(d) if &d.name.name == k => &d.members,
+                        ItemKind::Extension(d) if type_head_name(&d.ty).as_deref() == Some(k.as_str()) => &d.members,
+                        _ => return false,
+                    };
+                    ms.iter().any(|m| match &m.kind {
+                        ItemKind::Func(f) => f.name.name == n,
+                        ItemKind::Var(v) => matches!(&v.pattern.kind, PatternKind::Ident(i) if i.name == n),
+                        _ => false,
+                    })
+                })
+            })
+        };
+        let mut protos = vec![];
+        for t in adopted {
+            if let Some(n) = type_head_name(t).filter(|n| !classes.contains(n)) {
+                with_parents(&n, &protocols, &mut protos);
+            }
+        }
+        for p in protos {
+            for req in &p.members {
+                match &req.kind {
+                    ItemKind::Func(rf) if self_result(&rf.ret) => {
+                        let want = labels(&rf.params);
+                        for (m, _) in &members {
+                            if let ItemKind::Func(f) = &m.kind
+                                && f.name.name == rf.name.name
+                                && m.mods.is_static == req.mods.is_static
+                                && labels(&f.params) == want
+                                && !f.ret.as_ref().is_some_and(crate::lower::mentions_self_value)
+                            {
+                                // (Swift names a method whose parameters are all unlabeled by its base name)
+                                let sig = if !want.is_empty() && want.iter().all(Option::is_none) { f.name.name.clone() } else { crate::overloads::signature(&f.name.name, &want) };
+                                diags.push(Diagnostic::error(f.name.span, format!("method '{sig}' in non-final class '{name}' must return 'Self' to conform to protocol '{}'", p.name.name)));
+                            }
+                        }
+                    }
+                    // `func all() -> [Self]`, `var peers: [Self] { get }`: a subclass would have
+                    // to return an array of itself
+                    ItemKind::Func(rf) if !req.mods.is_static && !self_result(&rf.ret) && rf.ret.as_ref().is_some_and(crate::lower::mentions_self_value) => {
+                        let want = labels(&rf.params);
+                        let sig = if !want.is_empty() && want.iter().all(Option::is_none) { rf.name.name.clone() } else { crate::overloads::signature(&rf.name.name, &want) };
+                        // (met by a protocol extension's implementation: reported at the class)
+                        if !chain_has(&rf.name.name) {
+                            diags.push(Diagnostic::error(c.name.span, format!("protocol '{}' requirement '{sig}' cannot be satisfied by a non-final class ('{name}') because it uses 'Self' in a non-parameter, non-result type position", p.name.name)));
+                        }
+                        for (m, _) in &members {
+                            if let ItemKind::Func(f) = &m.kind
+                                && f.name.name == rf.name.name
+                                && !m.mods.is_static
+                                && labels(&f.params) == want
+                            {
+                                // (Swift names a method whose parameters are all unlabeled by its base name)
+                                let sig = if !want.is_empty() && want.iter().all(Option::is_none) { rf.name.name.clone() } else { crate::overloads::signature(&rf.name.name, &want) };
+                                diags.push(Diagnostic::error(f.name.span, format!("protocol '{}' requirement '{sig}' cannot be satisfied by a non-final class ('{name}') because it uses 'Self' in a non-parameter, non-result type position", p.name.name)));
+                            }
+                        }
+                    }
+                    // `var next: Self? { get }` (or `{ get set }`) met by `var next: B?`
+                    ItemKind::Var(rv) if !req.mods.is_static && self_result(&rv.ty) => {
+                        let PatternKind::Ident(rn) = &rv.pattern.kind else { continue };
+                        for (m, _) in &members {
+                            if let ItemKind::Var(v) = &m.kind
+                                && !m.mods.is_static
+                                && let PatternKind::Ident(n) = &v.pattern.kind
+                                && n.name == rn.name
+                                && !v.ty.as_ref().is_some_and(crate::lower::mentions_self_value)
+                            {
+                                diags.push(Diagnostic::error(n.span, format!("property '{}' in non-final class '{name}' must specify type 'Self' to conform to protocol '{}'", rn.name, p.name.name)));
+                            }
+                        }
+                    }
+                    ItemKind::Var(rv) if !req.mods.is_static && !self_result(&rv.ty) && rv.ty.as_ref().is_some_and(crate::lower::mentions_self_value) => {
+                        let PatternKind::Ident(rn) = &rv.pattern.kind else { continue };
+                        for (m, _) in &members {
+                            if let ItemKind::Var(v) = &m.kind
+                                && !m.mods.is_static
+                                && let PatternKind::Ident(n) = &v.pattern.kind
+                                && n.name == rn.name
+                            {
+                                diags.push(Diagnostic::error(n.span, format!("protocol '{}' requirement '{}' cannot be satisfied by a non-final class ('{name}') because it uses 'Self' in a non-parameter, non-result type position", p.name.name, rn.name)));
+                            }
+                        }
+                    }
+                    ItemKind::Init(ri) => {
+                        let want = labels(&ri.params);
+                        for (m, in_ext) in &members {
+                            if let ItemKind::Init(i) = &m.kind
+                                && labels(&i.params) == want
+                                && m.mods.subclassing_mod("required").is_none()
+                            {
+                                // (one in an extension: reported at the class, where a `required` one must be)
+                                let (where_, at) = if *in_ext { ("in the definition of non-final class", c.name.span) } else { ("in non-final class", i.kw_span) };
+                                diags.push(Diagnostic::error(at, format!("initializer requirement '{}' can only be satisfied by a 'required' initializer {where_} '{name}'", init_display(ri))));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hierarchy(src: &str) -> Hierarchy {
+        let (file, diags) = rustyswift_syntax::parse_file(src);
+        assert!(diags.is_empty(), "{diags:?}");
+        Hierarchy::build(&file.items)
+    }
+
+    #[test]
+    fn kinds() {
+        let h = hierarchy("class A {}\nclass B: A {}\nfinal class C: B {}\nclass D: P {}\nprotocol P {}\nfinal class E {}\n");
+        assert_eq!(h.kind("A"), ClassKind::Dispatch);
+        assert_eq!(h.kind("B"), ClassKind::Dispatch);
+        assert_eq!(h.kind("C"), ClassKind::Leaf);
+        assert_eq!(h.kind("D"), ClassKind::Plain);
+        assert_eq!(h.kind("E"), ClassKind::Plain);
+        assert_eq!(h.ancestors("C"), vec!["B".to_string(), "A".to_string()]);
+        assert_eq!(h.subclasses["A"], vec!["B".to_string()]);
+    }
+
+    #[test]
+    fn cycles_end() {
+        let h = hierarchy("class A: B {}\nclass B: A {}\n");
+        assert_eq!(h.ancestors("A"), vec!["B".to_string()]);
+    }
 }

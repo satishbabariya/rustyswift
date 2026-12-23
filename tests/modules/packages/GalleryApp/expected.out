@@ -1,0 +1,12 @@
+shape with 0 sides square (not a shape) with 4 sides right triangle with 3 sides
+square (not a shape) with 4 sides triangle with 3 sides c of a right triangle
+Square 16 4
+Shape shape 0 Shape
+Square square (not a shape) 4 Square
+Right right triangle 3 Right
+Hexagon shape 6 Hexagon
+[0, 16, 0, 0]
+<shape> loaded shape Shape true Shape
+<square (not a shape)> square loaded square (not a shape) Square true Square
+<right triangle> loaded right triangle Right true Right
+<shape> loaded shape Hexagon true Hexagon

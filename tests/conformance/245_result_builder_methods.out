@@ -1,0 +1,33 @@
+R(B(F(F(F(B(E(a)))))))
+R(B(F(F(S(B(E(b)))))))
+R(B(F(S(F(B(E(c)))))))
+R(B(F(S(S(B(E(d)))))))
+R(B(S(F(B(E(e))))))
+R(B(S(S(B(E(f))))))
+R(B(O(F(F(B(E(a)))))))
+R(B(O(F(S(B(E(b)))))))
+R(B(O(S(B(E(c))))))
+R(B(O(nil)))
+R(B(F(F(B(N(0))))))
+R(B(F(S(B(N(1))))))
+R(B(S(B(N(2)))))
+R(B(O(B(N(7),E(after))),O(nil),A[B(N(1)),B(N(3))],B(E(in do)),E(end)))
+R(B())
+  expression a
+  expression b
+  expression c
+  expression d
+  first c
+  accumulated c next d
+  expression e
+  first a
+  accumulated a next b
+  accumulated a+b next c+d
+  accumulated a+b+c+d next -
+  accumulated a+b+c+d+- next e
+a+b+c+d+-+e
+  empty block
+()
+[1, 2, 30, 40, 50]
+["a", "c"]
+[1.5, 2.5]

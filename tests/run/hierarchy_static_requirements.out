@@ -1,0 +1,14 @@
+base base 1 6 sub sub 1 6 sub sub 1 6
+base b
+sub b
+sub b
+base base 2
+sub sub 2
+sub sub 2
+box 1 box#1 box 1 box#1
+box#1
+box#1
+Box box 1
+Crate box 1
+3 Bolt L L
+[pen] [tool] [pen] pen

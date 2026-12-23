@@ -1,0 +1,8 @@
+# Methods returning `Self` declared in a library's open class: on a client's subclass, the call
+# has the subclass's type.
+[package]
+name = "BuildersApp"
+type = "bin"
+
+[dependencies]
+Builders = { path = "../Builders" }

@@ -3,6 +3,16 @@ public protocol Renderer {
     func stamp<T: CustomStringConvertible>(_ t: T) -> String
 }
 
+// a protocol whose `any Labeled` stands for a type parameter of an `open` generic method (#423)
+public protocol Labeled {
+    var label: String { get }
+}
+
+public struct Tag: Labeled {
+    public let label: String
+    public init(_ label: String) { self.label = label }
+}
+
 open class Doc: Renderer {
     public let title: String
     public init(title: String) { self.title = title }
@@ -11,6 +21,9 @@ open class Doc: Renderer {
     open func kind() -> String { "doc" }
     open func stamp<T: CustomStringConvertible>(_ t: T) -> String { kind() + "#" + t.description }
     open func render() async -> String { "<" + title + ">" }
+    open func tag<L: Labeled>(_ l: L, times: Int) -> String { String(repeating: l.label, count: times) }
+    // not a shape with a slot (its result is `[T]`): a client cannot override it (BadCopiersApp)
+    open func twice<T: CustomStringConvertible>(_ t: T) -> [T] { [t, t] }
 }
 
 open class Memo: Doc {
@@ -20,6 +33,16 @@ open class Memo: Doc {
     open override func kind() -> String { "memo" }
     open override func stamp<T: CustomStringConvertible>(_ t: T) -> String { "memo " + super.stamp(t) }
     open override func render() async -> String { "[" + (await super.render()) + "]" }
+    open override func tag<L: Labeled>(_ l: L, times: Int) -> String { "memo:" + super.tag(l, times: times) }
+}
+
+// the library's own calls of its `open` generic methods dispatch to a client's overrides (#423)
+public func stamps(_ docs: [Doc]) -> String {
+    var out: [String] = []
+    for d in borrow docs {
+        out.append(d.stamp(1) + " " + d.tag(Tag("t"), times: 2))
+    }
+    return out.joined(separator: ", ")
 }
 
 public func copies(_ docs: [Doc]) -> [String] {

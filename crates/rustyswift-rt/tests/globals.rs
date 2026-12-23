@@ -67,10 +67,12 @@ fn globals() {
     n.init("n", Noisy(drops.clone()));
     n.set("n", Noisy(drops.clone()));
     assert_eq!(drops.get(), 1);
+    #[allow(clippy::drop_non_drop)] // a `Global` never drops its value; the test checks that
     drop(n);
     assert_eq!(drops.get(), 1);
 
     // another thread that uses a global traps (its thread-local copy is not initialized)
+    #[cfg(not(feature = "mt"))]
     let msg = std::thread::spawn(|| {
         let e: Global<i64> = Global::new();
         let l: Global<i64> = Global::lazy(ten);
@@ -78,7 +80,26 @@ fn globals() {
     })
     .join()
     .unwrap();
+    #[cfg(not(feature = "mt"))]
     for m in [msg.0, msg.1, msg.2] {
         assert!(m.contains("used from a thread other than the main thread"), "{m}");
+    }
+
+    // the threaded runtime (`--threads N`): one shared cell for a `Send + Sync` value, which every
+    // thread uses; a value of another type stays with the thread that set it
+    #[cfg(feature = "mt")]
+    {
+        static S: Global<i64> = Global::new();
+        static K: Global<Rc<i64>> = Global::lazy(|| Rc::new(1));
+        S.init("s", 1);
+        assert_eq!(*K.get("k"), 1);
+        let (s, k) = std::thread::spawn(|| {
+            S.modify("s", |p| *p += 1);
+            (S.get("s"), trap(|| _ = K.get("k")))
+        })
+        .join()
+        .unwrap();
+        assert_eq!((s, S.get("s")), (2, 2));
+        assert!(k.contains("used from a thread other than the main thread"), "{k}");
     }
 }

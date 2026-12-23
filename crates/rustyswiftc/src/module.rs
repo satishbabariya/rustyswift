@@ -28,7 +28,7 @@ use rustc_ast as ast;
 use rustc_session::Session;
 use rustc_span::{BytePos, Span};
 use thin_vec::ThinVec;
-use rustyswift_syntax::ast::{File, Item, ItemKind, TypeKind, Visibility};
+use rustyswift_syntax::ast::{File, Item, ItemKind, StructDecl, TypeKind, Visibility};
 
 use crate::rb::Rb;
 
@@ -114,7 +114,7 @@ pub fn combine(units: &[Unit]) -> File {
     }
     let lo = units.iter().map(|u| u.lo).min().unwrap_or(0);
     let hi = units.iter().map(|u| u.hi()).max().unwrap_or(0);
-    File { items, span: rustyswift_syntax::Span::new(lo, hi), inactive: units.iter().flat_map(|u| u.file.inactive.iter().copied()).collect() }
+    File { items, span: rustyswift_syntax::Span::new(lo, hi), inactive: units.iter().flat_map(|u| u.file.inactive.iter().copied()).collect(), actor_fn_types: units.iter().any(|u| u.file.actor_fn_types) }
 }
 
 // ─────────────────────────────────────────────────────────────── interfaces
@@ -311,12 +311,31 @@ pub fn declared_types(units: &[Unit]) -> HashSet<String> {
 
 /// Spans of the `private`/`fileprivate` declarations (top level and members).
 pub fn private_spans(rb: &Rb, items: &[Item], out: &mut HashSet<(BytePos, BytePos)>) {
+    // the (hoisted) nested types of such a struct, which its defaults may construct there
+    // too (`private var heap = Heap<Entry>(…)`)
+    let built: Vec<String> = items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::Struct(s) if implicit_init_builds_private(s) => Some(format!("{}__nested__", s.name.name)),
+            _ => None,
+        })
+        .collect();
     for it in items {
-        if matches!(it.vis, Visibility::Private | Visibility::FilePrivate) {
+        let nested_in_built = type_item_name(it).is_some_and(|n| built.iter().any(|b| n.starts_with(b.as_str())));
+        if matches!(it.vis, Visibility::Private | Visibility::FilePrivate) && !nested_in_built {
             let sp = rb.sp(it.span);
             out.insert((sp.lo(), sp.hi()));
         }
         match &it.kind {
+            // A struct whose stored properties all have defaults and that declares no `init` has
+            // an internal `init()`, which any file may call (`Engine()`); it is lowered where it
+            // is called, as a struct expression, so its `private` stored properties are
+            // `pub(crate)` fields. (Other uses of them are still Swift's error, `access.rs`.)
+            // (and so for `fileprivate` ones)
+            ItemKind::Struct(s) if implicit_init_builds_private(s) => {
+                let fields: Vec<Item> = s.members.iter().filter(|m| !(is_private(m) && is_stored(m))).cloned().collect();
+                private_spans(rb, &fields, out)
+            }
             ItemKind::Struct(s) | ItemKind::Class(s) => private_spans(rb, &s.members, out),
             ItemKind::Enum(e) => private_spans(rb, &e.members, out),
             ItemKind::Protocol(p) => private_spans(rb, &p.members, out),
@@ -324,6 +343,29 @@ pub fn private_spans(rb: &Rb, items: &[Item], out: &mut HashSet<(BytePos, BytePo
             _ => {}
         }
     }
+}
+
+fn type_item_name(it: &Item) -> Option<&str> {
+    match &it.kind {
+        ItemKind::Struct(s) | ItemKind::Class(s) => Some(&s.name.name),
+        ItemKind::Enum(e) => Some(&e.name.name),
+        _ => None,
+    }
+}
+
+fn is_stored(m: &Item) -> bool {
+    matches!(&m.kind, ItemKind::Var(v) if !m.mods.is_static && v.getter.is_none())
+}
+
+/// Does the struct have an implicit `init()` that sets a `private` / `fileprivate` stored property?
+fn implicit_init_builds_private(s: &StructDecl) -> bool {
+    !s.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_)))
+        && s.members.iter().filter(|m| is_stored(m)).all(|m| matches!(&m.kind, ItemKind::Var(v) if v.init.is_some()))
+        && s.members.iter().any(|m| is_private(m) && is_stored(m))
+}
+
+fn is_private(m: &Item) -> bool {
+    matches!(m.vis, Visibility::Private | Visibility::FilePrivate)
 }
 
 fn pub_crate(sp: Span) -> ast::Visibility {

@@ -1259,6 +1259,12 @@ impl IntoStrSeq for StrSeq {
         self
     }
 }
+/// A borrowed one (a closure's parameter, `{ $0.elementsEqual($1) }`): a copy.
+impl<T: IntoStrSeq + Clone> IntoStrSeq for &T {
+    fn ts_into_str_seq(self) -> StrSeq {
+        self.clone().ts_into_str_seq()
+    }
+}
 /// `ts_str_seq(s)`: a `String` where a sequence is needed (#384).
 pub fn ts_str_seq<T: IntoStrSeq>(v: T) -> StrSeq {
     v.ts_into_str_seq()
@@ -1273,5 +1279,75 @@ pub trait SeqCopy {
 impl<T: Clone> SeqCopy for T {
     fn ts_seq_copy(&self) -> Self {
         self.clone()
+    }
+}
+
+/// `e.enumerated()` on a call's result that the compiler has no Swift type for (a Rust method's,
+/// such as `reader.lines()`): `(&Enumerating::new(e)).ts_enumerated()`. A Swift sequence keeps
+/// its `enumerated()` ([`EnumeratingSeq`]); any other Rust iterator, which need not be `Clone`
+/// (`io::Lines`, `fs::ReadDir`), is read once ([`EnumeratingOnce`]).
+pub struct Enumerating<T>(std::cell::Cell<Option<T>>);
+impl<T> Enumerating<T> {
+    /// Wraps the receiver.
+    #[inline(always)]
+    pub fn new(v: T) -> Self {
+        Enumerating(std::cell::Cell::new(Some(v)))
+    }
+    fn ts_take(&self) -> T {
+        self.0.take().expect("enumerated() is called once")
+    }
+}
+/// A Swift sequence's `enumerated()` (priority 1).
+pub trait EnumeratingSeq<K> {
+    /// The element type.
+    type Element;
+    /// `(offset, element)` pairs.
+    fn ts_enumerated(&self) -> Vec<(i64, Self::Element)>;
+}
+impl<K, T: SwiftSequence<K>> EnumeratingSeq<K> for Enumerating<T> {
+    type Element = T::Element;
+    fn ts_enumerated(&self) -> Vec<(i64, T::Element)> {
+        self.ts_take().enumerated()
+    }
+}
+/// Any other Rust iterator, consumed (priority 2).
+pub trait EnumeratingOnce {
+    /// The element type.
+    type Element;
+    /// `(offset, element)` pairs.
+    fn ts_enumerated(&self) -> Vec<(i64, Self::Element)>;
+}
+impl<I: IntoIterator> EnumeratingOnce for &Enumerating<I> {
+    type Element = I::Item;
+    fn ts_enumerated(&self) -> Vec<(i64, I::Item)> {
+        self.ts_take().into_iter().enumerate().map(|(i, e)| (i as i64, e)).collect()
+    }
+}
+
+/// A value lent to a Rust callee that takes a reference (`map.get(k)`): `(&Lent(&k)).ts_lent()`.
+/// When `k` is a reference already (an element of a Rust collection, `for k in names.iter()`),
+/// that reference is passed on ([`LentRef`]) instead of a reference to it; otherwise `&k`
+/// ([`LentValue`]).
+pub struct Lent<'a, T: ?Sized>(pub &'a T);
+/// `k` is a reference: pass it on (priority 1).
+pub trait LentRef<'b, U: ?Sized> {
+    /// The reference.
+    fn ts_lent(&self) -> &'b U;
+}
+impl<'a, 'b, U: ?Sized> LentRef<'b, U> for Lent<'a, &'b U> {
+    #[inline(always)]
+    fn ts_lent(&self) -> &'b U {
+        self.0
+    }
+}
+/// Any other value: lend it (priority 2).
+pub trait LentValue<'a, T: ?Sized> {
+    /// `&k`.
+    fn ts_lent(&self) -> &'a T;
+}
+impl<'a, T: ?Sized> LentValue<'a, T> for &Lent<'a, T> {
+    #[inline(always)]
+    fn ts_lent(&self) -> &'a T {
+        self.0
     }
 }

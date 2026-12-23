@@ -1,0 +1,6 @@
+# A small job runner over Rust std: jobs with dependencies run in dependency order as child
+# processes (std.process.Command, `echo` only), their output captured and checked, timed with
+# std.time.Instant and Duration (reported only as bounds, so the output is deterministic).
+[package]
+name = "jobrun"
+type = "bin"

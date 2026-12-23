@@ -66,6 +66,13 @@ impl Lcx<'_> {
     /// Is `c` (a component of a place) a property whose change must be written back through a
     /// setter? Not a class reference: a change below it goes through the reference.
     fn is_writeback(&self, c: &Expr) -> bool {
+        if self.is_key_path_writeback(c) {
+            return true;
+        }
+        // a `static` computed property with a setter (`T.s`, a bare `s` in a static member)
+        if self.static_setter_target(c).is_some() {
+            return self.class_of_expr(c).is_none();
+        }
         match &c.kind {
             ExprKind::Member(b, _) if self.type_ref_of(b).is_none() => {}
             ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id).is_some() => {}
@@ -87,6 +94,9 @@ impl Lcx<'_> {
     /// The hook: an assignment, a mutating method call or a call with an `inout` argument that
     /// changes part of a property with a setter.
     pub fn writeback_mutation(&mut self, e: &Expr, expected: Option<&Type>) -> Option<PExpr> {
+        if let Some(v) = self.read_only_key_path_mutation(e) {
+            return Some(v);
+        }
         match &e.kind {
             ExprKind::Assign(op, l, rhs) if self.writeback_in(l, false).is_some() => Some(self.writeback_assign(e, *op, l, rhs)),
             ExprKind::Call(c, args)
@@ -103,6 +113,59 @@ impl Lcx<'_> {
             }
             _ => None,
         }
+    }
+
+    /// A change through a read-only key path (`p[keyPath: kp].x = 1`, `p[keyPath: kp] += 1`,
+    /// `p[keyPath: kp].append(x)`, `f(&p[keyPath: kp])`): Swift's error. A class reference on
+    /// the way is changed through, which needs no write.
+    fn read_only_key_path_mutation(&mut self, e: &Expr) -> Option<PExpr> {
+        let (place, what, at) = match &e.kind {
+            ExprKind::Assign(op, l, _) => {
+                let what = match (op, &l.kind) {
+                    (AssignOp::Assign, ExprKind::Member(..)) => "cannot assign to property",
+                    (AssignOp::Assign, _) => "cannot assign through subscript",
+                    _ => "left side of mutating operator isn't mutable",
+                };
+                (&**l, what, None)
+            }
+            ExprKind::Call(c, args) => match &c.kind {
+                ExprKind::Member(recv, name) if chain(recv).iter().any(|c| super::key_path::key_path_subscript(c).is_some()) && self.type_ref_of(recv).is_none() => {
+                    if !self.is_mutating_call(recv, name, args) {
+                        return None;
+                    }
+                    (&**recv, "cannot use mutating member on immutable value", Some(recv.span))
+                }
+                _ => {
+                    let a = args.iter().find(|a| matches!(&a.value.kind, ExprKind::InOut(x) if chain(x).iter().any(|c| super::key_path::key_path_subscript(c).is_some())))?;
+                    let ExprKind::InOut(x) = &a.value.kind else { return None };
+                    (&**x, "cannot pass immutable value as inout argument", Some(a.value.span))
+                }
+            },
+            _ => return None,
+        };
+        if !chain(place).iter().any(|c| super::key_path::key_path_subscript(c).is_some()) {
+            return None;
+        }
+        for (i, c) in chain(place).into_iter().enumerate() {
+            if i > 0 && self.class_of_expr(c).is_some() {
+                return None;
+            }
+            if let Some((b, k)) = super::key_path::key_path_subscript(c)
+                && self.key_path_is_read_only(b, k)
+            {
+                let who = match &k.kind {
+                    ExprKind::Ident(id, _) => format!("'{}' is a read-only key path", id.name),
+                    _ => "key path is read-only".into(),
+                };
+                let at = at.unwrap_or(match &place.kind {
+                    ExprKind::Member(_, n) => n.span,
+                    _ => k.span,
+                });
+                self.err(at, format!("{what}: {who}"));
+                return Some(self.rb.err_expr(self.sp(e.span)));
+            }
+        }
+        None
     }
 
     /// Two `inout` arguments inside the same property with a setter (`swap(&t.hits[0],

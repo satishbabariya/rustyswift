@@ -132,7 +132,7 @@ fn rewrite(mut m: Item, lazy_sp: Span) -> Result<[Item; 2], Diagnostic> {
         span: sp,
     };
     let init_sp = init.span;
-    let closure = Closure { captures: vec![], params: None, effects: Effects::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(init), span: init_sp }], span: init_sp } };
+    let closure = Closure { key_path: None, global_actor: None, sendable: false, captures: vec![], params: None, effects: Effects::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(init), span: init_sp }], span: init_sp } };
     let get = e(ExprKind::Call(
         Box::new(e(ExprKind::Member(Box::new(self_store()), id("ts_lazy_get")))),
         vec![Arg { label: None, value: e(ExprKind::Closure(Box::new(closure))), span: sp }],
@@ -146,7 +146,7 @@ fn rewrite(mut m: Item, lazy_sp: Span) -> Result<[Item; 2], Diagnostic> {
 }
 
 /// The type of a literal initializer, or of a call of a type's initializer (`Formatter()`).
-fn literal_type(e: &Expr) -> Option<Type> {
+pub(crate) fn literal_type(e: &Expr) -> Option<Type> {
     let path = |n: &str| Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.to_string(), span: e.span }, generic_args: vec![] }]), span: e.span });
     match &e.kind {
         ExprKind::Int(_) => path("Int"),

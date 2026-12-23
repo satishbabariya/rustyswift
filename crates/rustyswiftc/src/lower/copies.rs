@@ -9,10 +9,17 @@
 //!   `Rc` keeps the variable's object alive until its scope ends or it is reassigned, as Swift's
 //!   lexical lifetimes do (a `weak` reference elsewhere observes that). A reference that is stored
 //!   or returned at its last use moves: the object lives on either way.
+//! - it is captured by a `move` closure (a task's, say) at its last use, and the end of its
+//!   object's life can be observed (a class with a `deinit`, or any class in a program that has
+//!   `weak` or `unowned` references, `lifetime_observable`): the variable keeps its own reference
+//!   until its scope ends, as in Swift, instead of the closure taking it and dropping it when it
+//!   finishes. Elsewhere the closure takes it, which changes nothing a program can see.
 //!
 //! A value whose type is known to be `Copyable` (a number, `Bool`, a `Copyable` struct) needs no
 //! copy, and neither a `~Copyable` value nor a function value (an `impl Fn` cannot be cloned) is
-//! copied: the move stays, and so does rustc's error if the value is used again.
+//! copied: the move stays, and so does rustc's error if the value is used again. The exception
+//! is a capture of a `move` closure (`capture_copy_stmts`): a captured function value is
+//! copied there, so that tasks started in a loop each get one.
 
 use rustyswift_syntax::ast::*;
 
@@ -31,6 +38,17 @@ impl Lcx<'_> {
         self.for_origins = a.for_origins;
         self.last_copies = a.last_copies;
         self.last_captures = a.last_captures;
+        self.last_receivers = a.last_receivers;
+        self.capture_moves = a.capture_moves;
+        // (a word search of the source: `weak` and `unowned` are only contextual keywords, so a
+        // name spelled so only makes more copies)
+        let source_map = self.sess.source_map();
+        self.weak_refs_used = file.items.iter().any(|i| {
+            i.span.lo >= i.span.hi
+                || source_map
+                    .span_to_snippet(self.sp(i.span))
+                    .map_or(true, |t| t.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == "weak" || w == "unowned"))
+        });
         for item in &file.items {
             let (name, inherits) = match &item.kind {
                 ItemKind::Struct(d) => (&d.name.name, &d.inherits),
@@ -108,18 +126,78 @@ impl Lcx<'_> {
         kind != MoveKind::Last && self.copyable_by_clone(&t)
     }
 
+    /// Whether the end of a value of type `t`'s life can be observed: it holds a reference to a
+    /// class object with a `deinit`, or, in a program that has `weak` or `unowned` references,
+    /// to any class object.
+    pub fn lifetime_observable(&self, t: &Type, depth: usize) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        let t = self.norm_ty(t);
+        match &t.kind {
+            TypeKind::Optional(i) | TypeKind::Array(i) => self.lifetime_observable(i, depth + 1),
+            TypeKind::Dictionary(k, v) => self.lifetime_observable(k, depth + 1) || self.lifetime_observable(v, depth + 1),
+            TypeKind::Tuple(ts, _) => ts.iter().any(|t| self.lifetime_observable(t, depth + 1)),
+            _ if self.is_class_existential(&t) => self.weak_refs_used || self.ix.classes.values().any(|c| c.has_deinit),
+            _ => {
+                if let Some(c) = self.class_of_type(&t) {
+                    return self.weak_refs_used || self.ix.classes.get(&c).is_some_and(|i| i.has_deinit);
+                }
+                let Some(name) = crate::index::type_head_name(&t) else { return false };
+                // a struct that stores one
+                self.ix.structs.get(&name).is_some_and(|s| s.fields.iter().any(|(_, ft)| ft.as_ref().is_some_and(|ft| self.lifetime_observable(ft, depth + 1))))
+            }
+        }
+    }
+
     /// `let x = x.clone();` before a `move` closure, for each capture used after the closure is
     /// created (`class.rs`, `closure_captures`). Captures in the capture list are copied already.
-    pub fn capture_copy_stmts(&mut self, c: &Closure) -> Vec<(String, Expr)> {
-        let Some(names) = self.capture_copies.get(&c.body.span).cloned() else { return vec![] };
-        let names: Vec<String> = names.into_iter().filter(|n| self.global_cell(n).is_none()).collect();
+    /// A capture at its last use is copied too when its object's lifetime can be observed
+    /// (`lifetime_observable`): the variable keeps its reference until its scope ends, as in
+    /// Swift, instead of the closure (a task, say) taking it and dropping it when it finishes.
+    /// The third element says the copy is one of those (the closure is `x`'s last use).
+    pub fn capture_copy_stmts(&mut self, c: &Closure) -> Vec<(String, Expr, bool)> {
+        let mut out: Vec<(String, Expr, bool)> = self.capture_copies_used_later(c).into_iter().map(|(n, e)| (n, e, false)).collect();
+        for n in self.capture_moves.get(&c.body.span).cloned().unwrap_or_default() {
+            // (a `weak` / `unowned` local holds no strong reference)
+            if self.fns.last().is_some_and(|f| f.ref_captures.contains_key(&n)) {
+                continue;
+            }
+            if out.iter().any(|(m, ..)| *m == n) || n == "self" || n.starts_with('$') || self.global_cell(&n).is_some() || self.boxed_var(&n).is_some() || c.captures.iter().any(|cap| cap.name.name == n) {
+                continue;
+            }
+            let id = Expr { kind: ExprKind::Ident(Ident { name: n.clone(), span: c.body.span }, vec![]), span: c.body.span };
+            if self.type_of_uncached(&id).is_some_and(|t| self.lifetime_observable(&t, 0)) {
+                out.push((n, id, true));
+            }
+        }
+        out
+    }
+
+    /// The captures of `capture_copy_stmts` that are used after the closure is created, or not
+    /// owned here.
+    fn capture_copies_used_later(&mut self, c: &Closure) -> Vec<(String, Expr)> {
+        let names = self.capture_copies.get(&c.body.span).cloned().unwrap_or_default();
+        if names.is_empty() {
+            return vec![];
+        }
+        let names: Vec<String> = names.into_iter().filter(|n| self.global_cell(n).is_none() && self.boxed_var(n).is_none()).collect();
+        let precopied = self.capture_precopied.clone();
+        let async_let = self.async_let_closure;
         names
             .into_iter()
             // a global cell is not captured: the closure reads it where it lives
-            .filter(|n| n != "self" && !n.starts_with('$') && !c.captures.iter().any(|cap| &cap.name.name == n))
+            .filter(|n| n != "self" && !n.starts_with('$') && !c.captures.iter().any(|cap| &cap.name.name == n) && !(async_let && precopied.contains(n)))
             .filter_map(|n| {
                 let id = Expr { kind: ExprKind::Ident(Ident { name: n.clone(), span: c.body.span }, vec![]), span: c.body.span };
-                let copy = match self.type_of(&id).map(|t| self.norm_ty(&t)) {
+                // (uncached: every `id` here has the closure body's span, the type cache's key)
+                let copy = match self.type_of_uncached(&id).map(|t| self.norm_ty(&t)) {
+                    // a closure value: a handle (`Rc`/`Arc<dyn Fn>`) or a closure the lowering
+                    // left unboxed, which is `Clone` when what it captures is; without a copy
+                    // the closure (a task's, say, made in a loop) moves it, and a later use is
+                    // "use of moved value"
+                    // (unless the closure gets one already)
+                    Some(t) if matches!(t.kind, TypeKind::Function { .. }) => !precopied.contains(&n),
                     Some(t) => self.is_class_ref(&t) || self.copyable_by_clone(&t),
                     None => true,
                 };
@@ -158,7 +236,7 @@ impl Lcx<'_> {
 
     /// Whether `for … in seq` can borrow `seq` in place: a local or parameter, or a stored
     /// property (not a computed one, whose value is new).
-    fn borrowable_place(&self, e: &Expr) -> bool {
+    pub(super) fn borrowable_place(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Ident(id, _) => self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) || self.stored_property(e),
             ExprKind::Member(b, _) => self.stored_property(e) && (matches!(b.kind, ExprKind::SelfValue) || self.borrowable_place(b)),
@@ -186,7 +264,7 @@ impl Lcx<'_> {
     }
 
     /// A type whose values `clone()` copies, and that is not `Copy` already.
-    fn copyable_by_clone(&self, t: &Type) -> bool {
+    pub(super) fn copyable_by_clone(&self, t: &Type) -> bool {
         match &t.kind {
             TypeKind::Function { .. } | TypeKind::Suppressed(_) => false,
             TypeKind::Path(segs) if segs.len() == 1 => {
@@ -270,6 +348,9 @@ impl Lcx<'_> {
                     || !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
                     || reqs.contains(name)
                     || values.contains(name)
+                    // (a collection's witnesses, which the runtime's `Collection` impl calls
+                    // with owned indices, `stream.rs`)
+                    || matches!(name.as_str(), "index" | "replaceSubrange")
                 {
                     continue;
                 }

@@ -87,7 +87,8 @@ impl<'a> Parser<'a> {
                 .with_note("trailing closures are not allowed in `if`, `guard`, `while`, `for` and `switch` heads; wrap the call in parentheses: `xs.filter({ ... })`"),
             "mut" if next_is_ident => Diagnostic::error(self.prev_span, "`let mut` is not valid rustyswift")
                 .with_suggestion(self.prev_span.to(sp.shrink_to_lo()), "", "declare the binding with `var` instead of `let` to make it mutable"),
-            _ => Diagnostic::error(sp, "consecutive statements on a line must be separated by `;`")
+            // (at the end of the first statement, where the `;` goes, as Swift reports it)
+            _ => Diagnostic::error(at, "consecutive statements on a line must be separated by `;`")
                 .with_label(at, "expected `;` or a newline here")
                 .with_suggestion(at, ";", "add `;`"),
         };
@@ -351,7 +352,13 @@ impl<'a> Parser<'a> {
             return Condition::OptionalBinding { is_let, pattern, ty, init, span: lo.to(self.prev_span) };
         }
         if self.eat_kw(Keyword::Case) {
-            let pattern = self.parse_pattern();
+            let mut pattern = self.parse_pattern();
+            // `if case let s as String = x`
+            if self.eat_kw(Keyword::As) {
+                let ty = self.parse_type();
+                let span = pattern.span.to(ty.span);
+                pattern = Pattern { kind: PatternKind::Cast(Box::new(pattern), ty), span };
+            }
             let init = if self.expect_op_assign() { self.parse_expr_nc() } else { mk(ExprKind::Error, self.prev_span) };
             return Condition::Case { pattern, init, span: lo.to(self.prev_span) };
         }
@@ -380,17 +387,30 @@ impl<'a> Parser<'a> {
     /// `if c {…} else if d {…} … else {…}`. The `else if` chain is parsed with a loop (it can be
     /// long), then folded into nested `IfExpr`s; past `MAX_CHAIN` branches it is an error (#81).
     pub(crate) fn parse_if_expr(&mut self) -> Expr {
+        let outer = self.take_height();
+        let e = self.parse_if_chain();
+        self.hang_below(outer, 0);
+        e
+    }
+
+    fn parse_if_chain(&mut self) -> Expr {
         let mut arms = Vec::new();
         let mut links = 0;
         let mut else_branch = None;
         loop {
             let lo = self.bump().span; // if
+            // the `n`th arm hangs `n` levels down the folded tree (`MAX_TREE_HEIGHT`)
+            let tree = self.take_height();
             let conds = self.parse_conditions();
             let then_block = self.parse_block();
             links += 1;
             if links == super::MAX_CHAIN + 1 {
                 let sp = self.prev_span;
                 self.error(sp, format!("`if` has too many `else if` branches (more than {})", super::MAX_CHAIN));
+            }
+            self.hang_below(tree, links);
+            if !self.height_ok() {
+                links = links.max(super::MAX_CHAIN + 2);
             }
             if links <= super::MAX_CHAIN {
                 arms.push((lo, conds, then_block));
@@ -399,7 +419,12 @@ impl<'a> Parser<'a> {
                 break;
             }
             if !self.at_kw(Keyword::If) {
+                let tree = self.take_height();
                 let b = self.parse_block();
+                self.hang_below(tree, links);
+                if !self.height_ok() {
+                    links = links.max(super::MAX_CHAIN + 2);
+                }
                 if links <= super::MAX_CHAIN {
                     else_branch = Some(ElseBranch::Block(b));
                 }

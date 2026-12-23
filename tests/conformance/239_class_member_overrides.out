@@ -1,0 +1,15 @@
+Shape: 0 0 sides in cm
+Polygon: 3 polygon 6 sides in cm
+Square: 4 polygon 8 sides in in
+Cube: 4 polygon 8 sides in in
+x: 0 sides in cm Shape shape
+x: polygon 3 sides in cm Polygon shape
+x: polygon 4 sides in in Square shape
+x^3: polygon 4 sides in in Cube shape
+cannot set unit to mm
+square unit ft
+square unit yd
+8
+error bad
+true false 4
+true 4

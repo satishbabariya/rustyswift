@@ -1,0 +1,5 @@
+# A library with a class-constrained protocol whose requirements take and return `Self`,
+# adopted by classes in LinkedApp (`docs/design/decisions/class-protocol-self.md`).
+[package]
+name = "Linked"
+type = "lib"

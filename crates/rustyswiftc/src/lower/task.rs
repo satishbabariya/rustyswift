@@ -99,6 +99,16 @@ pub fn returns_value(stmts: &[Stmt]) -> bool {
     })
 }
 
+/// Is `e` (`try`/`await` aside) a call through an optional chain (`c?.f()`)?
+fn optional_chained(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Try(_, b) | ExprKind::Await(b) | ExprKind::Paren(b) => optional_chained(b),
+        ExprKind::Call(c, _) => optional_chained(c),
+        ExprKind::Member(b, _) => matches!(b.kind, ExprKind::OptionalChain(_)) || optional_chained(b),
+        _ => false,
+    }
+}
+
 /// `Task { … }`, `Task(priority: …) { … }`, `Task.detached { … }`
 pub fn is_task_ctor(callee: &Expr) -> bool {
     match &callee.kind {
@@ -113,6 +123,26 @@ fn is_task_ident(e: &Expr) -> bool {
 }
 
 /// Does this code start tasks (so `main` must run on the executor)?
+/// Is `c` an `async` closure: marked `async`, or (as Swift infers) its own body awaits, outside
+/// the closures nested in it (`let f = { await work() }`)?
+pub fn closure_is_async(c: &Closure) -> bool {
+    if c.effects.is_async {
+        return true;
+    }
+    let (mut closures, mut awaits) = (vec![], vec![]);
+    for s in &c.body.stmts {
+        super::class::walk_stmt(s, &mut |e| {
+            match &e.kind {
+                ExprKind::Closure(_) => closures.push(e.span),
+                ExprKind::Await(_) => awaits.push(e.span),
+                _ => {}
+            }
+            true
+        });
+    }
+    awaits.iter().any(|a| !closures.iter().any(|c| c.lo <= a.lo && a.hi <= c.hi))
+}
+
 pub fn starts_tasks(s: &Stmt) -> bool {
     if let StmtKind::Item(it) = &s.kind
         && it.mods.is_async
@@ -237,8 +267,37 @@ impl Lcx<'_> {
                 return Some(self.rb.err_expr(sp));
             };
             let throws = c.effects.throws.is_some() || body_throws(&c.body);
+            // a detached task does not inherit the task-local values, nor its context's actor
+            let detached = matches!(callee.kind, ExprKind::Member(..));
+            if detached {
+                self.closure_isolation_hint = super::isolation::Isolation::Nonisolated;
+            }
+            // threaded mode: a task started in an actor's code, or in code isolated to a global
+            // actor other than `MainActor`, runs its body on that actor's queue (`actor.rs`)
+            // (`Task { @G in … }` runs on `G`, which its closure takes, `isolate_async_closure`)
+            let on_queue = if detached || self.threads.is_none() || c.global_actor.is_some() { None } else { self.task_actor_queue(callee.span) };
+            // it inherits the isolation to the actor `self` is, unless detached or `@G in`
+            self.task_inherits_turn = match &on_queue {
+                Some((instance, _)) => *instance,
+                None => self.threads.is_none() && !detached && c.global_actor.is_none() && self.actor_self_isolated(),
+            };
+            let site = self.task_site(callee, args, c, detached);
             let fut = self.task_body(c, throws, sp);
-            return Some(self.spawn_call("Task", "spawn", fut, throws, sp));
+            self.task_site_type(site, c);
+            let fut = self.task_local_scope(fut, detached, sp);
+            if let Some((_, actor)) = on_queue {
+                let fut = self.rb.call_global(&["rustyswift_rt", "task", "isolated"], thin_vec![actor, fut], sp);
+                return Some(self.spawn_call("Task", "spawn", fut, throws, sp));
+            }
+            let ctor = if detached {
+                "detached"
+            } else if self.threads.is_some() && self.task_inherits_actor() {
+                // threaded mode: it runs on its creator's thread, as Swift runs it on the actor
+                "spawn_local"
+            } else {
+                "spawn"
+            };
+            return Some(self.spawn_call("Task", ctor, fut, throws, sp));
         }
         if let ExprKind::Ident(id, g) = &callee.kind
             && g.is_empty()
@@ -321,6 +380,9 @@ impl Lcx<'_> {
             };
         }
         if self.group_handle_throws(base).is_some() && matches!(name.name.as_str(), "isEmpty" | "isCancelled") {
+            if let Some(child) = self.group_child_type(base) {
+                self.check_group_child(&child, &[name.span], None);
+            }
             let b = self.expr(base);
             return Some(self.rb.method(b, &name.name, self.sp(name.span), ThinVec::new(), sp));
         }
@@ -362,9 +424,12 @@ impl Lcx<'_> {
             }
             // a shared async closure parameter is a reference (Swift closures are): the task
             // holds its own
+            // (and so is a stored async closure, an `Rc`, `ty.rs`)
             if let ExprKind::Ident(id, g) = &e.kind
                 && g.is_empty()
-                && shared_fns.contains(&id.name)
+                && (shared_fns.contains(&id.name)
+                    || task && self.fns.last().is_some_and(|f| f.task_nested_fns.contains(&id.name))
+                    || task && outer.contains(&id.name) && self.fns.last().and_then(|f| f.vars.get(&id.name)).is_some_and(|t| self.is_async_fn_type(t)))
                 && !own.contains(&id.name)
                 && !copied.iter().any(|c| c.name == id.name)
             {
@@ -406,6 +471,9 @@ impl Lcx<'_> {
         }
         self.closure_async = true;
         self.closure_force_throws = throws;
+        // threaded mode: only a `Task { }` in an actor's code holds the actor's turn (`actor.rs`)
+        self.closure_actor_turn = Some(std::mem::take(&mut self.task_inherits_turn));
+        self.capture_precopied = copied.iter().map(|id| id.name.clone()).collect();
         let clo = self.closure(c, None, false, sp);
         for (n, was) in saved {
             if was {
@@ -433,6 +501,7 @@ impl Lcx<'_> {
             };
             if let Some(l) = target
                 && let Some(root) = super::expr::place_root_of(l)
+                && !self.place_through_reference(l)
                 && outer.contains(&root)
                 && !own.contains(&root)
                 && !bad.iter().any(|(n, _)| *n == root)
@@ -446,6 +515,19 @@ impl Lcx<'_> {
                 rustyswift_syntax::Diagnostic::error(span, format!("mutation of captured var '{n}' in concurrently-executing code"))
                     .with_note("the task works on its own copy; return the new value from the task and read it with `await task.value`"),
             );
+        }
+    }
+
+    /// Does assigning to the place `l` go through a class reference (`obj.count`, `s.obj.count`,
+    /// `objs[0].count`)? Then it changes the object, which the task shares, not the captured
+    /// variable, and Swift allows it.
+    fn place_through_reference(&self, l: &Expr) -> bool {
+        match &l.kind {
+            ExprKind::Member(b, _) | ExprKind::Subscript(b, _) => {
+                self.type_of(b).is_some_and(|t| self.is_class_ref(&t)) || self.place_through_reference(b)
+            }
+            ExprKind::Paren(b) | ExprKind::ForceUnwrap(b) => self.place_through_reference(b),
+            _ => false,
         }
     }
 
@@ -475,11 +557,112 @@ impl Lcx<'_> {
         }
     }
 
+    /// Does a `Task { }` here inherit an actor's isolation: in top-level code, in code isolated
+    /// to a global actor (`@MainActor`), or in an actor's method? In threaded mode such a task
+    /// stays on the thread that creates it (`Task::spawn_local`): the main thread for top-level
+    /// code, whose global variables live there, and the actor's thread for an actor, which is
+    /// not `Send` until stage 4 (docs/design/proposals/multithreaded-concurrency.md §8). Top-level
+    /// code counts as the main actor's even when it does not await (Swift 6 isolates top-level
+    /// variables to the main actor).
+    fn task_inherits_actor(&self) -> bool {
+        if self.fns.iter().any(|f| f.top_level) || self.context_isolation().is_some() {
+            return true;
+        }
+        let nonisolated = self.fns.iter().rev().find_map(|f| match f.isolation {
+            super::isolation::Isolation::Nonisolated => Some(true),
+            super::isolation::Isolation::Actor(_) => Some(false),
+            super::isolation::Isolation::Inherit => None,
+        });
+        nonisolated != Some(true) && self.self_types.last().is_some_and(|t| self.actors.contains(t))
+    }
+
+    /// Record a `Task { }` / `Task.detached { }` for region isolation's checks (`region.rs`);
+    /// a body that returns a value is watched for its type (`task_site_type`).
+    fn task_site(&mut self, callee: &Expr, args: &[Arg], c: &Closure, detached: bool) -> Option<usize> {
+        let at = match &callee.kind {
+            ExprKind::Member(_, n) => n.span,
+            _ => callee.span,
+        };
+        let kind = if detached { super::region::SpawnKind::Detached } else { super::region::SpawnKind::Task };
+        let closure_span = args.last().map_or(callee.span, |a| a.value.span);
+        let site = self.record_spawn(kind, at, closure_span, c)?;
+        // the value of a one-expression body, typed here, where its names are the context's
+        let value = match (&c.ret, c.body.stmts.as_slice()) {
+            (Some(t), _) => Some(self.norm_ty(t)),
+            (None, [Stmt { kind: StmtKind::Expr(e), .. }]) => {
+                // (`c?.f()` has the type `()?`)
+                let void = || {
+                    let v = crate::index::named_type("()");
+                    if optional_chained(e) { Type { kind: TypeKind::Optional(Box::new(v)), span: e.span } } else { v }
+                };
+                // (a call of a local closure the lowering could not type is `_`)
+                let known = self.type_of(e).filter(|t| !(matches!(t.kind, TypeKind::Infer) && self.is_void_expr(e)));
+                Some(known.or_else(|| self.is_void_expr(e).then(void)).unwrap_or_else(super::tyenv::infer_ty))
+            }
+            _ => None,
+        };
+        self.spawn_sites[site].ty = value.map(|t| super::globals::type_source(&t));
+        let depth = self.fns.len() + 1;
+        self.region_ret.push((depth, None));
+        Some(site)
+    }
+
+    /// Does `e` have no value: an assignment, or a call of a function or method that returns
+    /// nothing (which `type_of` does not type)?
+    pub(super) fn is_void_expr(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Try(_, b) | ExprKind::Await(b) | ExprKind::Paren(b) => self.is_void_expr(b),
+            ExprKind::Assign(..) => true,
+            ExprKind::Call(callee, args) => match &callee.kind {
+                ExprKind::Member(b, m) => {
+                    let owner = match &b.kind {
+                        ExprKind::SelfValue => self.self_type_name().map(|n| crate::index::named_type(&n)),
+                        _ => self.type_of(b),
+                    };
+                    let Some(owner) = owner else { return false };
+                    match self.recv_of(&owner) {
+                        super::tyenv::Recv::Crate(n) | super::tyenv::Recv::Builtin(n) => self.method_on(&n, &m.name, args).is_some_and(|f| f.ret.is_none()),
+                        super::tyenv::Recv::Unknown => false,
+                    }
+                }
+                ExprKind::Ident(id, _) if matches!(id.name.as_str(), "print" | "debugPrint") => true,
+                // a nested function or local closure that returns nothing
+                ExprKind::Ident(id, _) if self.fns.iter().any(|f| f.local_void_fns.contains(&id.name)) => true,
+                ExprKind::Ident(id, _) => {
+                    if self.implicit_member(&id.name).is_some()
+                        && let Some(n) = self.self_type_name()
+                    {
+                        return self.method_on(&n, &id.name, args).is_some_and(|f| f.ret.is_none());
+                    }
+                    let mut fs = self.ix.funcs.values().filter(|f| f.base == id.name).peekable();
+                    fs.peek().is_some() && fs.all(|f| f.ret.is_none())
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The type of a recorded task's closure, once its body is lowered.
+    fn task_site_type(&mut self, site: Option<usize>, c: &Closure) {
+        let Some(i) = site else { return };
+        let returned = self.region_ret.pop().and_then(|(_, t)| t);
+        let value = match self.spawn_sites[i].ty.take() {
+            Some(t) => Some(t),
+            None if returns_value(&c.body.stmts) => returned.map(|t| super::globals::type_source(&t)),
+            None => Some("()".into()),
+        };
+        // (a value of a type rustc infers, `_`, is not one swiftc would name)
+        let value = value.filter(|v| !v.contains('_')).map(|v| if v == "Void" { "()".to_string() } else if v == "Void?" { "()?".to_string() } else { v });
+        let throws = c.effects.throws.is_some() || body_throws(&c.body);
+        self.set_spawn_type(Some(i), throws, value);
+    }
+
     /// `::rustyswift_rt::task::<ty>::<f>(fut)`, with the error type spelled for a throwing body.
     fn spawn_call(&mut self, ty: &str, f: &str, fut: Box<r::Expr>, throws: bool, sp: rustc_span::Span) -> Box<r::Expr> {
         let args = if throws {
             let infer = self.rb.ty_infer(sp);
-            let res = self.result_ty(infer, &Effects { is_async: false, throws: Some(None), rethrows: false }, sp);
+            let res = self.result_ty(infer, &Effects { is_async: false, throws: Some(None), rethrows: false, global_actor: None, sendable: false }, sp);
             Some(thin_vec![res])
         } else {
             None
@@ -521,6 +704,9 @@ impl Lcx<'_> {
         };
         let body_expr = if throws || tried { Expr { kind: ExprKind::Try(TryKind::Plain, Box::new(inner)), span: init.span } } else { inner };
         let c = Closure {
+            key_path: None,
+            global_actor: None,
+            sendable: false,
             captures: vec![],
             params: None,
             effects: Effects::default(),
@@ -528,7 +714,11 @@ impl Lcx<'_> {
             body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(body_expr), span: init.span }], span: init.span },
         };
         let var_ty = self.type_of(init);
+        self.record_async_let(&id.name, init, &c);
+        self.async_let_closure = true;
         let fut = self.task_body(&c, throws, sp);
+        self.async_let_closure = false;
+        let fut = self.task_local_scope(fut, false, sp);
         let spawn = self.spawn_call("AsyncLet", "spawn", fut, throws, sp);
         self.unshadow(&v.pattern);
         self.bind_pattern(&v.pattern, var_ty.as_ref());
@@ -550,17 +740,20 @@ impl Lcx<'_> {
         !super::class::walk_expr(e, &mut |x| match &x.kind {
             // an overload by parameter type: the chosen function (#317)
             ExprKind::Call(c, args)
-                if let Some(Ok(call)) = self.resolve_overload(c, args, x.span)
+                if let Some(Ok(call)) = self.resolve_overload(c, args, x.span, None)
                     && let ExprKind::Call(rc, _) = &call.kind
                     && !std::ptr::eq(&**rc, &**c) =>
             {
                 !self.has_async_call(&Expr { kind: ExprKind::Call(rc.clone(), vec![]), span: x.span })
             }
+            // a stored async closure (`async let a = op()`)
+            ExprKind::Call(c, _) if self.type_of(c).is_some_and(|t| self.is_async_fn_type(&t)) => false,
             ExprKind::Call(c, args) => !match &c.kind {
                 ExprKind::Ident(id, _) => self.ix.candidates(&id.name, false).iter().any(|f| f.is_async),
                 ExprKind::Member(b, n) if is_task_ident(b) => matches!(n.name.as_str(), "sleep" | "yield"),
                 // an actor's method called from outside the actor (`async let a = c.add(1)`, #317)
-                ExprKind::Member(b, n) if let Some(a) = self.outside_actor(b) => !self.actor_free.contains(&(a, n.name.clone())),
+                // (or of `self`'s: the child is not isolated to it)
+                ExprKind::Member(b, n) if let Some(a) = self.child_actor(b) => !self.actor_free.contains(&(a, n.name.clone())),
                 ExprKind::Member(_, n) => {
                     let _ = args;
                     self.ix.candidates(&n.name, true).iter().any(|f| f.is_async)
@@ -569,8 +762,19 @@ impl Lcx<'_> {
             },
             ExprKind::Ident(id, _) => !self.fns.last().is_some_and(|f| f.async_lets.contains_key(&id.name)),
             ExprKind::Member(b, n) if n.name == "value" => self.task_handle_throws(b).is_none(),
+            // an actor's property read from outside it (`async let n = self.count`)
+            ExprKind::Member(b, n) if let Some(a) = self.child_actor(b) => self.actor_free.contains(&(a, n.name.clone())),
             _ => true,
         })
+    }
+
+    /// The actor type of `b` as seen from a child task (`async let`): an actor other than
+    /// `self`, or `self` (the child is not isolated to it).
+    fn child_actor(&self, b: &Expr) -> Option<String> {
+        match &b.kind {
+            ExprKind::SelfValue => self.self_types.last().filter(|t| self.actors.contains(*t) && !self.fns.iter().any(|f| f.is_static)).cloned(),
+            _ => self.outside_actor(b),
+        }
     }
 
     // ───────────────────────────────────────────── task groups
@@ -589,6 +793,16 @@ impl Lcx<'_> {
         }
     }
 
+    /// The child type of a task group handle (`TaskGroup<R>`), when known.
+    /// (Or, when only the enclosing `withTaskGroup` knows it, the one it reported.)
+    fn group_child_type(&self, e: &Expr) -> Option<Type> {
+        let known = self.type_of(e).and_then(|t| match &t.kind {
+            TypeKind::Path(segs) => segs.last()?.generic_args.first().filter(|a| !matches!(a.kind, TypeKind::Infer)).cloned(),
+            _ => None,
+        });
+        known.or_else(|| self.group_children.last().cloned().flatten())
+    }
+
     /// `withTaskGroup(of: T.self) { group in … }` →
     /// `with_task_group(move |group: TaskGroup<T>| async move { … }).await`
     fn with_group(&mut self, id: &Ident, args: &[Arg], sp: rustc_span::Span) -> Box<r::Expr> {
@@ -602,6 +816,25 @@ impl Lcx<'_> {
             ExprKind::Member(b, n) if n.name == "self" => super::expr::type_of_type_expr(b),
             _ => None,
         });
+        // (`of: (Int, R).self`: a tuple, for the check only)
+        let checked = elem.clone().or_else(|| {
+            args.iter().find(|a| a.label.as_ref().is_some_and(|l| l.name == "of")).and_then(|a| match &a.value.kind {
+                ExprKind::Member(b, n) if n.name == "self" => match &b.kind {
+                    ExprKind::Tuple(es) if es.iter().all(|e| e.label.is_none()) => {
+                        let ts = es.iter().map(|e| super::expr::type_of_type_expr(&e.value)).collect::<Option<Vec<_>>>()?;
+                        let n = ts.len();
+                        Some(Type { kind: TypeKind::Tuple(ts, vec![None; n]), span: b.span })
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+        });
+        let reported = checked.as_ref().is_some_and(|t| {
+            let lo = args.last().map_or(id.span.lo, |a| a.value.span.lo);
+            self.check_group_child(t, &[id.span], Some(Span { lo, hi: lo + 1 }))
+        });
+        self.group_children.push(checked.filter(|_| reported));
         let group_name = if throws { "ThrowingTaskGroup" } else { "TaskGroup" };
         let seg = |n: &str, g: Vec<Type>| PathSegment { name: Ident { name: n.into(), span: Span::DUMMY }, generic_args: g };
         let group_ty = Type { kind: TypeKind::Path(vec![seg(group_name, vec![elem.clone().unwrap_or_else(super::tyenv::infer_ty)])]), span: Span::DUMMY };
@@ -614,6 +847,7 @@ impl Lcx<'_> {
         self.closure_force_throws = throws;
         self.closure_param_hint = vec![Some(group_ty)];
         let clo = self.closure(c, None, false, sp);
+        self.group_children.pop();
         // the group parameter's Rust type: `TaskGroup<T>` / `ThrowingTaskGroup<T, Box<dyn Error>>`
         let el = match &elem {
             Some(t) => self.ty(t, super::ty::TyPos::Other),
@@ -657,13 +891,39 @@ impl Lcx<'_> {
     /// `group.addTask { … }`, `group.next()`, `group.waitForAll()`, `group.cancelAll()`
     fn group_call(&mut self, base: &Expr, name: &Ident, args: &[Arg], throws: bool, sp: rustc_span::Span) -> Option<Box<r::Expr>> {
         let nsp = self.sp(name.span);
+        // (not the `next()` a `for await` over the group calls, `for_await_loop`: reported there)
+        if matches!(name.name.as_str(), "addTask" | "next" | "waitForAll" | "cancelAll")
+            && name.span != base.span
+            && let Some(child) = self.group_child_type(base)
+        {
+            self.check_group_child(&child, &[name.span], None);
+        }
         match name.name.as_str() {
             "addTask" => {
                 let Some(Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }) = args.last() else {
                     self.err(name.span, "`addTask` takes the child's body as a trailing closure");
                     return Some(self.rb.err_expr(sp));
                 };
+                // a group of `Void` children: a one-expression body's value is discarded
+                // (`group.addTask { continuation.yield(i) }`)
+                let void_children = self.type_of(base).is_some_and(|t| match &t.kind {
+                    TypeKind::Path(segs) => segs.last().and_then(|s| s.generic_args.first()).is_some_and(|a| super::item::is_void(Some(a))),
+                    _ => false,
+                });
+                self.closure_void_ret = void_children;
+                let closure_span = args.last().map_or(name.span, |a| a.value.span);
+                let site = self.record_spawn(super::region::SpawnKind::AddTask, name.span, closure_span, c);
+                if site.is_some() {
+                    // the closure's type: the group's child type
+                    let child = self.type_of(base).and_then(|t| match &t.kind {
+                        TypeKind::Path(segs) => segs.last().and_then(|s| s.generic_args.first()).filter(|a| !matches!(a.kind, TypeKind::Infer)).map(super::globals::type_source),
+                        _ => None,
+                    });
+                    self.set_spawn_type(site, c.effects.throws.is_some() || body_throws(&c.body), child);
+                }
                 let fut = self.task_body(c, throws, sp);
+                self.closure_void_ret = false;
+                let fut = self.task_local_scope(fut, false, sp);
                 let b = self.expr(base);
                 Some(self.rb.method(b, "addTask", nsp, thin_vec![fut], sp))
             }
@@ -709,7 +969,7 @@ impl Lcx<'_> {
                 return Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Error, span }), span };
             }
             let ok = generic == Some(true)
-                || self.stream_part(&t).is_some()
+                || self.stream_part(&t).is_some_and(|(p, _, _)| p == super::stream::StreamPart::Stream)
                 || crate::index::type_head_name(&t).is_some_and(|n| self.ix.is_local_type(&n) && self.method_on(&n, "makeAsyncIterator", &[]).is_some());
             if !ok {
                 self.err(
@@ -779,7 +1039,14 @@ impl Lcx<'_> {
             Some(throws) if throws && !tried => {
                 self.err(seq.span, "a throwing task group's results are read with `for try await`");
             }
-            Some(_) => {}
+            Some(_) => {
+                if let Some(child) = self.group_child_type(inner) {
+                    // (twice, as Swift reports it; the spans differ so that the emitter does
+                    // not take the second for a duplicate)
+                    let at = Span { lo: span.lo, hi: span.lo + 3 };
+                    self.check_group_child(&child, &[at, Span { hi: span.lo + 1, ..at }], None);
+                }
+            }
             None => return Some(self.for_await_sequence(label, pattern, tried, inner, where_clause, body, seq.span, span)),
         }
         Some(self.for_await_loop(label, pattern, tried, inner, where_clause, body, seq.span, span))

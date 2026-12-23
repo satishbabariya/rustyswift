@@ -54,6 +54,8 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         "IndexingIterator" => &["{{root}}", "rustyswift_rt", "IndexingIter"],
         "AnyIterator" => &["{{root}}", "rustyswift_rt", "AnyIterator"],
         "AnySequence" => &["{{root}}", "rustyswift_rt", "AnySequence"],
+        // the three classes of key path are one runtime type (`lower/key_path.rs`)
+        "KeyPath" | "WritableKeyPath" | "ReferenceWritableKeyPath" => &["{{root}}", "rustyswift_rt", "KeyPath"],
         // the storage of a `lazy var` (`crate::lazy_props`)
         crate::lazy_props::STORAGE => &["{{root}}", "rustyswift_rt", "LazyVar"],
         _ => return None,
@@ -95,7 +97,10 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
         "CustomDebugStringConvertible" => &[&["{{root}}", "std", "fmt", "Debug"]],
         "Error" => &[&["{{root}}", "std", "error", "Error"]],
         "Copyable" => &[&["{{root}}", "std", "marker", "Copy"]],
-        "Sendable" => &[&["{{root}}", "std", "marker", "Send"]],
+        // an auto trait: a value type is Sendable when what it stores is, a class only when it
+        // is a `Sendable` class or an actor (`rustyswift_rt::sendable`,
+        // docs/design/proposals/multithreaded-concurrency.md §3)
+        "Sendable" => &[&["{{root}}", "rustyswift_rt", "SwiftSendable"]],
         // a generic constraint `S: Sequence`, with `S.Element` its element type (#120)
         "Sequence" => &[&["{{root}}", "rustyswift_rt", "Sequence"]],
         // `I: IteratorProtocol`, with `I.Element` (#359)
@@ -122,6 +127,17 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
 }
 
 impl<'a> Lcx<'a> {
+    /// The target of a member `typealias` of the type being declared, named without
+    /// qualification (`Node` for `typealias Node = ListNode<Key, Value>`).
+    pub fn own_member_alias(&self, name: &str) -> Option<Type> {
+        if self.is_generic_name(name) || self.ix.structs.contains_key(name) || self.ix.enums.contains_key(name) || self.ix.protocols.contains_key(name) {
+            return None;
+        }
+        self.self_types.iter().rev().filter(|t| self.ix.structs.contains_key(*t) || self.ix.enums.contains_key(*t)).find_map(|t| {
+            self.ix.member_aliases.get(t)?.get(name).filter(|a| !matches!(&a.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == name)).cloned()
+        })
+    }
+
     pub fn ty(&mut self, t: &Type, pos: TyPos) -> Box<r::Ty> {
         // inside a parameter's type, `some P` may be nested (`_ xs: [some Animal]` is
         // `Vec<impl Animal>`, an argument-position `impl Trait`, as in Swift)
@@ -132,6 +148,26 @@ impl<'a> Lcx<'a> {
             return out;
         }
         let sp = self.sp(t.span);
+        // a lifted function's parameter for a boxed variable (`boxes.rs`)
+        if let Some(inner) = super::boxes::box_param_inner(t) {
+            let inner = self.ty(inner, TyPos::Other);
+            let field = self.rb.ty_global_generic(&["rustyswift_rt", "Field"], thin_vec::thin_vec![inner], sp);
+            return self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec::thin_vec![field], sp);
+        }
+        // the type-erased key paths read a value as `Any`, which rustyswift does not have
+        if let TypeKind::Path(segs) = &t.kind
+            && let [s] = segs.as_slice()
+            && matches!(s.name.name.as_str(), "PartialKeyPath" | "AnyKeyPath")
+            && !self.ix.types.contains(&s.name.name)
+            && !self.is_generic_name(&s.name.name)
+        {
+            self.err(s.name.span, format!("`{}` is not supported in rustyswift: it reads a value as `Any`; use `KeyPath<Root, Value>`", s.name.name));
+            return self.rb.ty_infer(sp);
+        }
+        // `any Sequence<Int>`: an `AnySequence<Int>`; `any Collection<Int>`: an Array `[Int]` (`tyenv.rs`)
+        if let Some(x) = self.erased_std_sequence(t) {
+            return self.ty(&x, pos);
+        }
         // `S.Element` of a `SequenceOf` parameter is its fixed element type
         if let TypeKind::Path(segs) = &t.kind
             && let [s, e] = segs.as_slice()
@@ -142,6 +178,51 @@ impl<'a> Lcx<'a> {
         {
             let x = x.clone();
             return self.ty(&x, pos);
+        }
+        // `Index` and `SubSequence` in an `extension Collection`: the receiver's index type and
+        // the runtime's `Slice` of it (the extension trait then refines `Collection`, `item.rs`)
+        if let TypeKind::Path(segs) = &t.kind
+            && let Some(seg) = match segs.as_slice() {
+                [seg] => Some(seg),
+                [s, seg] if s.name.name == "Self" && s.generic_args.is_empty() => Some(seg),
+                _ => None,
+            }
+            && seg.generic_args.is_empty()
+            && self.collection_self
+            && matches!(seg.name.name.as_str(), "Index" | "SubSequence")
+            && !self.is_generic_name(&seg.name.name)
+            && !self.ix.types.contains(&seg.name.name)
+        {
+            self.collection_assoc_used = true;
+            let me = self.rb.ty_name("Self", sp);
+            return if seg.name.name == "Index" {
+                self.rb.ty_qpath(me, self.rb.global_path(&["rustyswift_rt", "Collection"], sp), "Index", sp)
+            } else {
+                self.rb.ty_global_generic(&["rustyswift_rt", "Slice"], thin_vec::thin_vec![me], sp)
+            };
+        }
+        // `C.SubSequence` of a generic `C: Collection`: the runtime's `Slice<C>` (`c[i...]`)
+        if let TypeKind::Path(segs) = &t.kind
+            && let [c, seg] = segs.as_slice()
+            && c.generic_args.is_empty()
+            && seg.generic_args.is_empty()
+            && seg.name.name == "SubSequence"
+            && c.name.name != "Self"
+            && self.is_generic_name(&c.name.name)
+            && self.generic_protocols(&c.name.name).iter().any(|p| super::is_collection_protocol(p) && !self.ix.protocols.contains_key(p))
+        {
+            let me = self.rb.ty_name(&c.name.name, sp);
+            return self.rb.ty_global_generic(&["rustyswift_rt", "Slice"], thin_vec::thin_vec![me], sp);
+        }
+        // `Slice<Base>`: the runtime's slice of a collection (`ring[a..<b]`)
+        if let TypeKind::Path(segs) = &t.kind
+            && let [seg] = segs.as_slice()
+            && let [base] = seg.generic_args.as_slice()
+            && super::is_runtime_slice(self.ix, &seg.name.name)
+            && !self.is_generic_name(&seg.name.name)
+        {
+            let base = self.ty(base, TyPos::Other);
+            return self.rb.ty_global_generic(&["rustyswift_rt", "Slice"], thin_vec::thin_vec![base], sp);
         }
         // inside a generic class, its bare name is the class with its own parameters
         // (`var next: Node?` in `Node<Key, Value>`)
@@ -190,6 +271,10 @@ impl<'a> Lcx<'a> {
             && segs.last().is_some_and(|s| s.name.name == "Type" && s.generic_args.is_empty())
             && !self.ix.types.contains("Type")
         {
+            // of a class with a metatype: `ClassType<dyn C__Meta>` (`meta.rs`)
+            if let Some(c) = self.metatype_class(t) {
+                return self.meta_value_ty(&c, sp);
+            }
             let inner = Type { kind: TypeKind::Path(segs[..segs.len() - 1].to_vec()), span: t.span };
             let inner = self.ty(&inner, TyPos::Other);
             return self.rb.ty_global_generic(&["rustyswift_rt", "Metatype"], thin_vec::thin_vec![inner], sp);
@@ -199,8 +284,17 @@ impl<'a> Lcx<'a> {
             // in a class hierarchy's members, `Self` is the class (its dispatch trait's `Self`,
             // the concrete type, can't be returned through a trait object, E0038): `-> Self`
             // returns the declaring class, as `func learn() -> Self { …; return self }` needs
-            TypeKind::SelfType if self.self_types.last().is_some_and(|c| self.in_hierarchy(c)) => {
+            // and in any class's, `Self` is the class's reference (`Rc<C>`), the value its
+            // methods return (`self`, `Self(v)`), generic classes included
+            TypeKind::SelfType if self.self_types.last().is_some_and(|c| self.in_hierarchy(c) || self.ix.classes.contains_key(c)) => {
                 let c = self.self_types.last().cloned().expect("checked");
+                if !self.in_hierarchy(&c)
+                    && let Some(ps) = self.ix.structs.get(&c).map(|s| s.generic_params.clone()).filter(|ps| !ps.is_empty())
+                {
+                    let args = ps.iter().map(|p| crate::index::named_type(p)).collect();
+                    let t = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: c.clone(), span: t.span }, generic_args: args }]), span: t.span };
+                    return self.ty(&t, pos);
+                }
                 self.ty(&crate::index::named_type(&c), pos)
             }
             TypeKind::SelfType => self.rb.ty_name("Self", sp),
@@ -230,19 +324,34 @@ impl<'a> Lcx<'a> {
                 // and so may non-escaping closure parameters (`runTwice { hits += 1 }`); the
                 // parameter binding is `mut` (`lower_params`)
                 let tr = if matches!(pos, TyPos::Return | TyPos::Param) { "FnMut" } else { "Fn" };
-                // an async function parameter is `impl AsyncFnMut(A) -> R` (#async)
+                // a `@Sendable` one is `Fn + SwiftSendable`: it may run concurrently with
+                // itself, so it cannot mutate what it captured (Swift's rule), and what it
+                // captured is Sendable; stored, it is an `Arc`
+                // (docs/design/proposals/multithreaded-concurrency.md §3, stage 2). An async
+                // one stays as any async closure until the runtime's futures and actors are
+                // `Send` (stages 3 and 4; `Lcx::is_send_fn`).
+                let sendable = super::sendable::is_send_fn(effects);
+                let tr = if sendable { "Fn" } else { tr };
+                // an async function parameter is `impl AsyncFnMut(A) -> R` (#async); a stored or
+                // returned one is a shared closure returning a boxed future,
+                // `Rc<dyn Fn(A) -> AsyncFnFuture<R>>` (`ts_shared_async_fn<N>`)
                 let tr = match (effects.is_async, pos) {
                     (false, _) => tr,
                     (true, TyPos::Param) => "AsyncFnMut",
                     (true, _) => {
-                        self.err(t.span, "an `async` function type is only supported as a parameter type (a stored or returned async closure is not supported yet)");
-                        tr
+                        let fut = self.rb.ty_global_generic(&["rustyswift_rt", "AsyncFnFuture"], thin_vec::thin_vec![ret_ty], sp);
+                        let path = self.rb.fn_trait_path("Fn", inputs, Some(fut), sp);
+                        let dynt = self.rb.ty_dyn(thin_vec::thin_vec![self.rb.trait_bound(path, false)], sp);
+                        return self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec::thin_vec![dynt], sp);
                     }
                 };
                 let path = self.rb.fn_trait_path(tr, inputs, Some(ret_ty), sp);
                 let bound = self.rb.trait_bound(path, false);
                 if pos == TyPos::Param || pos == TyPos::Return {
                     let mut bounds = thin_vec::thin_vec![bound];
+                    if sendable {
+                        bounds.extend(self.swift_sendable_bounds(sp));
+                    }
                     if pos == TyPos::Return
                         && let Some(u) = self.precise_capture_bound(sp)
                     {
@@ -255,6 +364,12 @@ impl<'a> Lcx<'a> {
                         bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, sp) }));
                     }
                     self.rb.ty_impl(bounds, sp)
+                } else if sendable {
+                    // a stored `@Sendable` closure: `Arc<dyn Fn(A) -> R + SwiftSendable>`
+                    let mut bounds = thin_vec::thin_vec![bound];
+                    bounds.extend(self.swift_sendable_bounds(sp));
+                    let dynt = self.rb.ty_dyn(bounds, sp);
+                    self.rb.ty_global_generic(&["std", "sync", "Arc"], thin_vec::thin_vec![dynt], sp)
                 } else {
                     // Swift closures are reference types: a stored one is shared, not copied
                     let dynt = self.rb.ty_dyn(thin_vec::thin_vec![bound], sp);
@@ -263,6 +378,24 @@ impl<'a> Lcx<'a> {
             }
             TypeKind::Some(ps) => {
                 let mut bounds = self.bounds(ps);
+                // a `some Collection<T>` result is a sequence of its elements too (`for x in c`,
+                // `Array(c)`, passed on as a `some Sequence<T>`): `+ ::rustyswift_rt::Sequence<Element = T>`
+                if pos == TyPos::Return
+                    && let [p] = ps.as_slice()
+                    && let TypeKind::Path(segs) = &p.kind
+                    && let [seg] = segs.as_slice()
+                    && let [el] = seg.generic_args.as_slice()
+                    && super::is_collection_protocol(&seg.name.name)
+                    && !self.ix.protocols.contains_key(&seg.name.name)
+                    // (not of `Character`s, which may be a `String`: a collection, not a Rust
+                    // sequence)
+                    && !matches!(&el.kind, TypeKind::Path(e) if e.len() == 1 && e[0].name.name == "Character")
+                {
+                    let el = self.ty(el, TyPos::Other);
+                    let mut path = self.rb.global_path(&["rustyswift_rt"], sp);
+                    path.segments.push(self.rb.segment_with_constraints("Sequence", sp, ThinVec::new(), vec![("Element".into(), el)]));
+                    bounds.push(self.rb.trait_bound(path, false));
+                }
                 // like a generic parameter, an opaque type is implicitly `Copyable` (#122)
                 if !ps.iter().any(|p| matches!(p.kind, TypeKind::Suppressed(_))) {
                     let clone = self.rb.global_path(&["std", "clone", "Clone"], sp);
@@ -289,6 +422,16 @@ impl<'a> Lcx<'a> {
             {
                 self.rb.ty_path(self.rb.global_path(&["rustyswift_rt", "SwiftError"], sp))
             }
+            // `any P.Type` of a protocol with static requirements: `Rc<dyn __TsMeta_P>`
+            // (`exist_meta.rs`)
+            TypeKind::Any(_) if let Some(p) = self.existential_meta_of(t) => {
+                let dynt = self.rb.ty_dyn(thin_vec::thin_vec![self.rb.trait_bound(self.rb.path(&[&format!("__TsMeta_{p}")], sp), false)], sp);
+                self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec::thin_vec![dynt], sp)
+            }
+            // `any Container`, `any Container<Int>`: a companion trait's box (`assoc_exist.rs`)
+            // `any Hashable`, `any Equatable`, `any Comparable` (`assoc_exist.rs`)
+            TypeKind::Any(ps) if self.std_eq_existential(ps).is_some() => self.rb.ty_path(self.rb.global_path(&["rustyswift_rt", "SwiftAnyEq"], sp)),
+            TypeKind::Any(ps) if let Some(b) = self.pat_any_ty(t, ps, sp) => b,
             TypeKind::Any(ps) => {
                 for p in ps {
                     if let TypeKind::Path(segs) = &p.kind
@@ -318,7 +461,7 @@ impl<'a> Lcx<'a> {
                 if protos.len() > 1 {
                     let name = format!("__TsAny_{}", protos.join("_"));
                     self.any_compositions.insert(name.clone(), ps.clone());
-                    let auto: ThinVec<r::GenericBound> = bounds.into_iter().filter(|b| matches!(b, r::GenericBound::Trait(t) if t.trait_ref.path.segments.last().is_some_and(|s| matches!(s.ident.name.as_str(), "Send" | "Sync")))).collect();
+                    let auto: ThinVec<r::GenericBound> = bounds.into_iter().filter(|b| matches!(b, r::GenericBound::Trait(t) if t.trait_ref.path.segments.last().is_some_and(|s| matches!(s.ident.name.as_str(), "Send" | "Sync" | "SwiftSendable")))).collect();
                     let mut bs = thin_vec::thin_vec![self.rb.trait_bound(self.rb.path(&[&name], sp), false)];
                     bs.extend(auto);
                     let dynt = self.rb.ty_dyn(bs, sp);
@@ -377,6 +520,14 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// `<base as P>::Item` when `ix.assoc_qualifier` says `base::Item` would be ambiguous.
+    fn qualified_assoc(&mut self, base: &str, protos: &[String], seg: &PathSegment, sp: rustc_span::Span) -> Option<Box<r::Ty>> {
+        let decl = self.ix.assoc_qualifier(protos, &seg.name.name)?;
+        let pseg = PathSegment { name: Ident { name: decl, span: seg.name.span }, generic_args: vec![] };
+        let tpath = self.type_path(&[pseg], sp);
+        Some(self.rb.ty_qpath(self.rb.ty_name(base, sp), tpath, &seg.name.name, sp))
+    }
+
     fn nested_assoc_ty(&mut self, segs: &[PathSegment], sp: rustc_span::Span) -> Option<Box<r::Ty>> {
         let (last, prefix) = segs.split_last()?;
         if prefix.is_empty() || !last.generic_args.is_empty() || !self.is_assoc_projection(prefix) || (prefix.len() == 1 && self.is_generic_name(&prefix[0].name.name)) || (prefix.len() == 1 && prefix[0].name.name == "Self") {
@@ -394,6 +545,16 @@ impl<'a> Lcx<'a> {
     }
 
     fn ty_path_segs(&mut self, segs: &[PathSegment], sp: rustc_span::Span) -> Box<r::Ty> {
+        // `Any`: a copyable box of any value, `Box<dyn SwiftAny>` (`dyn_cast.rs`)
+        if let [seg] = segs
+            && seg.name.name == "Any"
+            && seg.generic_args.is_empty()
+            && !self.ix.types.contains("Any")
+            && !self.is_generic_name("Any")
+        {
+            let dynt = self.rb.ty_dyn(thin_vec::thin_vec![self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "SwiftAny"], sp), false)], sp);
+            return self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec::thin_vec![dynt], sp);
+        }
         // `inout T`, a parameter of a function type: `&mut T`
         if let [seg] = segs
             && seg.name.name == rustyswift_syntax::ast::INOUT_TYPE
@@ -440,7 +601,28 @@ impl<'a> Lcx<'a> {
             && self.ix.protocols.contains_key(&owner)
             && self.ix.owners_for(&owner).iter().any(|p| self.ix.protocols.get(p).is_some_and(|i| i.assoc_types.contains(&segs[0].name.name)))
         {
+            if let Some(t) = self.qualified_assoc("Self", &[owner], &segs[0], sp) {
+                return t;
+            }
             return self.rb.ty_path(self.rb.path(&["Self", &segs[0].name.name], sp));
+        }
+        // `T.Item` / `Self.Item` whose plain projection would be ambiguous: `<T as P>::Item`
+        if let [base, seg] = segs
+            && base.generic_args.is_empty()
+            && seg.generic_args.is_empty()
+        {
+            let protos = if base.name.name == "Self" {
+                self.self_type_name().filter(|o| self.ix.protocols.contains_key(o)).into_iter().collect()
+            } else if self.is_generic_name(&base.name.name) {
+                self.generic_protocols(&base.name.name)
+            } else {
+                vec![]
+            };
+            if !protos.is_empty()
+                && let Some(t) = self.qualified_assoc(&base.name.name, &protos, seg, sp)
+            {
+                return t;
+            }
         }
         // so is one of the core's numeric protocols in an extension of one (`extension Strideable
         // { func hop(_ n: Stride) -> Self }`)
@@ -456,13 +638,7 @@ impl<'a> Lcx<'a> {
         // sequence, used as `AnyIterator<Element>`) is its target
         if let [seg] = segs
             && seg.generic_args.is_empty()
-            && !self.is_generic_name(&seg.name.name)
-            && !self.ix.structs.contains_key(&seg.name.name)
-            && !self.ix.enums.contains_key(&seg.name.name)
-            && !self.ix.protocols.contains_key(&seg.name.name)
-            && let Some(target) = self.self_types.iter().rev().filter(|t| self.ix.structs.contains_key(*t) || self.ix.enums.contains_key(*t)).find_map(|t| {
-                self.ix.member_aliases.get(t)?.get(&seg.name.name).filter(|a| !matches!(&a.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == seg.name.name)).cloned()
-            })
+            && let Some(target) = self.own_member_alias(&seg.name.name)
         {
             return self.ty(&target, TyPos::Other);
         }
@@ -474,7 +650,7 @@ impl<'a> Lcx<'a> {
         {
             let ok = self.ty(&seg.generic_args[0], TyPos::Other);
             let never = matches!(&seg.generic_args[1].kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Never");
-            let out = if never { ok } else { self.result_ty(ok, &Effects { is_async: false, throws: Some(None), rethrows: false }, sp) };
+            let out = if never { ok } else { self.result_ty(ok, &Effects { is_async: false, throws: Some(None), rethrows: false, global_actor: None, sendable: false }, sp) };
             return self.rb.ty_global_generic(&["rustyswift_rt", "task", "Task"], thin_vec::thin_vec![out], sp);
         }
         // `Error` as a type (`Result<Int, Error>`) is the existential `any Error`, as in Swift 5 (#130)
@@ -493,6 +669,11 @@ impl<'a> Lcx<'a> {
             && b.generic_args.is_empty()
             && !self.ix.types.contains(&a.name.name)
         {
+            // `String.UnicodeScalarView` is an Array of scalars (see `type_ref_of`)
+            if matches!(a.name.name.as_str(), "String" | "Substring") && b.name.name == "UnicodeScalarView" {
+                let scalar = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "UnicodeScalar".into(), span: b.name.span }, generic_args: vec![] }]), span: b.name.span };
+                return self.ty(&Type { kind: TypeKind::Array(Box::new(scalar)), span: b.name.span }, TyPos::Other);
+            }
             let alias = match (a.name.name.as_str(), b.name.name.as_str()) {
                 ("String" | "Substring", "Index") => Some("Int"),
                 ("Unicode", "Scalar") => Some("UnicodeScalar"),
@@ -660,6 +841,18 @@ impl<'a> Lcx<'a> {
                     if base != name {
                         out.push(self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", name], sp), false));
                     }
+                } else if matches!(name.as_str(), "Codable" | "Encodable" | "Decodable") && !self.ix.protocols.contains_key(name) {
+                    // serde's traits (`docs/design/decisions/codable.md`)
+                    if !self.is_extern_crate("serde") {
+                        self.err_with_note(p.span, format!("`{name}` as a generic constraint needs serde"), "add serde to the package's dependencies: `Codable` is synthesized with serde's derives");
+                    } else {
+                        if name != "Decodable" {
+                            out.push(self.rb.trait_bound(self.rb.global_path(&["serde", "Serialize"], sp), false));
+                        }
+                        if name != "Encodable" {
+                            out.push(self.rb.trait_bound(self.rb.global_path(&["serde", "de", "DeserializeOwned"], sp), false));
+                        }
+                    }
                 } else if self.with_core && super::is_core_numeric_protocol(name) && !self.ix.protocols.contains_key(name) {
                     // the core's protocol (#481)
                     out.push(self.rb.trait_bound(self.numeric_trait_path(name, sp), false));
@@ -668,6 +861,10 @@ impl<'a> Lcx<'a> {
                         let s: Vec<&str> = segs[1..].to_vec();
                         let path = self.rb.global_path(&s, sp);
                         out.push(self.rb.trait_bound(path, false));
+                    }
+                    // threaded mode: a Sendable value is `Send + Sync` (stage 4)
+                    if name == "Sendable" {
+                        out.extend(self.thread_safe_bounds(sp));
                     }
                 } else if matches!(name.as_str(), "AsyncSequence" | "AsyncIteratorProtocol") && !self.ix.types.contains(name) && !self.ix.protocols.contains_key(name) {
                     // the runtime traits (docs/DESIGN.md, "Concurrency" §1.6); conformances get
@@ -693,7 +890,7 @@ impl<'a> Lcx<'a> {
                     }
                 } else if self.is_class(name) && !self.is_generic_name(name) && !self.ix.protocols.contains_key(name) {
                     self.err(p.span, format!("a generic constraint to '{name}', a class without subclasses, is not supported in rustyswift; use the type '{name}' itself"));
-                } else if name == "AnyObject" || name == "Any" || name == "Codable" {
+                } else if name == "AnyObject" || name == "Any" {
                     self.err(p.span, format!("`{name}` has no rustyswift equivalent"));
                 } else if !segs[0].generic_args.is_empty()
                     && let Some(primary) = self.ix.protocols.get(name).map(|i| i.primary.clone())
@@ -726,6 +923,30 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// Does the constraint name a trait of a Rust crate (`std.fmt.Debug`, `io.BufRead` after
+    /// `import std.io`, `BufRead` after `import std.io.BufRead`), rather than a Swift protocol?
+    fn is_rust_trait_bound(&self, t: &Type) -> bool {
+        match &t.kind {
+            TypeKind::Composition(ps) => ps.iter().any(|p| self.is_rust_trait_bound(p)),
+            _ => self.is_rust_path_type(t),
+        }
+    }
+
+    /// Does `t` name an item of a Rust crate by its path (`std.process.Output`, `fs.File` after
+    /// `import std.fs`, `Output` after `import std.process.Output`)?
+    pub(super) fn is_rust_path_type(&self, t: &Type) -> bool {
+        let TypeKind::Path(segs) = &t.kind else { return false };
+        let head = &segs[0].name.name;
+        if self.ix.protocols.contains_key(head) || self.ix.types.contains(head) || self.is_generic_name(head) {
+            return false;
+        }
+        if segs.len() == 1 {
+            self.ix.imported_items.contains(head) && !self.ix.external.contains(head)
+        } else {
+            matches!(head.as_str(), "std" | "core" | "alloc") || self.ix.imported_modules.contains_key(head)
+        }
+    }
+
     pub fn generics(&mut self, g: &Generics, extra_preds: Vec<&Requirement>) -> r::Generics {
         let sp = self.sp(g.span);
         let params: ThinVec<_> = g
@@ -744,7 +965,10 @@ impl<'a> Lcx<'a> {
                     p.bounds.iter().any(|t| matches!(&t.kind, TypeKind::Suppressed(inner) if crate::index::type_head_name(inner).as_deref() == Some(name)))
                 };
                 let psp = self.sp(p.name.span);
-                if !suppressed("Copyable") {
+                // a parameter constrained by a Rust trait (`R: io.BufRead`, `W: std.fmt.Write`)
+                // stands for Rust types, which are rarely `Clone` (a reader, a lock, a file): it
+                // is not implicitly copyable; `& std.clone.Clone` asks for it
+                if !suppressed("Copyable") && !p.bounds.iter().any(|t| self.is_rust_trait_bound(t)) {
                     let clone = self.rb.global_path(&["std", "clone", "Clone"], psp);
                     b.push(self.rb.trait_bound(clone, false));
                 }

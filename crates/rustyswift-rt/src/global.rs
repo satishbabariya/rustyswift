@@ -13,18 +13,31 @@
 //!   access traps, as Swift's dynamic enforcement does.
 //! * **Threads.** The struct is thread-local. The thread that initializes the first global (the
 //!   main thread, which runs top-level code) owns them all; another thread that uses one traps,
-//!   rather than silently getting its own copy.
+//!   rather than silently getting its own copy. In the threaded runtime (the `mt` feature,
+//!   `--threads N`) the struct is a plain `static` and its cells are shared (`global/mt.rs`).
 //! * **Exit.** A global's value is never destroyed when the program ends, as in Swift. A value
 //!   replaced by an assignment is dropped at once.
 
+#[cfg(not(feature = "mt"))]
 use std::cell::{Ref, RefCell, RefMut};
+#[cfg(not(feature = "mt"))]
 use std::mem::ManuallyDrop;
+#[cfg(not(feature = "mt"))]
 use std::sync::OnceLock;
+#[cfg(not(feature = "mt"))]
 use std::thread::ThreadId;
 
+// The threaded runtime's cells (`--threads N`): a plain `static` of them is shared by every worker.
+#[cfg(feature = "mt")]
+mod mt;
+#[cfg(feature = "mt")]
+pub use mt::Global;
+
+#[cfg(not(feature = "mt"))]
 /// The thread that ran the first global initialization: the main thread.
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
+#[cfg(not(feature = "mt"))]
 enum State<T> {
     Uninit,
     /// A lazy global whose initializer is running.
@@ -32,21 +45,29 @@ enum State<T> {
     Init(ManuallyDrop<T>),
 }
 
+#[cfg(not(feature = "mt"))]
 /// One global variable. See the module documentation.
 pub struct Global<T> {
     cell: RefCell<State<T>>,
     lazy: Option<fn() -> T>,
 }
 
+#[cfg(not(feature = "mt"))]
 impl<T> Global<T> {
     /// A global of `main.swift`, set by its declaration ([`Global::init`]).
     pub const fn new() -> Self {
-        Global { cell: RefCell::new(State::Uninit), lazy: None }
+        Global {
+            cell: RefCell::new(State::Uninit),
+            lazy: None,
+        }
     }
 
     /// A global of another file: `init` runs on first use.
     pub const fn lazy(init: fn() -> T) -> Self {
-        Global { cell: RefCell::new(State::Uninit), lazy: Some(init) }
+        Global {
+            cell: RefCell::new(State::Uninit),
+            lazy: Some(init),
+        }
     }
 
     /// The declaration ran: `var counter = 0` → `__G.counter.init("counter", 0)`.
@@ -91,12 +112,11 @@ impl<T> Global<T> {
     #[track_caller]
     #[inline]
     fn ensure(&self, at: &'static str) {
-        if let Ok(s) = self.cell.try_borrow() {
-            if !matches!(*s, State::Init(_)) {
+        if let Ok(s) = self.cell.try_borrow()
+            && !matches!(*s, State::Init(_)) {
                 drop(s);
                 self.ensure_slow(at);
             }
-        }
     }
 
     #[cold]
@@ -206,6 +226,7 @@ impl<T> Global<T> {
     }
 }
 
+#[cfg(not(feature = "mt"))]
 impl<T> Default for Global<T> {
     fn default() -> Self {
         Global::new()

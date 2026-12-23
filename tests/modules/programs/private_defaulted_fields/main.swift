@@ -1,0 +1,10 @@
+var e = Engine()
+e.create("a")
+e.insert("a", 3)
+e.insert("a", 4)
+e.insert("b", 10)
+print(e.name, e.sum("a"), e.sum("b"))
+for h in e.history { print(h) }
+var t = Tally()
+t.add("x"); t.add("x"); t.add("y")
+print(t.count("x"), t.count("z"), t.total)

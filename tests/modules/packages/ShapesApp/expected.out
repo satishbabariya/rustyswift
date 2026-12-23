@@ -1,0 +1,12 @@
+area 4.0 | square | true
+area 3.0 | no name | false
+no area | token | false
+no area | no name | false
+area 3.0 | no name | false
+area 2.0 | pair | false
+area 1.0 | no name | false
+named square
+unnamed shape of area 1.0
+unnamed shape of area 12.0
+named pair
+true false true

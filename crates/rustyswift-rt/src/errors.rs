@@ -231,15 +231,30 @@ impl<'a, T> ErrorCastRef<'a, T> for &ErrorCast<'a, T> {
 pub type AnyError = Box<dyn std::error::Error>;
 
 thread_local! {
+    /// The runtime's thread-local state.
+    static TS_LOCALS: TsLocals = const { TsLocals { stopped: std::cell::Cell::new(false), opened: std::cell::Cell::new(std::ptr::null_mut()) } };
+}
+
+/// The runtime's thread-local state (one thread-local, so that the runtime keeps its own code).
+pub(crate) struct TsLocals {
     /// Set when an adapter records an error: the sequence algorithms stop taking elements, so an
     /// iterator is not drained (or, when endless, run forever) after the error.
-    static TRY_STOPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    stopped: std::cell::Cell<bool>,
+    /// (`opened`) The values of the existentials opened for the calls in progress, innermost
+    /// last: allocated on first use and never freed.
+    pub(crate) opened: std::cell::Cell<*mut Vec<Box<dyn std::any::Any>>>,
+}
+
+/// This thread's runtime state.
+#[inline]
+pub(crate) fn ts_locals<R>(f: impl FnOnce(&TsLocals) -> R) -> R {
+    TS_LOCALS.with(f)
 }
 
 /// Has a throwing closure of the running algorithm thrown?
 #[inline]
 pub fn ts_try_stopped() -> bool {
-    TRY_STOPPED.with(|s| s.get())
+    TS_LOCALS.with(|s| s.stopped.get())
 }
 
 /// `it`'s elements until a throwing closure throws; the next element is not taken.
@@ -251,9 +266,9 @@ pub fn ts_until_stopped<I: Iterator>(mut it: I) -> impl Iterator<Item = I::Item>
 /// Runs `body` with an empty error slot: `Err` with the error an adapter recorded, if any.
 pub fn ts_try_run<R>(body: impl FnOnce(&mut Option<AnyError>) -> R) -> Result<R, AnyError> {
     let mut slot = None;
-    let outer = TRY_STOPPED.with(|s| s.replace(false));
+    let outer = TS_LOCALS.with(|s| s.stopped.replace(false));
     let r = body(&mut slot);
-    TRY_STOPPED.with(|s| s.set(outer));
+    TS_LOCALS.with(|s| s.stopped.set(outer));
     match slot {
         Some(e) => Err(e),
         None => Ok(r),
@@ -273,7 +288,7 @@ pub fn ts_try_val<A, U>(slot: &mut Option<AnyError>, a: A, f: impl FnOnce(A) -> 
         Ok(u) => Some(u),
         Err(e) => {
             *slot = Some(e);
-            TRY_STOPPED.with(|s| s.set(true));
+            TS_LOCALS.with(|s| s.stopped.set(true));
             None
         }
     }

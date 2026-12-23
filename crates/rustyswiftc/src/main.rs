@@ -1,6 +1,6 @@
 //! `rustyswiftc` – the rustyswift compiler: a Swift-syntax frontend running inside rustc.
 //!
-//! Usage: `rustyswiftc file.swift [-o out] [-D NAME] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--ide-facts <file>] [any rustc flags…]`
+//! Usage: `rustyswiftc file.swift [-o out] [-D NAME] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--threads <N | auto>] [-swift-version <5 | 6>] [-strict-concurrency=complete] [--ide-facts <file>] [any rustc flags…]`
 //!
 //! Our parser builds a `rustc_ast::Crate` in memory (spans point into the `.swift`
 //! file); rustc does expansion, resolution, type checking, borrow checking and codegen.
@@ -32,18 +32,21 @@ mod file_private;
 mod ide;
 mod inherit;
 mod inferred_reqs;
+mod codable;
 mod lazy_props;
 mod observed_props;
 mod wrappers;
 mod index;
 mod liveness;
 mod lower;
+mod member_where;
 mod module;
 mod local_types;
 mod nested;
 mod same_type;
 mod stdlib_core;
 mod overloads;
+mod result_builders;
 mod rb;
 mod tokens;
 
@@ -88,6 +91,11 @@ struct RustySwiftCallbacks {
     core_interface: Option<PathBuf>,
     /// `-D NAME`: the custom conditions of `#if` (`DEBUG` is added in a debug build)
     defines: Vec<String>,
+    /// `--threads N`: the threaded executor with `N` workers (`0`: one per CPU)
+    threads: Option<usize>,
+    /// region isolation's checks: Swift 6's errors with `-swift-version 6`, warnings with
+    /// `--threads` or `-strict-concurrency=complete` (`lower/region.rs`)
+    region_mode: lower::region::RegionMode,
 }
 
 impl Callbacks for RustySwiftCallbacks {
@@ -263,6 +271,12 @@ impl RustySwiftCallbacks {
             .iter()
             .filter_map(|u| u.path.file_stem().and_then(|s| s.to_str()).map(|s| s.strip_prefix("lib").unwrap_or(s).to_string()))
             .collect();
+        // result builders: a marked closure or body becomes calls of the builder's static methods
+        // (`result_builders.rs`), before nested types are hoisted (their names are still written)
+        diags.extend(result_builders::desugar(&mut units, &mut externals));
+        // `Codable`: serde's derives, `CodingKeys` as renames (`codable.rs`), before nested types
+        // (a `CodingKeys` enum) are hoisted
+        diags.extend(codable::desugar(&mut units, sess.opts.externs.get("serde").is_some()));
         // nested types become top-level types (#280), the libraries' too (#295)
         diags.extend(nested::hoist(&mut units, &mut externals, &libraries));
         // so do types declared in function bodies (#294); their own nested types are hoisted by
@@ -270,7 +284,7 @@ impl RustySwiftCallbacks {
         let (local_diags, local_nested) = local_types::hoist(&mut units);
         diags.extend(local_diags);
         if local_nested {
-            for d in nested::hoist(&mut units, &mut vec![], &libraries) {
+            for d in nested::hoist(&mut units, &mut [], &libraries) {
                 if !diags.iter().any(|x| x.span == d.span && x.message == d.message) {
                     diags.push(d);
                 }
@@ -278,6 +292,9 @@ impl RustySwiftCallbacks {
         }
         // `where T == U`: one parameter replaces the other (#296); `extension Array where Element ==
         // Int` uses `Int` for `Element` (#304)
+        // `func f() where First == Second` inside `Pair`: the member moves to a constrained
+        // extension (`member_where.rs`)
+        diags.extend(member_where::hoist(&mut units, &mut externals));
         same_type::rewrite(&mut units, &mut externals);
         // `func f<K, V>(_ d: [K: V])`: `K: Hashable`, as Swift infers it from the signature
         inferred_reqs::infer(&mut units, &mut externals);
@@ -298,6 +315,48 @@ impl RustySwiftCallbacks {
         let mut file = file;
         // `Swift.min`, `Lib.f`: module qualification is dropped (#265)
         let qualified = file_private::strip_module_qualifiers(&mut file, &libraries, &module::declared_types(&externals));
+        // `extension StringProtocol { … }` (or `Substring`): a substring is a `String`, so the
+        // members are `String`'s (docs/book/reference/strings.md)
+        let mut declared = module::declared_types(&externals);
+        declared.extend(module::declared_types(&units));
+        for item in &mut file.items {
+            if let rustyswift_syntax::ast::ItemKind::Extension(x) = &mut item.kind
+                && x.where_clause.is_empty()
+                && let rustyswift_syntax::ast::TypeKind::Path(segs) = &mut x.ty.kind
+                && let [seg] = segs.as_mut_slice()
+                && seg.generic_args.is_empty()
+                && matches!(seg.name.name.as_str(), "StringProtocol" | "Substring")
+                && !declared.contains(&seg.name.name)
+            {
+                // (marked with the type it was written for: Swift calls `sub.shout` of an
+                // `extension Substring` beside an `extension StringProtocol` one, `lower::text_ext_pick`)
+                let span = seg.name.span;
+                let written = std::mem::replace(&mut seg.name.name, "String".into());
+                let name = rustyswift_syntax::ast::Ident { name: "_textExtension".into(), span };
+                item.attrs.push(rustyswift_syntax::ast::Attribute {
+                    path: vec![name.clone()],
+                    name,
+                    args: vec![rustyswift_syntax::ast::Ident { name: written, span }],
+                    meta: None,
+                    call_args: None,
+                    generic_args: vec![],
+                    span,
+                });
+            }
+        }
+        // the declarations, whose bodies Swift type-checks after the top-level code
+        diagnostics::set_declarations(
+            file.items.iter().filter(|it| !matches!(it.kind, rustyswift_syntax::ast::ItemKind::Stmt(_) | rustyswift_syntax::ast::ItemKind::Var(_) | rustyswift_syntax::ast::ItemKind::Import(_))).map(|it| rb.sp(it.span)).collect(),
+        );
+        // two top-level `let`s or `var`s of one name (Rust would accept a local's, and report two
+        // globals' generated statics)
+        if emit(sess, &rb, &lower::redeclared_vars(file.items.iter())) {
+            return Compilation::Stop;
+        }
+        // a body that can end without its `return`: shown when the compilation ends, unless Rust
+        // finds other errors (Swift checks a program's flow once it type-checks; see
+        // `diagnostics::SwiftEmitter::flow`)
+        emit(sess, &rb, &lower::missing_returns(&file.items));
         // the core's functions with fixed Rust names (`@_silgen_name`)
         if emit(sess, &rb, &stdlib_core::apply_silgen_names(&mut file, self.core_mode)) {
             return Compilation::Stop;
@@ -396,6 +455,8 @@ impl RustySwiftCallbacks {
             .collect();
         let implicit_copies = self.implicit_copies;
         let core_mode = self.core_mode;
+        let threads = self.threads;
+        let region_mode = self.region_mode;
         let setup = |lcx: &mut lower::Lcx| {
             lcx.qualified = qualified.keys().copied().collect();
             lcx.qualifier = qualified.iter().map(|(k, (q, _))| (*k, q.clone())).collect();
@@ -403,6 +464,7 @@ impl RustySwiftCallbacks {
             if units.len() > 1 {
                 lcx.main_file = Some((main.lo, main.hi()));
             }
+            lcx.access.files = units.iter().map(|u| (u.lo, u.hi())).collect();
             lcx.extern_items = extern_items.clone();
             lcx.core_shared_protocols = core_shared.iter().cloned().collect();
             lcx.core_hidden = core_hidden.clone();
@@ -410,11 +472,17 @@ impl RustySwiftCallbacks {
             lcx.implicit_copies = implicit_copies;
             lcx.extern_crates = extern_crates.clone();
             lcx.with_core = !core_mode;
+            lcx.set_threads(threads);
+            lcx.region_mode = region_mode;
         };
         // `--implicit-copies`: parameters inferred `borrowing` (C2, `lower/copies.rs`). Every
         // candidate starts borrowed; a trial lowering reports the ones it had to copy, which
         // become owned, until none is copied (an owned parameter can make its callers' arguments
         // copies, so this repeats)
+        // (a trial lowered exactly as the final lowering would be, with no lints and no probe
+        // results, that copied nothing is the final lowering: it is kept, not done again)
+        let plain = self.copy_lint.is_none() && self.unneeded_lint.is_none() && self.borrow_args.is_empty() && self.hoist_args.is_empty();
+        let mut kept: Option<Lowered> = None;
         if implicit_copies {
             let mut inferred = {
                 let mut probe = lower::Lcx::new(rb, sess, &ix);
@@ -430,8 +498,14 @@ impl RustySwiftCallbacks {
                 let mut trial = lower::Lcx::new(rb, sess, &trial_ix);
                 setup(&mut trial);
                 trial.inferred_params = inferred.clone();
-                trial.lower_file(&trial_file, whole);
+                let k = trial.lower_file(&trial_file, whole);
                 if trial.param_copies.is_empty() {
+                    if plain {
+                        kept = Some(Lowered::take(k, &mut trial));
+                        drop(trial);
+                        file = trial_file;
+                        self.inferred_params = std::mem::take(&mut inferred);
+                    }
                     break;
                 }
                 inferred.retain(|p| !trial.param_copies.contains(p));
@@ -442,26 +516,33 @@ impl RustySwiftCallbacks {
                 self.inferred_params = inferred;
             }
         }
-        let mut lcx = lower::Lcx::new(rb, sess, &ix);
-        setup(&mut lcx);
-        lcx.inferred_params = std::mem::take(&mut self.inferred_params);
-        lcx.copy_lint = self.copy_lint;
-        lcx.unneeded_lint = self.unneeded_lint;
-        lcx.borrow_args = self.borrow_args.clone();
-        lcx.hoist_args = self.hoist_args.clone();
-        let k = lcx.lower_file(&file, whole);
+        let lowered = match kept {
+            Some(l) => l,
+            None => {
+                let mut lcx = lower::Lcx::new(rb, sess, &ix);
+                setup(&mut lcx);
+                lcx.inferred_params = std::mem::take(&mut self.inferred_params);
+                lcx.copy_lint = self.copy_lint;
+                lcx.unneeded_lint = self.unneeded_lint;
+                lcx.borrow_args = self.borrow_args.clone();
+                lcx.hoist_args = self.hoist_args.clone();
+                let k = lcx.lower_file(&file, whole);
+                Lowered::take(k, &mut lcx)
+            }
+        };
+        let Lowered { krate: k, diags: lowered_diags, borrow_candidates, lent_temps, public_globals } = lowered;
         // the candidates for rustc to confirm (`diagnostics::borrow_probe`)
         diagnostics::borrow_probe::with(|p| {
-            p.candidates = lcx.borrow_candidates.iter().filter(|s| !self.borrow_args.contains(s)).map(|&s| {
+            p.candidates = borrow_candidates.iter().filter(|s| !self.borrow_args.contains(s)).map(|&s| {
                 let r = rb.sp(s);
                 ((r.lo().0, r.hi().0), s)
             }).collect();
-            p.temps = lcx.lent_temps.iter().filter(|s| !self.hoist_args.contains(s)).map(|&s| {
+            p.temps = lent_temps.iter().filter(|s| !self.hoist_args.contains(s)).map(|&s| {
                 let r = rb.sp(s);
                 ((r.lo().0, r.hi().0), s)
             }).collect();
         });
-        if emit(sess, &rb, &lcx.diags) {
+        if emit(sess, &rb, &lowered_diags) {
             return Compilation::Stop;
         }
         timer.pass("rustyswift_lower");
@@ -486,12 +567,33 @@ impl RustySwiftCallbacks {
         }
         if types.iter().any(|t| matches!(format!("{t:?}").as_str(), "Rlib" | "Dylib")) {
             let name = sess.opts.crate_name.clone().unwrap_or_else(|| self.default_name.clone());
-            self.interface = Some((module::interface_path(sess, &name), module::interface(&units, &name, &lcx.public_globals, &module::inferred_annotations(&file))));
+            self.interface = Some((module::interface_path(sess, &name), module::interface(&units, &name, &public_globals, &module::inferred_annotations(&file))));
         }
         timer.pass("rustyswift_interface");
         Compilation::Continue
     }
 
+}
+
+/// What the lowering of a crate produces, for the passes after it.
+struct Lowered {
+    krate: rustc_ast::Crate,
+    diags: Vec<rustyswift_syntax::Diagnostic>,
+    borrow_candidates: crate::fx::HashSet<rustyswift_syntax::Span>,
+    lent_temps: crate::fx::HashSet<rustyswift_syntax::Span>,
+    public_globals: Vec<String>,
+}
+
+impl Lowered {
+    fn take(krate: rustc_ast::Crate, lcx: &mut lower::Lcx) -> Self {
+        Lowered {
+            krate,
+            diags: std::mem::take(&mut lcx.diags),
+            borrow_candidates: std::mem::take(&mut lcx.borrow_candidates),
+            lent_temps: std::mem::take(&mut lcx.lent_temps),
+            public_globals: std::mem::take(&mut lcx.public_globals),
+        }
+    }
 }
 
 /// Diagnostics shown from one stage (see `emit`).
@@ -567,12 +669,23 @@ fn runtime_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let exe = exe.canonicalize().unwrap_or(exe); // `~/.rustyswift/bin/rustyswiftc` may be a symlink
     let dir = exe.parent()?;
-    for cand in [dir.to_path_buf(), dir.join("..").join("lib").join("rustyswift"), PathBuf::from(env!("RUSTYSWIFT_RT_BUILTIN_DIR"))] {
-        if cand.join("librustyswift_rt.rlib").exists() {
-            return Some(cand);
-        }
+    [dir.to_path_buf(), dir.join("..").join("lib").join("rustyswift"), PathBuf::from(env!("RUSTYSWIFT_RT_BUILTIN_DIR"))]
+        .into_iter()
+        .find(|cand| cand.join("librustyswift_rt.rlib").exists())
+}
+
+/// The runtime directory for the executor asked for: `dir` itself, or with `--threads N` its `mt/`
+/// subdirectory, which holds the runtime built with the threaded executor (`build.rs`).
+fn threaded_runtime(dir: PathBuf, threads: Option<usize>) -> Result<PathBuf, String> {
+    if threads.is_none() {
+        return Ok(dir);
     }
-    None
+    let mt = dir.join("mt");
+    if mt.join("librustyswift_rt.rlib").is_file() {
+        Ok(mt)
+    } else {
+        Err(format!("`--threads` needs the threaded runtime, which is missing ({})", mt.join("librustyswift_rt.rlib").display()))
+    }
 }
 
 /// The `implicit-copy` lint's level, from rustc-style lint flags naming it (`-W implicit-copy`,
@@ -649,7 +762,7 @@ fn print_implicit_copies(units: &[module::Unit], file: &rustyswift_syntax::ast::
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: rustyswiftc <file.swift | dir>... [-o <out>] [-D <condition>]... [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--ide-facts <file>] [rustc options…]");
+    eprintln!("usage: rustyswiftc <file.swift | dir>... [-o <out>] [-D <condition>]... [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--threads <N | auto>] [-swift-version <5 | 6>] [-strict-concurrency=complete] [--ide-facts <file>] [rustc options…]");
     eprintln!("Several files (or a directory of them) are compiled together as one module.");
     ExitCode::from(2)
 }
@@ -792,6 +905,84 @@ fn take_defines(args: &mut Vec<String>) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// Take `--threads N` (`--threads=N`): the threaded executor with `N` workers, `auto` (`0`) for
+/// one per CPU (docs/design/proposals/multithreaded-concurrency.md). The last one wins.
+fn take_threads(args: &mut Vec<String>) -> Result<Option<usize>, String> {
+    let mut out = None;
+    let mut i = 1;
+    while i < args.len() {
+        let (value, width) = match args[i].as_str() {
+            "--threads" => match args.get(i + 1) {
+                Some(v) => (v.clone(), 2),
+                None => return Err("`--threads` needs a number of worker threads (or `auto`)".into()),
+            },
+            a if a.starts_with("--threads=") => (a["--threads=".len()..].to_string(), 1),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        out = Some(parse_threads(&value)?);
+        args.drain(i..i + width);
+    }
+    Ok(out)
+}
+
+/// Take swiftc's `-swift-version N` / `-language-mode N` (`5` or `6`, default `5`) and
+/// `-strict-concurrency=minimal|targeted|complete`: the language mode, and whether the
+/// concurrency checks are complete. They decide how region isolation reports
+/// (`lower/region.rs`).
+fn take_language_mode(args: &mut Vec<String>) -> Result<(u32, bool), String> {
+    let mut mode = 5;
+    let mut strict = false;
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].clone();
+        let (flag, value, width) = match a.as_str() {
+            "-swift-version" | "-language-mode" => match args.get(i + 1) {
+                Some(v) => (a.clone(), v.clone(), 2),
+                None => return Err(format!("`{a}` needs a language mode (`5` or `6`)")),
+            },
+            "-strict-concurrency" => match args.get(i + 1) {
+                Some(v) => (a.clone(), v.clone(), 2),
+                None => return Err("`-strict-concurrency` needs `minimal`, `targeted` or `complete`".into()),
+            },
+            _ => match a.split_once('=') {
+                Some((f @ ("-swift-version" | "-language-mode" | "-strict-concurrency"), v)) => (f.to_string(), v.to_string(), 1),
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            },
+        };
+        if flag == "-strict-concurrency" {
+            strict = match value.as_str() {
+                "complete" => true,
+                "minimal" | "targeted" => false,
+                _ => return Err(format!("`-strict-concurrency` takes `minimal`, `targeted` or `complete`, not `{value}`")),
+            };
+        } else {
+            mode = match value.as_str() {
+                "5" | "6" => value.parse().unwrap_or(5),
+                _ => return Err(format!("`{flag}` takes a language mode, `5` or `6`, not `{value}`")),
+            };
+        }
+        args.drain(i..i + width);
+    }
+    Ok((mode, strict))
+}
+
+/// A worker count: a positive number, or `auto` (`0`: one per CPU).
+fn parse_threads(v: &str) -> Result<usize, String> {
+    match v {
+        "auto" => Ok(0),
+        _ => match v.parse::<usize>() {
+            Ok(n) if n > 0 => Ok(n),
+            _ => Err(format!("`--threads` takes a positive number of worker threads or `auto`, not `{v}`")),
+        },
+    }
+}
+
 /// Remove every `flag` from `args`; was it there?
 fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
     let n = args.len();
@@ -799,8 +990,15 @@ fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
     args.len() != n
 }
 
-/// Stack size of the compiler thread (see `main`).
-const COMPILER_STACK: usize = 256 << 20;
+/// Stack size of the compiler thread (see `main`). The passes after the parser, ours and rustc's,
+/// recurse once per level of an expression tree, and the parser bounds its height
+/// (`MAX_TREE_HEIGHT`, 6000 levels; nesting, at up to about 27 KiB a level, only to `MAX_DEPTH`,
+/// 128). A link of a chain takes 3 to 8 KiB in a debug build (less in release), so the worst
+/// tree at that bound, two nested chains of `x[0][0]…`, needs about 48 MiB, most of it in
+/// rustc's own passes (AST lowering); this leaves more than twice that to spare. rustc's
+/// `ensure_sufficient_stack` is not in this toolchain's rustc-dev, so the stack is sized for the
+/// bound instead. `tests/robustness/stack_budget.sh` keeps the cost per level within budget.
+const COMPILER_STACK: usize = 128 << 20;
 
 #[cfg(target_os = "linux")]
 mod use_jemalloc {
@@ -855,6 +1053,22 @@ fn main() -> ExitCode {
             return usage();
         }
     };
+    let threads = match take_threads(&mut args) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return usage();
+        }
+    };
+    let region_mode = match take_language_mode(&mut args) {
+        Ok((6, _)) => lower::region::RegionMode::Error,
+        Ok((_, strict)) if strict || threads.is_some() => lower::region::RegionMode::Warn,
+        Ok(_) => lower::region::RegionMode::Off,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return usage();
+        }
+    };
     let core_mode = take_flag(&mut args, stdlib_core::CORE_FLAG);
     let build_core = take_flag(&mut args, stdlib_core::BUILD_FLAG);
     let ide_facts = match args.iter().position(|a| a == "--ide-facts") {
@@ -871,7 +1085,10 @@ fn main() -> ExitCode {
     };
     if build_core {
         // build the standard library's RustySwift part now (an install does this once)
-        let built = runtime_dir().ok_or_else(|| "cannot find the rustyswift runtime (librustyswift_rt.rlib); set RUSTYSWIFT_RT_DIR".to_string()).and_then(|d| stdlib_core::rlib(&d));
+        let built = runtime_dir()
+            .ok_or_else(|| "cannot find the rustyswift runtime (librustyswift_rt.rlib); set RUSTYSWIFT_RT_DIR".to_string())
+            .and_then(|d| threaded_runtime(d, threads))
+            .and_then(|d| stdlib_core::rlib(&d, threads.is_some()));
         return match built {
             Ok(p) => {
                 println!("{}", p.display());
@@ -899,14 +1116,18 @@ fn main() -> ExitCode {
     if let Some(n) = frontend_threads(&inputs, &args) {
         rustc_args.extend(["-Z".into(), format!("threads={n}")]);
     }
-    match runtime_dir() {
-        Some(dir) => {
+    match runtime_dir().map(|d| threaded_runtime(d, threads)) {
+        Some(Err(e)) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(1);
+        }
+        Some(Ok(dir)) => {
             let rlib = dir.join("librustyswift_rt.rlib");
             rustc_args.push("--extern".into());
             rustc_args.push(format!("rustyswift_rt={}", rlib.display()));
             // the standard library's RustySwift part, built with this compiler on first use
             if !core_mode {
-                match stdlib_core::rlib(&dir) {
+                match stdlib_core::rlib(&dir, threads.is_some()) {
                     Ok(core) => {
                         rustc_args.push("--extern".into());
                         rustc_args.push(format!("{}={}", stdlib_core::CRATE, core.display()));
@@ -930,8 +1151,9 @@ fn main() -> ExitCode {
     // rustc runs the compiler (and so our parser and lowering) on a thread with an 8 MiB
     // stack. rustyswift's lowering recurses once per link of an expression chain, and so do
     // rustc's own passes on the AST it is given, so a long `a + b + …` chain overflowed it
-    // (issue #84). The parser bounds nesting and chain length (`MAX_DEPTH`, `MAX_CHAIN`);
-    // this stack covers those bounds with room to spare. Only touched pages are committed.
+    // (issue #84). The parser bounds nesting, chain length and the height of the tree
+    // (`MAX_DEPTH`, `MAX_CHAIN`, `MAX_TREE_HEIGHT`); this stack covers those bounds with room
+    // to spare. Only touched pages are committed.
     // `RUST_MIN_STACK` still overrides it.
     if std::env::var_os("RUST_MIN_STACK").is_none() {
         let _ = rustc_interface::util::STACK_SIZE.set(COMPILER_STACK);
@@ -952,6 +1174,8 @@ fn main() -> ExitCode {
         core_mode,
         core_interface,
         defines,
+        threads,
+        region_mode,
     };
     // A value passed where a Rust function takes a reference (#427): when rustc's errors say an
     // argument must be borrowed, the crate is lowered and checked again with it borrowed; the

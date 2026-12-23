@@ -1,0 +1,5 @@
+# Text processing: tokenizing on Characters, Unicode scalars and grapheme clusters, Substring
+# slicing, split/joined, a word-frequency report with ties sorted, and a line wrapper.
+[package]
+name = "textstats"
+type = "bin"

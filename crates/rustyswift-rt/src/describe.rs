@@ -10,8 +10,14 @@
 //!    `circle(radius: 2.0)` through [`Mirror`], or forwards to the user's
 //!    `description` for `CustomStringConvertible`),
 //! 2. `Display` (user types conforming to `CustomStringConvertible` that have
-//!    no `SwiftDescription` impl, and `T: CustomStringConvertible` in generic code),
-//! 3. `Debug` (anything with `@derive(Debug)`).
+//!    no `SwiftDescription` impl, `T: CustomStringConvertible` in generic code, and Rust
+//!    types with a `Display`, the way Swift prefers `CustomStringConvertible` to reflection),
+//! 3. [`RustContainer`]: an `Optional`, `Result`, dictionary or set of Rust values that only
+//!    have `Debug` (`Optional(…)`, `success(…)`, `[k: v]`),
+//! 4. `Debug` (anything else with a `Debug`: a crate's type, `@derive(Debug)`).
+//!
+//! Rust std's value types (paths, `Duration`, IP addresses, `BTreeMap`, …) have a
+//! [`SwiftDescription`], so they also print Swift-style inside Swift containers.
 //!
 //! In a generic context only the bounds in scope count, so `T: Display` uses Display.
 //!
@@ -317,6 +323,18 @@ impl SwiftDescription for () {
         n.raw("()")
     }
 }
+/// Swift `Never` (`Result<T, Never>`): it has no values.
+impl SwiftDescription for ! {
+    fn description(&self) -> String {
+        *self
+    }
+    fn debugDescription(&self) -> String {
+        *self
+    }
+    fn ts_type_name(n: &mut TypeName) {
+        n.std("Never")
+    }
+}
 impl<T: SwiftDescription> SwiftDescription for [T] {
     fn description(&self) -> String {
         let items: Vec<String> = self.iter().map(|e| e.debugDescription()).collect();
@@ -559,6 +577,135 @@ std_error_description! {
     std::ffi::NulError => "std.ffi.NulError",
 }
 
+// Rust std value types with a `Display` (#427, gap 5): `description` is the `Display` text, as
+// at the top level, and `debugDescription` (an element or a payload) the `Debug` form, so that
+// `[ip]` and `Optional(ip)` print like a Swift container of a `CustomStringConvertible` value.
+std_error_description! {
+    std::net::IpAddr => "std.net.IpAddr",
+    std::net::Ipv4Addr => "std.net.Ipv4Addr",
+    std::net::Ipv6Addr => "std.net.Ipv6Addr",
+    std::net::SocketAddr => "std.net.SocketAddr",
+    std::net::SocketAddrV4 => "std.net.SocketAddrV4",
+    std::net::SocketAddrV6 => "std.net.SocketAddrV6",
+}
+
+/// Rust std value types with only a `Debug` (#427, gap 5): both descriptions are the `Debug` form
+/// (`1.5s` for a `Duration`, `Less` for an `Ordering`).
+macro_rules! std_debug_description {
+    ($($t:ty => $name:literal),* $(,)?) => {$(
+        impl SwiftDescription for $t {
+            fn description(&self) -> String {
+                format!("{self:?}")
+            }
+            fn debugDescription(&self) -> String {
+                format!("{self:?}")
+            }
+            fn ts_type_name(n: &mut TypeName) {
+                n.raw($name);
+            }
+        }
+    )*};
+}
+std_debug_description! {
+    std::time::Duration => "std.time.Duration",
+    std::time::Instant => "std.time.Instant",
+    std::time::SystemTime => "std.time.SystemTime",
+    std::thread::ThreadId => "std.thread.ThreadId",
+    std::cmp::Ordering => "std.cmp.Ordering",
+}
+
+/// Paths and OS strings (#427, gap 5): `description` is the text (`/tmp/a.txt`, what
+/// `path.display()` shows, invalid UTF-8 replaced by U+FFFD) and `debugDescription` the quoted
+/// `Debug` form (`"/tmp/a.txt"`), the way a Swift `String` prints alone and inside an Array.
+macro_rules! std_text_description {
+    ($($t:ty => $name:literal),* $(,)?) => {$(
+        impl SwiftDescription for $t {
+            fn description(&self) -> String {
+                self.to_string_lossy().into_owned()
+            }
+            fn debugDescription(&self) -> String {
+                format!("{self:?}")
+            }
+            fn ts_type_name(n: &mut TypeName) {
+                n.raw($name);
+            }
+        }
+    )*};
+    ($($t:ty),* $(,)?) => {$(
+        impl SwiftDescription for $t {
+            fn description(&self) -> String {
+                self.to_string_lossy().into_owned()
+            }
+            fn debugDescription(&self) -> String {
+                format!("{self:?}")
+            }
+        }
+    )*};
+}
+std_text_description! {
+    std::path::PathBuf => "std.path.PathBuf",
+    std::ffi::OsString => "std.ffi.OsString",
+    std::ffi::CString => "std.ffi.CString",
+}
+std_text_description!(std::path::Path, std::ffi::OsStr, std::ffi::CStr);
+impl SwiftDescription for std::path::Display<'_> {
+    fn description(&self) -> String {
+        self.to_string()
+    }
+    fn debugDescription(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
+/// Swift's collection format for `[a, b]` (each element's `debugDescription`).
+fn swift_list<'a, T: SwiftDescription + 'a>(items: impl Iterator<Item = &'a T>) -> String {
+    let items: Vec<String> = items.map(|e| e.debugDescription()).collect();
+    format!("[{}]", items.join(", "))
+}
+/// Swift's dictionary format: `[k: v, …]`, `[:]` when empty.
+fn swift_map<'a, K: SwiftDescription + 'a, V: SwiftDescription + 'a>(items: impl Iterator<Item = (&'a K, &'a V)>) -> String {
+    let items: Vec<String> = items.map(|(k, v)| format!("{}: {}", k.debugDescription(), v.debugDescription())).collect();
+    if items.is_empty() { "[:]".into() } else { format!("[{}]", items.join(", ")) }
+}
+
+/// Rust std's other collections print like the Swift collection of the same shape (#427, gap 5):
+/// `VecDeque`, `LinkedList` and `BTreeSet` as an Array (`[1, 2]`), `BTreeMap` as a Dictionary
+/// (`[1: "one"]`).
+macro_rules! std_list_description {
+    ($($t:ident => $name:literal),* $(,)?) => {$(
+        impl<T: SwiftDescription> SwiftDescription for std::collections::$t<T> {
+            fn description(&self) -> String {
+                swift_list(self.iter())
+            }
+            fn debugDescription(&self) -> String {
+                self.description()
+            }
+            fn ts_type_name(n: &mut TypeName) {
+                n.raw($name);
+                n.arg::<T>();
+            }
+        }
+    )*};
+}
+std_list_description! {
+    VecDeque => "std.collections.VecDeque",
+    LinkedList => "std.collections.LinkedList",
+    BTreeSet => "std.collections.BTreeSet",
+}
+impl<K: SwiftDescription, V: SwiftDescription> SwiftDescription for std::collections::BTreeMap<K, V> {
+    fn description(&self) -> String {
+        swift_map(self.iter())
+    }
+    fn debugDescription(&self) -> String {
+        self.description()
+    }
+    fn ts_type_name(n: &mut TypeName) {
+        n.raw("std.collections.BTreeMap");
+        n.arg::<K>();
+        n.arg::<V>();
+    }
+}
+
 /// `any Error` (`Box<dyn Error>`, untyped `throws`): the error's own text (its `Display`, which
 /// for a rustyswift error type is its Swift `description`). Swift would print the dynamic type's
 /// qualified `debugDescription` inside a container (`failure(main.E.bad)`); there is no runtime
@@ -590,6 +737,47 @@ impl<T: SwiftDescription + ?Sized> SwiftDescription for Box<T> {
     }
     fn ts_reflect(&self, m: &mut Mirror) {
         (**self).ts_reflect(m)
+    }
+}
+
+/// A value of a type parameter constrained by `CustomStringConvertible`, erased (#423). An
+/// `open` generic method `func m<T: CustomStringConvertible>(_ t: T)` dispatches through a slot
+/// of its class's trait that takes this in place of `T`, so another module's subclass can
+/// override it; the bodies run with `T = AnyDescription`. It describes itself as its value does.
+#[derive(Clone)]
+pub struct AnyDescription(std::rc::Rc<dyn DescriptionValue>);
+
+#[doc(hidden)]
+pub trait DescriptionValue: Display + SwiftDescription {}
+impl<T: Display + SwiftDescription + ?Sized> DescriptionValue for T {}
+
+impl AnyDescription {
+    pub fn new<T: Display + SwiftDescription + 'static>(v: T) -> Self {
+        AnyDescription(std::rc::Rc::new(v))
+    }
+}
+
+impl Display for AnyDescription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Display::fmt(&*self.0, f)
+    }
+}
+
+impl Debug for AnyDescription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.debugDescription())
+    }
+}
+
+impl SwiftDescription for AnyDescription {
+    fn description(&self) -> String {
+        self.0.description()
+    }
+    fn debugDescription(&self) -> String {
+        self.0.debugDescription()
+    }
+    fn ts_reflect(&self, m: &mut Mirror) {
+        self.0.ts_reflect(m)
     }
 }
 
@@ -627,7 +815,76 @@ impl<T: Display + ?Sized> DescribeDisplay for &Describe<'_, T> {
     }
 }
 
-/// Priority 3: `Debug`. The receiver `Describe<T>` (by value, it is `Copy`)
+/// A Swift-shaped container (`Optional`, `Result`, a dictionary or a set) of Rust values that
+/// have no [`SwiftDescription`], only `Debug` (a crate's type, #427 gap 5). Printed at the top level
+/// with the container's Swift format and each value's `Debug` form, the way Swift shows a
+/// payload's `debugDescription`: `Optional(Point { x: 1 })`, `success(…)`, `["a": …]`. Inside
+/// another container it falls back to `Debug` as a whole: choosing per element needs
+/// specialization.
+#[doc(hidden)]
+pub trait RustContainer {
+    /// The Swift format of the container; `debug` is `debugDescription` (`Set([…])`).
+    fn ts_rust_describe(&self, debug: bool) -> String;
+}
+impl<T: Debug> RustContainer for Option<T> {
+    fn ts_rust_describe(&self, _: bool) -> String {
+        match self {
+            Some(x) => format!("Optional({x:?})"),
+            None => "nil".into(),
+        }
+    }
+}
+impl<T: Debug, E: Debug> RustContainer for Result<T, E> {
+    fn ts_rust_describe(&self, _: bool) -> String {
+        match self {
+            Ok(x) => format!("success({x:?})"),
+            Err(e) => format!("failure({e:?})"),
+        }
+    }
+}
+fn rust_map<'a, K: Debug + 'a, V: Debug + 'a>(items: impl Iterator<Item = (&'a K, &'a V)>) -> String {
+    let items: Vec<String> = items.map(|(k, v)| format!("{k:?}: {v:?}")).collect();
+    if items.is_empty() { "[:]".into() } else { format!("[{}]", items.join(", ")) }
+}
+fn rust_list<'a, T: Debug + 'a>(items: impl Iterator<Item = &'a T>) -> String {
+    let items: Vec<String> = items.map(|e| format!("{e:?}")).collect();
+    format!("[{}]", items.join(", "))
+}
+impl<K: Debug, V: Debug, S> RustContainer for HashMap<K, V, S> {
+    fn ts_rust_describe(&self, _: bool) -> String {
+        rust_map(self.iter())
+    }
+}
+impl<K: Debug, V: Debug> RustContainer for std::collections::BTreeMap<K, V> {
+    fn ts_rust_describe(&self, _: bool) -> String {
+        rust_map(self.iter())
+    }
+}
+impl<T: Debug, S> RustContainer for HashSet<T, S> {
+    fn ts_rust_describe(&self, debug: bool) -> String {
+        let l = rust_list(self.iter());
+        if debug { format!("Set({l})") } else { l }
+    }
+}
+impl<T: Debug> RustContainer for std::collections::BTreeSet<T> {
+    fn ts_rust_describe(&self, _: bool) -> String {
+        rust_list(self.iter())
+    }
+}
+
+/// Priority 3: a [`RustContainer`]. The receiver `&mut &Describe<T>` matches at the mutable
+/// autoref step (the receiver expression is a temporary, so it may be borrowed mutably).
+pub trait DescribeContainer {
+    /// The Swift format of the container, with its values' `Debug` form.
+    fn ts_describe(&mut self) -> String;
+}
+impl<T: RustContainer + ?Sized> DescribeContainer for &Describe<'_, T> {
+    fn ts_describe(&mut self) -> String {
+        self.0.ts_rust_describe(false)
+    }
+}
+
+/// Priority 4: `Debug`. The receiver `Describe<T>` (by value, it is `Copy`)
 /// matches only after one autoderef.
 pub trait DescribeDebug {
     /// The `Debug` rendering of the wrapped value.
@@ -640,8 +897,9 @@ impl<T: Debug + ?Sized> DescribeDebug for Describe<'_, T> {
 }
 
 /// Wrapper for the `debugPrint` hook: `(&::rustyswift_rt::DebugDescribe(&x)).ts_debug_describe()`.
-/// Autoref specialization picks `debugDescription` ([`SwiftDescription`]), then
-/// `Display`, then `Debug`, like [`Describe`].
+/// Autoref specialization picks `debugDescription` ([`SwiftDescription`]), then a
+/// [`RustContainer`], then `Debug`, then `Display`: Swift's `debugPrint` prefers
+/// `CustomDebugStringConvertible`, whose Rust counterpart is `Debug`.
 pub struct DebugDescribe<'a, T: ?Sized>(pub &'a T);
 
 impl<T: ?Sized> Clone for DebugDescribe<'_, T> {
@@ -661,24 +919,34 @@ impl<T: SwiftDescription + ?Sized> DebugDescribeSwift for DebugDescribe<'_, T> {
         self.0.debugDescription()
     }
 }
-/// Priority 2 of [`DebugDescribe`]: `Display`.
-pub trait DebugDescribeDisplay {
-    /// The `Display` rendering of the wrapped value.
+/// Priority 2 of [`DebugDescribe`]: a [`RustContainer`] (autoref step).
+pub trait DebugDescribeContainer {
+    /// The Swift format of the container, with its values' `Debug` form.
     fn ts_debug_describe(&self) -> String;
 }
-impl<T: Display + ?Sized> DebugDescribeDisplay for &DebugDescribe<'_, T> {
+impl<T: RustContainer + ?Sized> DebugDescribeContainer for &DebugDescribe<'_, T> {
     fn ts_debug_describe(&self) -> String {
-        self.0.to_string()
+        self.0.ts_rust_describe(true)
     }
 }
-/// Priority 3 of [`DebugDescribe`]: `Debug`.
+/// Priority 3 of [`DebugDescribe`]: `Debug` (mutable autoref step).
 pub trait DebugDescribeDebug {
     /// The `Debug` rendering of the wrapped value.
+    fn ts_debug_describe(&mut self) -> String;
+}
+impl<T: Debug + ?Sized> DebugDescribeDebug for &DebugDescribe<'_, T> {
+    fn ts_debug_describe(&mut self) -> String {
+        format!("{:?}", self.0)
+    }
+}
+/// Priority 4 of [`DebugDescribe`]: `Display` (by value, after one autoderef).
+pub trait DebugDescribeDisplay {
+    /// The `Display` rendering of the wrapped value.
     fn ts_debug_describe(self) -> String;
 }
-impl<T: Debug + ?Sized> DebugDescribeDebug for DebugDescribe<'_, T> {
+impl<T: Display + ?Sized> DebugDescribeDisplay for DebugDescribe<'_, T> {
     fn ts_debug_describe(self) -> String {
-        format!("{:?}", self.0)
+        self.0.to_string()
     }
 }
 

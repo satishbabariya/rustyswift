@@ -1,0 +1,21 @@
+Ann 7
+person 7
+Ann true true
+R2 false false
+draws [hi]
+label hi false false
+int 7 false false
+[hi]
+kid Bo
+true false
+true false
+false true
+false true
+false true
+dog
+derived s base 2 base 3 none
+["s", "-", "-"]
+1
+s 1
+opt derived s
+true false

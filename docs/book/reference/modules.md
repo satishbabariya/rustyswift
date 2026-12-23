@@ -93,34 +93,71 @@ RustySwift has Swift's four access levels, and each one is a Rust visibility:
 | `public` | every module that imports this one | `pub` |
 | `internal` (the default) | every file of this module | `pub(crate)` |
 | `fileprivate` | this file | private to the file's Rust module |
-| `private` | this file | private to the file's Rust module |
+| `private` | the enclosing declaration and its extensions in this file (a top-level `private` declaration: this file) | private to the file's Rust module, and checked by the compiler |
 
 In a module of several files, each file is lowered to its own (private) Rust module, and each one
 imports the names the other files declare without `private` or `fileprivate`. Two files may
 therefore each have a `private` constant, global variable, function or type with the same name,
 and each file uses its own; two internal declarations with the same name are an "invalid
-redeclaration". A one-file program is a single Rust module, so `private` has no
-effect there.
+redeclaration".
 
-As in Swift, `private` on a member is file-wide, not limited to the type's declaration (Swift's
-`private` also admits extensions in the same file), and `private(set)` is accepted and ignored.
+A `private` member is Swift's (SE-0169): it is visible in the declaration of its type, in the
+types nested in it, and in the extensions of the type in the same file, and nowhere else, even in
+the same file. A superclass's private members are not visible in a subclass, nor a protocol
+extension's in a conforming type. A struct with a private stored property has a private
+memberwise initializer (the one without arguments, when every property has a default, is not).
+`fileprivate` makes a member visible in the whole file.
+`private(set)` is accepted and does not restrict the setter.
+
+```swift,fail
+struct Counter {
+    private var count = 0
+    struct Report {
+        func text(_ c: Counter) -> String { "count \(c.count)" }  // a nested type: visible
+    }
+}
+
+extension Counter {
+    mutating func bump() { count += 1 }  // an extension in the same file: visible
+}
+
+func peek(_ c: Counter) -> Int {
+    c.count
+}
+```
+
+```error
+'count' is inaccessible due to 'private' protection level
+a `private` member is visible only in the declaration of `Counter` and its extensions in the same file; use `fileprivate` for the whole file
+```
+
+Across files, a declaration that is `private` or `fileprivate` is not visible at all:
 
 ```swift,fail
 // file: main.swift
 let v = Vault()
 print(v.code)
-print(secret())
 
 // file: vault.swift
 struct Vault {
-    private var code = 1234
+    fileprivate var code = 1234
 }
+```
 
+```error
+'code' is inaccessible due to 'fileprivate' protection level
+a `fileprivate` member of `Vault` is visible only in the file that declares it
+```
+
+```swift,fail
+// file: main.swift
+print(secret())
+
+// file: vault.swift
 fileprivate func secret() -> Int { 42 }
 ```
 
 ```error
-property `code` of `Vault` is inaccessible due to its protection level
 cannot find function `secret` in this scope
 `secret` exists but is inaccessible due to its protection level
 ```
@@ -244,8 +281,12 @@ for p in borrow pets {
   'Dog' outside of its defining module", "overriding non-open instance method outside of its
   defining module".
 - A client can override a library's `open` `async` method, and the library's own calls reach
-  the override (`tests/modules/packages/CopiersApp`). It cannot override a library's generic
-  method yet: the library dispatches those among the classes it was compiled with.
+  the override (`tests/modules/packages/CopiersApp`). It can override an `open` generic method
+  too when each of the method's type parameters is constrained by one protocol,
+  `CustomStringConvertible` or one of the library's whose `any P` exists, and is only the type of
+  parameters passed by value (`func tag<L: Labeled>(_ l: L, times: Int) -> String`). Other generic
+  methods cannot be overridden from another module yet: the library dispatches those among the
+  classes it was compiled with, and the error says which part of the signature is the problem.
 - The client compiles the library's classes from its interface with the same rules the library
   used (inherited initializers, subscripts and overridable properties), so both agree on the Rust
   names. Changing a class from `public` to `open` changes its Rust type, like any interface
@@ -278,11 +319,21 @@ Json = { git = "https://github.com/acme/json.git", tag = "v1.2.0" }   # or branc
 
 [rust]
 deps = "rust-deps"      # a Cargo package whose [dependencies] the module can import
+
+[async]
+threads = 4             # run tasks on 4 worker threads (or "auto": one per CPU)
 ```
 
 `[rust] deps` is the `--deps` flag of [Rust interop](rust-interop.md#using-rust-crates): the
 Cargo package's crates are built with RustySwift's toolchain and can be imported (`import serde`).
-The manifest is a small subset of TOML: sections, strings and one-line inline tables.
+
+`[async] threads` is the `--threads` flag of [Concurrency](concurrency.md#running-tasks-on-several-threads):
+the program's tasks run on the threaded executor. It is the root package's setting: every module
+of the build, its dependencies included, is compiled for that executor, since they link one
+runtime. `rustyswift build|run|test --threads N` overrides it. Without it, tasks run on the
+default single-threaded executor.
+
+The manifest is a small subset of TOML: sections, strings, numbers and one-line inline tables.
 
 In a package directory (or below one):
 
@@ -299,7 +350,9 @@ files change.
 Dependencies that do not depend on each other compile in parallel, up to one per CPU core
 (`RUSTYSWIFT_JOBS=<n>` sets the number). A debug build is incremental, as with Cargo: rustc keeps
 its work in `.build/debug/incremental/`, so a rebuild after a small change reuses most of the
-previous one. A `--release` build is not incremental.
+previous one, and splits each module into 32 codegen units (rather than rustc's 256 for an
+incremental build), which makes a clean build of a large module faster at no cost to a rebuild.
+A `--release` build is not incremental and keeps rustc's defaults.
 
 ### Several modules in one package
 
@@ -357,8 +410,6 @@ library's declaration (`tests/modules/packages/UnitsApp`).
 
 ## What is not there yet
 
-- A `private` member declared in an extension in another file than its type is lowered into the
-  type's `impl`, so it is visible in both files (looser than Swift).
 - Public extensions of types from other crates (`extension Int { public func … }`) are not
   exported, and a class's stored properties are exported with the class.
 - The interface is the source of the public declarations, bodies included. There is no binary

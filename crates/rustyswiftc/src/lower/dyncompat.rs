@@ -86,6 +86,10 @@ fn erasure(f: &r::Fn, allow_async: bool) -> Option<Result<Erasure, ()>> {
     let impl_ty = |t: &r::Ty| matches!(t.kind, r::TyKind::ImplTrait(..)) || matches!(&t.kind, r::TyKind::Ref(_, m, _) if matches!(m.kind, r::TyKind::ImplTrait(..)));
     let ret_impl = matches!(&f.sig.decl.output, r::FnRetTy::Ty(t) if impl_ty(t));
     let is_async = f.sig.header.coroutine_marker.is_some();
+    // (a type member of an `any P` protocol, `where Self: Sized`, is not in the vtable: `exist_meta.rs`)
+    if !f.sig.decl.inputs.first().is_some_and(|p| p.is_self()) && f.generics.where_clause.predicates.iter().any(|w| matches!(&w.kind, r::WherePredicateKind::BoundPredicate(b) if pprust::ty_to_string(&b.bounded_ty) == "Self")) {
+        return None;
+    }
     if !is_async && !f.sig.decl.inputs.iter().any(|p| impl_ty(&p.ty)) && !ret_impl {
         return None;
     }
@@ -383,6 +387,23 @@ impl Lcx<'_> {
         if need.is_empty() && erased.is_empty() {
             return;
         }
+        // the methods each trait's impls define (a generic default no impl overrides can move to
+        // the extension trait whole)
+        let mut implemented: HashMap<String, HashSet<String>> = HashMap::default();
+        for it in items.iter() {
+            if let r::ItemKind::Impl(im) = &it.kind
+                && let Some(tr) = &im.of_trait
+                && let Some(tn) = tr.trait_ref.path.segments.last()
+            {
+                let e = implemented.entry(tn.ident.name.to_string()).or_default();
+                e.extend(im.items.iter().filter_map(|a| match &a.kind {
+                    r::AssocItemKind::Fn(f) => Some(f.ident.name.to_string()),
+                    _ => None,
+                }));
+            }
+        }
+        // trait → its generic defaults moved to the extension trait
+        let mut moved: HashMap<String, HashSet<String>> = HashMap::default();
         let mut new_items: Vec<Box<r::Item>> = vec![];
         for it in items.iter_mut() {
             let r::ItemKind::Trait(t) = &mut it.kind else { continue };
@@ -399,6 +420,25 @@ impl Lcx<'_> {
                     kept.push(a);
                     continue;
                 };
+                // a protocol extension's generic member (`func encode<T: Serializable>(value: T)`),
+                // which no conformer implements: the extension trait's, whole, so `dyn T` has it
+                // too (a generic method is not in a vtable)
+                if !tname.ends_with("__Class")
+                    && used.contains(&tname)
+                    && f.body.is_some()
+                    && f.sig.header.coroutine_marker.is_none()
+                    && f.generics.params.iter().any(|g| matches!(g.kind, r::GenericParamKind::Type { .. }))
+                    && f.sig.decl.inputs.first().is_some_and(|p| p.is_self())
+                    && !f.generics.where_clause.predicates.iter().any(|w| matches!(&w.kind, r::WherePredicateKind::BoundPredicate(b) if pprust::ty_to_string(&b.bounded_ty) == "Self"))
+                    && !implemented.get(&tname).is_some_and(|ms| ms.contains(f.ident.name.as_str()))
+                {
+                    let mut sig = (**f).clone();
+                    sig.body = None;
+                    sigs.push(fn_text(&a, sig, true));
+                    fwd.push(fn_text(&a, (**f).clone(), false));
+                    moved.entry(tname.clone()).or_default().insert(f.ident.name.to_string());
+                    continue;
+                }
                 // (a class hierarchy's `async` methods have their own boxed-future slots, `hier.rs`)
                 match erasure(f, !tname.ends_with("__Class")) {
                     Some(Ok((params, ret, future))) => {
@@ -450,7 +490,8 @@ impl Lcx<'_> {
             }
             new_items.extend(parsed);
         }
-        if erased.is_empty() {
+        if erased.is_empty() && moved.is_empty() {
+            items.extend(new_items);
             return;
         }
         // the impls
@@ -466,7 +507,10 @@ impl Lcx<'_> {
                 a.kind = r::AssocItemKind::Fn(g);
             }
         }
-        let names: HashMap<String, HashSet<String>> = erased.iter().map(|(t, ms)| (t.clone(), ms.keys().cloned().collect())).collect();
+        let mut names: HashMap<String, HashSet<String>> = erased.iter().map(|(t, ms)| (t.clone(), ms.keys().cloned().collect())).collect();
+        for (t, ms) in moved {
+            names.entry(t).or_default().extend(ms);
+        }
         let mut paths = ExtPaths(&names);
         for it in items.iter_mut() {
             paths.visit_item(it);

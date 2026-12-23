@@ -5,6 +5,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lints]
+workspace = true
+
 [lib]
 name = "rustyswift_rt"
 crate-type = ["rlib"]
+
+[features]
+# The threaded executor (`task::mt`, `--threads N`); off by default.
+mt = []

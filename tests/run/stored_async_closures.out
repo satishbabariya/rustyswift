@@ -1,0 +1,15 @@
+12 20 42
+3
+caught failed("negative -1")
+13 3 hi
+1 2 3
+11 20
+a alpha
+b beta
+ok done
+bad failed: failed("bad")
+8
+done with 3
+3
+50
+40 20

@@ -1,0 +1,37 @@
+== pages (12)
+/                depth 0  Home       120 words
+/about           depth 1  About us   340 words
+/blog            depth 1  Blog       60 words
+/blog/1          depth 2  Hello      800 words
+/blog/2          depth 2  Actors     1250 words
+/blog/3          depth 2  Drafts     10 words
+/shop            depth 1  Shop       200 words
+/shop/cart       depth 2  Cart       30 words
+/shop/checkout   depth 3  Checkout   25 words
+/team            depth 2  Team       90 words
+/team/ana        depth 3  Ana        45 words
+/team/bo         depth 3  Bo         51 words
+== failures
+/private: 403 /private
+== events
+failed 1
+fetched 12
+queued 13
+depth 0: 1 fetched
+depth 1: 3 fetched
+depth 2: 5 fetched
+depth 3: 3 fetched
+== stats
+total words: 3021
+longest: Actors 1250
+most linked: /blog <- 3
+most linked: /team <- 3
+most linked: / <- 2
+== limited crawl
+pages: ["/", "/about", "/blog"]
+skipped by limit: 1
+== cancelled crawl
+cancelled: true pages: 0
+== retry
+fetched /flaky#3 after 3 attempts
+gave up: timeout /never after 2 attempts

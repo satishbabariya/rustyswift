@@ -14,6 +14,10 @@
 //! requirement's name is reported with a Swift-worded error (a witness is found by name), as are
 //! two declarations with the same signature.
 //!
+//! Functions with one signature and different result types (`func value() -> Int` and
+//! `func value() -> String`) overload each other too: only they hash their result type into the
+//! name as well, and a call is resolved by the type its context expects (`Candidate::ret`).
+//!
 //! Initializers (#326) are overloaded the same way: `InitDecl::rust_base` becomes `init_ts` and
 //! the hash, and a construction is resolved like a call (`overload_set`'s constructor callees).
 
@@ -32,6 +36,9 @@ pub struct Candidate {
     pub shape: Vec<(Option<String>, bool, bool)>,
     /// the function's own generic parameters, with the protocols each is constrained to
     pub generics: Vec<(String, Vec<String>)>,
+    /// the result type of a function overloaded by its result type only (`func value() -> Int`
+    /// and `func value() -> String`), which the call's context chooses; `None` otherwise
+    pub ret: Option<Type>,
 }
 
 /// (owner type, or `None` at the top level; static; base name; argument labels) → the set.
@@ -161,7 +168,18 @@ fn candidate_of(name: String, params: &[Param], generics: &Generics) -> Candidat
                 (g.name.name.clone(), ps)
             })
             .collect(),
+        ret: None,
     }
+}
+
+/// A function's result type as text (`()` for none), for telling overloads apart by it.
+fn ret_text(f: &FuncDecl) -> String {
+    f.ret.as_ref().map_or_else(|| "()".to_string(), type_text)
+}
+
+/// The result type of `f` (`Void` for none).
+fn ret_type(f: &FuncDecl) -> Type {
+    f.ret.clone().unwrap_or_else(|| crate::index::named_type("Void"))
 }
 
 /// The arguments each parameter takes, by argument labels: a defaulted parameter may be left
@@ -221,6 +239,8 @@ fn scopes(file: &mut File) -> Vec<(Option<String>, &mut Vec<Item>)> {
     // the top level is handled through `file.items` directly by the caller; here the types
     let mut rest = vec![];
     for it in top {
+        // (an `extension Substring` is an `extension String` by now, `main.rs`, and a scope of its own)
+        let text = crate::index::text_extension_owner(it, "String").filter(|o| o != "String");
         match &mut it.kind {
             ItemKind::Struct(s) | ItemKind::Class(s) => rest.push((Some(s.name.name.clone()), &mut s.members)),
             ItemKind::Enum(e) => rest.push((Some(e.name.name.clone()), &mut e.members)),
@@ -230,7 +250,7 @@ fn scopes(file: &mut File) -> Vec<(Option<String>, &mut Vec<Item>)> {
                 {
                     // `extension Array where Element == Int` and `… == String` are separate
                     // scopes: their members are for different types (#304)
-                    let mut owner = segs[0].name.name.clone();
+                    let mut owner = text.unwrap_or_else(|| segs[0].name.name.clone());
                     for r in &x.where_clause {
                         if let Requirement::SameType(a, b) = r {
                             owner.push_str(&format!(" {} == {}", type_text(a), type_text(b)));
@@ -294,10 +314,8 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
             }
         };
         visit(0, &None, &file.items);
-        let mut n = 1;
-        for (owner, members) in scopes(file) {
+        for (n, (owner, members)) in (1..).zip(scopes(file)) {
             visit(n, &owner, members);
-            n += 1;
         }
     }
     // initializers overloaded by parameter type (#326): one type's inits with one label list (or
@@ -469,10 +487,17 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
             continue;
         }
         let shown = signature(&key.2, &key.3);
+        // functions with one signature are overloads by result type when their results differ
+        // (`func value() -> Int` and `func value() -> String`): their names also hash the result
         let mut seen: HashMap<String, Span> = HashMap::default();
+        let mut by_ret: HashSet<String> = HashSet::default();
         let mut dup = false;
         for (s, i, sp) in fs {
-            if let Some(prev) = seen.insert(infos[&(*s, *i)].1.clone(), *sp) {
+            let (_, sig, f) = &infos[&(*s, *i)];
+            if fs.iter().any(|(s2, i2, _)| (s2, i2) != (s, i) && infos[&(*s2, *i2)].1 == *sig && ret_text(&infos[&(*s2, *i2)].2) != ret_text(f)) {
+                by_ret.insert(sig.clone());
+            }
+            if let Some(prev) = seen.insert(format!("{sig} -> {}", ret_text(f)), *sp) {
                 diags.push(Diagnostic::error(*sp, format!("invalid redeclaration of `{shown}`")).with_label(prev, format!("`{shown}` previously declared here")));
                 dup = true;
             }
@@ -488,9 +513,13 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
         let mut cands = vec![];
         for (s, i, _) in fs {
             let (_, sig, f) = &infos[&(*s, *i)];
-            let name = format!("{}_ts{:08x}", key.2, fnv(sig));
+            let by_ret = by_ret.contains(sig);
+            let name = if by_ret { format!("{}_ts{:08x}", key.2, fnv(&format!("{sig} -> {}", ret_text(f)))) } else { format!("{}_ts{:08x}", key.2, fnv(sig)) };
             renames.insert((*s, *i), name.clone());
             let mut c = candidate(name, f);
+            if by_ret {
+                c.ret = Some(ret_type(f));
+            }
             // `static func of(_ x: T)` in `Stack<T>`: `T` is the type's (#317)
             if let Some(gs) = key.0.as_ref().and_then(|o| type_generics.get(o)) {
                 for g in gs {
@@ -514,10 +543,8 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
         }
     };
     apply(0, &mut file.items);
-    let mut n = 1;
-    for (_, members) in scopes(file) {
+    for (n, (_, members)) in (1..).zip(scopes(file)) {
         apply(n, members);
-        n += 1;
     }
     for (n, (_, members)) in scopes(file).into_iter().enumerate() {
         for (i, m) in members.iter_mut().enumerate() {

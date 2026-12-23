@@ -1,0 +1,49 @@
+== tokens
+keyword(let)@1 ident(sq)@1 op(=)@1 keyword(fn)@1 (@1 ident(x)@1 )@1 op(->)@1 ident(x)@1 op(*)@1 ident(x)@1 ;@1 ident(sq)@2 (@2 number(3.5)@2 )@2 op(++)@2 string("!")@2 <eof>@2
+== syntax trees
+1 + 2 * 3 - 4 => (- (+ 1 (* 2 3)) 4)
+-x * (y + 1) <= 10 and not done => (and (<= (* (- x) (+ y 1)) 10) (not done))
+fn(a, b) -> if a < b then a else b => (fn [a b] (if (< a b) a b))
+f(1)(2, g(3)) => (call (call f 1) 2 (call g 3))
+{ let t = 1; t + 1 } => {let t = 1; (+ t 1)}
+== arithmetic
+9 5 14 3.5 1
+-6.5 45
+== recursion
+fact(10) = 3628800
+fib(15) = 610
+=> <fn fact/1>
+== closures
+c1: 3 c2: 1
+15 2
+== higher-order
+[1, 4, 9, 16, 25, 36, 49, 64, 81, 100]
+[3, 6, 9]
+sum 55
+3 ["2", "3"]
+== strings and lists
+hello, world! 9
+[1, "two", true, nil, [3], 4]
+number string nil function function list
+true true true false
+== scopes
+shadow 5 x 1
+101 101
+yes fallback 0 nil
+== errors
+runtime: undefined variable 'undefinedName'
+runtime: cannot apply '*' to string and number
+runtime: f takes 2 arguments, got 1
+runtime: len takes 1 argument, got 2
+runtime: division by zero
+runtime: call depth exceeded 64
+runtime: a number is not callable
+runtime: error: boom (printed ["before"])
+lex error on line 1: unterminated string
+parse error on line 1: expected a name after 'let'
+lex error on line 1: unexpected character '$'
+parse error on line 1: expected 'else'
+runtime: undefined variable 'nope'
+== globals
+a add5 adder b c1 c2 compose cons error f fact fib filter fold greet head inc len list loop makeCounter map nums print range setOuter shadow str tail type x
+calls: 2320

@@ -1,0 +1,21 @@
+plain 1
+plain 2
+plain 3
+even 2
+even 4
+even 6
+even 8
+even 10
+#1
+#2
+#3
+cm 30
+cm 60
+prefix 1
+prefix 2
+drop 4
+drop 5
+pw 1
+pw 2
+10 5 true
+[6, 12, 18]

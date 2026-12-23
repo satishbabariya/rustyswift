@@ -1,0 +1,10 @@
+defer a
+3 4 2 3
+defer b
+caught notFound("b")
+Optional(3)
+nil
+2
+bye a
+bye z
+1 -1

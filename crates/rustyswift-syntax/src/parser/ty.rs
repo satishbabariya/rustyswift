@@ -38,7 +38,37 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type_inner(&mut self) -> Type {
+        // `@Sendable () async -> Int` is recorded on the function type (`Effects::sendable`).
+        // `@MainActor () -> Void`, `@DB () -> Void`: the function type's
+        // global actor, checked where a value of it is called (rustyswiftc's `isolation.rs`)
+        let mut global_actor = None;
+        let mut sendable = false;
+        while self.at(&TokenKind::At)
+            && let Some(name) = self.nth(1).ident_name().map(str::to_string)
+            && (name == "Sendable"
+                || name == "MainActor"
+                || name.starts_with(|c: char| c.is_ascii_uppercase()) && matches!(self.nth(2).kind, TokenKind::LParen | TokenKind::At))
+        {
+            self.bump();
+            self.bump();
+            if name == "Sendable" {
+                sendable = true;
+            } else {
+                global_actor = Some(name);
+                self.actor_fn_types = true;
+            }
+        }
         let first = self.parse_type_postfix();
+        let mut first = match (global_actor, first) {
+            (Some(a), Type { kind: TypeKind::Function { params, mut effects, ret }, span }) => {
+                effects.global_actor = Some(a);
+                Type { kind: TypeKind::Function { params, effects, ret }, span }
+            }
+            (_, t) => t,
+        };
+        if sendable {
+            mark_sendable(&mut first);
+        }
         let lo = first.span;
         if !self.at_op(Op::Amp) {
             return self.maybe_unparenthesized_fn(first);
@@ -172,7 +202,13 @@ impl<'a> Parser<'a> {
     }
 
     /// In type context `<` after a name always starts generic arguments.
-    fn parse_type_generic_args_opt(&mut self) -> Vec<Type> {
+    /// The type a result builder attribute names, after its `@`: `HTMLBuilder`,
+    /// `ArrayBuilder<Int>`, `HTML.Builder`.
+    pub(crate) fn parse_builder_attr_type(&mut self) -> Type {
+        self.parse_type_simple()
+    }
+
+    pub(crate) fn parse_type_generic_args_opt(&mut self) -> Vec<Type> {
         if !self.at_op(Op::Lt) {
             return vec![];
         }
@@ -232,14 +268,18 @@ impl<'a> Parser<'a> {
             }
             labels.push(label);
             let mode_tok = self.tok().clone();
-            let mode = self.parse_param_mode();
+            let (mode, sendable) = self.parse_param_mode_sendable();
             if !matches!(mode, ParamMode::Owned | ParamMode::Inout | ParamMode::Borrowing) {
                 self.error(
                     mode_tok.span,
                     format!("`{}` in function types is not supported in rustyswift", self.token_text(&mode_tok)),
                 );
             }
-            let t = self.parse_type();
+            self.eat_sending();
+            let mut t = self.parse_type();
+            if sendable {
+                mark_sendable(&mut t);
+            }
             // `(inout T) -> Void`: the parameter type `inout<T>`, a `&mut T` (`crate::ast::INOUT_TYPE`);
             // `(borrowing T) -> Bool`: `borrowing<T>`, a `&T` (`crate::ast::BORROWING_TYPE`)
             let wrapper = match mode {
@@ -277,6 +317,7 @@ impl<'a> Parser<'a> {
             let effects = self.parse_effects();
             let ret = if self.check_op(Op::Arrow) {
                 self.bump();
+                self.eat_sending();
                 self.parse_type()
             } else {
                 self.error_expected();
@@ -302,5 +343,12 @@ impl<'a> Parser<'a> {
             labels.clear();
         }
         Type { kind: TypeKind::Tuple(elems, labels), span: paren_span }
+    }
+}
+
+/// `@Sendable` written before a function type: set `Effects::sendable` on it.
+pub(crate) fn mark_sendable(t: &mut Type) {
+    if let TypeKind::Function { effects, .. } = &mut t.kind {
+        effects.sendable = true;
     }
 }

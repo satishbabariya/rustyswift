@@ -1,0 +1,6 @@
+# An interpreter for a tiny functional language: a lexer, a recursive-descent parser to an AST
+# of indirect enums, lexical scopes as a chain of environment classes, first-class closures,
+# recursion and errors.
+[package]
+name = "funlang"
+type = "bin"

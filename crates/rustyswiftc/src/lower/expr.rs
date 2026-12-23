@@ -15,6 +15,36 @@ use crate::rb::PExpr;
 /// The error slot of a call with a throwing closure (`try_closure_shape`).
 const TRY_SLOT: &str = "__ts_try";
 
+/// The `try_closures` mark of a throwing closure passed to an algorithm's throwing twin
+/// (`rethrows_twin`): lowered as a throwing closure, with no adapter.
+const RETHROWS_SHAPE: &str = "rethrows";
+
+/// The standard library's `rethrows` algorithms that have a throwing twin in the core
+/// (`stdlib/Rethrows.swift`, `ts_rethrows_<name>`): the name, the labels of the arguments (the
+/// closure's may also be a trailing closure's, unlabeled), and which argument is the closure.
+const RETHROWS_TWINS: &[(&str, &[Option<&str>], usize)] = &[
+    ("sorted", &[Some("by")], 0),
+    ("sort", &[Some("by")], 0),
+    ("min", &[Some("by")], 0),
+    ("max", &[Some("by")], 0),
+    ("reduce", &[None, None], 1),
+    ("reduce", &[Some("into"), None], 1),
+    ("count", &[Some("where")], 0),
+    ("flatMap", &[None], 0),
+    ("drop", &[Some("while")], 0),
+    ("prefix", &[Some("while")], 0),
+    ("split", &[Some("whereSeparator")], 0),
+    ("split", &[Some("maxSplits"), Some("whereSeparator")], 1),
+    ("split", &[Some("omittingEmptySubsequences"), Some("whereSeparator")], 1),
+    ("split", &[Some("maxSplits"), Some("omittingEmptySubsequences"), Some("whereSeparator")], 2),
+    ("last", &[Some("where")], 0),
+    ("lastIndex", &[Some("where")], 0),
+    ("elementsEqual", &[None, Some("by")], 1),
+    ("starts", &[Some("with"), Some("by")], 1),
+    ("lexicographicallyPrecedes", &[None, Some("by")], 1),
+    ("partition", &[Some("by")], 0),
+];
+
 /// Swift method names that collide with inherent Rust std methods of a different shape.
 /// Filled from the runtime crate's rename table.
 pub const METHOD_RENAMES: &[(&str, &str)] = &[
@@ -82,6 +112,23 @@ const ELEMENT_CLOSURE_METHODS: &[&str] = &[
 
 /// The parameter types of a closure passed to the standard-library method `base` of an Array
 /// whose element type is `e` (see `Lcx::closure_param_hint`).
+/// A closure with one parameter: one written, or `$0` and no other `$n` (in nested closures too).
+fn closure_takes_one(c: &Closure) -> bool {
+    match &c.params {
+        Some(ps) => ps.len() == 1,
+        None => {
+            let (mut zero, mut other) = (false, false);
+            super::class::walk_block(&c.body, &mut |x| {
+                if let ExprKind::Dollar(n, _) = &x.kind {
+                    if *n == 0 { zero = true } else { other = true }
+                }
+                true
+            });
+            zero && !other
+        }
+    }
+}
+
 fn class_elem_closure_params(base: &str, e: &Type) -> Vec<Option<Type>> {
     match base {
         "sorted" | "sort" | "min" | "max" => vec![Some(e.clone()), Some(e.clone())],
@@ -124,6 +171,12 @@ impl<'a> Lcx<'a> {
     }
 
     /// Lower a value for an `impl Fn` slot (parameter, return value): closures stay unboxed.
+    /// Is `t` an `async` function type? Outside a parameter list one is always stored as a
+    /// shared closure, `Rc<dyn Fn(A) -> AsyncFnFuture<R>>` (`ty.rs`), never as `impl AsyncFn`.
+    pub fn is_async_fn_type(&self, t: &Type) -> bool {
+        matches!(&self.norm_cow(t).kind, TypeKind::Function { effects, .. } if effects.is_async)
+    }
+
     pub fn expr_unboxed(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
         self.unboxed_fn = true;
         let v = self.expr_with(e, expected);
@@ -244,6 +297,30 @@ impl<'a> Lcx<'a> {
 
     /// `ts_sum` when the program's extension of a standard type or protocol declares a method
     /// `sum` (mangled), which Rust would otherwise resolve to a std method (#347).
+    /// The lowered name of the text-type extension member `mangled` (base name `base`) that Swift
+    /// calls on `recv`, when several text types' extensions declare it (`super::text_ext_pick`).
+    pub fn text_ext_member(&self, recv: &Expr, base: &str, mangled: &str) -> Option<String> {
+        if super::text_ext_owners(self.ix, base, mangled).len() < 2 {
+            return None;
+        }
+        // (`self` in an `extension Substring` is a Substring; in an `extension StringProtocol`, the
+        // protocol's member is the one it calls)
+        let own = self.foreign_ext_depth == Some(self.self_types.len()) && matches!(recv.kind, ExprKind::SelfValue);
+        let t = if own && !self.foreign_ext_text.is_empty() {
+            return super::text_ext_pick(self.ix, &self.foreign_ext_text.clone(), base, mangled);
+        } else if matches!(recv.kind, ExprKind::Str(_)) { "String" } else {
+            let ty = self.type_of(recv)?;
+            if self.is_type_named(&ty, "Substring") {
+                "Substring"
+            } else if self.is_type_named(&ty, "String") {
+                "String"
+            } else {
+                return None;
+            }
+        };
+        super::text_ext_pick(self.ix, t, base, mangled)
+    }
+
     pub fn foreign_ext_member(&self, mangled: &str) -> Option<String> {
         if !super::STD_METHOD_NAMES.contains(&mangled) {
             return None;
@@ -383,8 +460,22 @@ impl<'a> Lcx<'a> {
     }
 
     pub fn expr_with(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        self.check_private(e);
         let outer = self.copied.take();
+        let mark = self.self_cast.len();
         let v = self.depth_guarded(e, |l| l.expr_with_unguarded(e, expected));
+        let cast_inside = self.self_cast[mark..].contains(&e.span);
+        self.self_cast.truncate(mark);
+        let v = if cast_inside {
+            self.self_cast.push(e.span);
+            v
+        } else {
+            let (v, cast) = self.covariant_self_result(e, v);
+            if cast {
+                self.self_cast.push(e.span);
+            }
+            v
+        };
         // the lowering of `e` lowered `e` itself again, and copied it there (`Promote::new(x.clone())`)
         let copied_inside = self.copied == Some(e.span);
         self.copied = outer;
@@ -424,12 +515,104 @@ impl<'a> Lcx<'a> {
     }
 
     fn expr_with_unguarded(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        if let Some(v) = self.expr_hooks_early(e, expected) {
+            return v;
+        }
+        self.check_actor_access(e);
+        self.check_global_isolation(e);
+        self.record_send(e);
+        // `super.m(…)`, `super.p` (`hier.rs`)
+        if let Some(v) = self.super_member(e, expected) {
+            return v;
+        }
+        let unboxed = std::mem::take(&mut self.unboxed_fn);
+        let sp = self.sp(e.span);
+        let norm = expected.map(|t| self.norm_ty(t));
+        let expected = norm.as_ref();
+        if let Some(v) = self.expr_hooks_late(e, expected, unboxed, sp) {
+            return v;
+        }
+        self.expr_kind(e, expected, unboxed, sp)
+    }
+
+    /// Split out of `expr_with_unguarded` to keep that function's stack frame small: it is on the
+    /// recursion of nested expressions, and a debug build gives every local of a function its own slot.
+    #[inline(never)]
+    fn expr_hooks_early(&mut self, e: &Expr, expected: Option<&Type>) -> Option<PExpr> {
+        // `C.self` for a generic `T.Type` of a class without subclasses: `T` is the class's
+        // reference (`Metatype<Rc<C>>`), the type that conforms to the generic's protocols
+        if let Some(v) = self.class_metatype_arg(e, expected) {
+            return Some(v);
+        }
+        // `value() + 1` with `value` overloaded by result type (`overload.rs`)
+        if let Some(b) = self.disambiguate_by_operand(e, expected) {
+            return Some(self.expr_with_unguarded(&b, expected));
+        }
+        // `any P.Type` (`exist_meta.rs`): `S.self` as one, and its members
+        if !self.existential_protos.is_empty() {
+            if let Some(v) = self.existential_meta_coerce(e, expected) {
+                return Some(v);
+            }
+            if let Some(v) = self.existential_meta_member(e, expected) {
+                return Some(v);
+            }
+            if let Some(v) = self.existential_self_static(e) {
+                return Some(v);
+            }
+        }
+        // `s.kind` with a static `kind`: Swift's error
+        if (!self.ix.protocols.is_empty() || !self.ix.structs.is_empty() || !self.ix.enums.is_empty())
+            && let Some(d) = self.static_member_on_instance(e) {
+                self.diags.push(d);
+                return Some(self.rb.err_expr(self.sp(e.span)));
+            }
+        // `t.make()` on a metatype value `t: T.Type`: `T.make()`
+        if let Some(r) = self.metatype_value_member(e) {
+            // (`{ let _ = &t; T.make() }`: `t` is still used)
+            let base = match &e.kind {
+                ExprKind::Call(c, _) => match &c.kind {
+                    ExprKind::Member(b, _) => b,
+                    _ => unreachable!(),
+                },
+                ExprKind::Member(b, _) => b,
+                _ => unreachable!(),
+            };
+            let sp = self.sp(e.span);
+            let v = if is_place_like(base) { self.place(base, false) } else { self.expr(base) };
+            let st = self.rb.local(self.rb.pat_wild(sp), None, Some(self.rb.addr_of(false, v, sp)), None, sp);
+            let r = self.expr_with_unguarded(&r, expected);
+            return Some(self.rb.block_expr(self.rb.block(thin_vec![st, self.rb.tail(r)], sp), None));
+        }
+        // threaded mode: an awaited call or access isolated to a global actor runs on the main
+        // thread (`isolation.rs`, `global_actor_hop`)
+        if self.threads.is_some() && self.hop_spans.insert((e.span.lo, e.span.hi)) {
+            let hop = self.global_actor_hop(e);
+            let v = self.expr_with_unguarded(e, expected);
+            self.hop_spans.remove(&(e.span.lo, e.span.hi));
+            if let Some((actor, is_async)) = hop {
+                let sp = self.sp(e.span);
+                return Some(self.on_global_actor(&actor, is_async, v, sp));
+            }
+            return Some(v);
+        }
+        // threaded mode: an awaited synchronous access to an actor's state takes the actor's
+        // turn (`actor.rs`)
+        if self.threads.is_some()
+            && let Some(v) = self.with_actor_turn(e, expected)
+        {
+            return Some(v);
+        }
+        // `W(wrappedValue: "zz")` where a `W<String?>` is expected: the type arguments come from
+        // the context, as in `W<String?>(wrappedValue: "zz")`, so the argument is promoted
+        if let Some(call) = self.construction_from_context(e, expected) {
+            return Some(self.expr_with_unguarded(&call, expected));
+        }
         // `a <> b` with a static operator function: `V.__op_lt_gt(a, b)`
         if let Some(call) = self.operator_member_call(e) {
-            return self.expr_with_unguarded(&call, expected);
+            return Some(self.expr_with_unguarded(&call, expected));
         }
         if let Some(call) = self.operator_inout_args(e) {
-            return self.expr_with_unguarded(&call, expected);
+            return Some(self.expr_with_unguarded(&call, expected));
         }
         // `String.init` (`Character.init`, `Array.init`…) as a function value: `{ String($0) }`
         if let ExprKind::Member(base, name) = &e.kind
@@ -443,13 +626,16 @@ impl<'a> Lcx<'a> {
             let d = Expr { kind: ExprKind::Dollar(0, sp), span: sp };
             let call = Expr { kind: ExprKind::Call(base.clone(), vec![Arg { label: None, value: d, span: sp }]), span: sp };
             let c = Closure {
+                key_path: None,
+                global_actor: None,
+                sendable: false,
                 captures: vec![],
                 params: None,
                 effects: Effects::default(),
                 ret: None,
                 body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp },
             };
-            return self.expr_with_unguarded(&Expr { kind: ExprKind::Closure(Box::new(c)), span: sp }, expected);
+            return Some(self.expr_with_unguarded(&Expr { kind: ExprKind::Closure(Box::new(c)), span: sp }, expected));
         }
         // a custom operator that no function implements
         if let ExprKind::Call(callee, _) = &e.kind
@@ -468,7 +654,7 @@ impl<'a> Lcx<'a> {
                 format!("no {kind}operator function `{op}` is declared"),
                 format!("declare it, as in `infix operator {op}` and `func {op} (lhs: T, rhs: T) -> T`, or put whitespace between operators that follow each other (`a + -b`)"),
             );
-            return self.rb.err_expr(self.sp(e.span));
+            return Some(self.rb.err_expr(self.sp(e.span)));
         }
         // a lifted nested function as a value (`return fib`): a closure that calls it with its
         // captures, `{ fib($0) }` (which owns them when it escapes)
@@ -479,43 +665,58 @@ impl<'a> Lcx<'a> {
         {
             let probe: Vec<Arg> = (0..arity).map(|_| Arg { label: None, value: Expr { kind: ExprKind::Nil, span: e.span }, span: e.span }).collect();
             if matches!(self.lifted_call(id, &probe), Some(super::lifted::LiftedCall::Call(..))) {
-                return self.expr_with_unguarded(&call_wrapper(e, arity), expected);
+                // stored as a Swift closure value (`Rc<dyn Fn>`) while it changes what it
+                // captures (an `FnMut`): shared through `ts_shared_fn<N>`, as a closure
+                // variable is (`let f: (Int) -> Int = { …; return fib }()`)
+                let mutates = self.fns.iter().rev().find_map(|f| f.lifted_fns.get(&id.name)).is_some_and(|l| l.caps.iter().any(|(_, m)| *m == ParamMode::Inout));
+                if mutates
+                    && !self.unboxed_fn
+                    && let Some(TypeKind::Function { params, effects, .. }) = expected.map(|t| self.norm_ty(t).kind)
+                    && !effects.is_async
+                    && !effects.sendable
+                    && params.len() <= 6
+                {
+                    self.closure_escaping = true;
+                    let v = self.expr_with_unguarded(&call_wrapper(e, arity), None);
+                    self.closure_escaping = false;
+                    let sp = self.sp(e.span);
+                    return Some(self.rb.call_global(&["rustyswift_rt", &format!("ts_shared_fn{}", params.len())], thin_vec![v], sp));
+                }
+                return Some(self.expr_with_unguarded(&call_wrapper(e, arity), expected));
             }
         }
         // a call of a function overloaded by parameter type: the overload its arguments choose (#266)
         if let ExprKind::Call(callee, args) = &e.kind
-            && let Some(r) = self.resolve_overload(callee, args, e.span)
+            && let Some(r) = self.resolve_overload(callee, args, e.span, expected)
         {
-            return match r {
+            return Some(match r {
                 Ok(call) => self.expr_with_unguarded(&call, expected),
                 Err(d) => {
                     self.diags.push(d);
                     let sp = self.sp(e.span);
                     self.rb.err_expr(sp)
                 }
-            };
+            });
         }
         if let ExprKind::Ident(id, _) = &e.kind
             && let Some(d) = self.overloaded_reference(id)
         {
             self.diags.push(d);
             let sp = self.sp(e.span);
-            return self.rb.err_expr(sp);
+            return Some(self.rb.err_expr(sp));
         }
-        self.check_actor_access(e);
-        // `super.m(…)`, `super.p` (`hier.rs`)
-        if let Some(v) = self.super_member(e, expected) {
-            return v;
-        }
-        let unboxed = std::mem::take(&mut self.unboxed_fn);
-        let sp = self.sp(e.span);
-        let norm = expected.map(|t| self.norm_ty(t));
-        let expected = norm.as_ref();
+        None
+    }
+
+    /// Split out of `expr_with_unguarded` to keep that function's stack frame small: it is on the
+    /// recursion of nested expressions, and a debug build gives every local of a function its own slot.
+    #[inline(never)]
+    fn expr_hooks_late(&mut self, e: &Expr, expected: Option<&Type>, unboxed: bool, sp: rustc_span::Span) -> Option<PExpr> {
         // `let m: Money = 5` with `Money: ExpressibleByIntegerLiteral`: `Money(integerLiteral: 5)`
         if let Some(t) = expected
             && let Some(call) = self.literal_init(e, t)
         {
-            return self.expr_with_unguarded(&call, expected);
+            return Some(self.expr_with_unguarded(&call, expected));
         }
         // `let y: Double? = Optional(2)`: the wrapped value typed as the expected payload
         if let Some(Type { kind: TypeKind::Optional(inner), .. }) = expected
@@ -528,28 +729,110 @@ impl<'a> Lcx<'a> {
         {
             let inner = (**inner).clone();
             let v = self.expr_with(&a.value, Some(&inner));
-            return self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp);
+            return Some(self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp));
         }
         if !matches!(e.kind, ExprKind::OptionalChain(_)) && chain_spine_has_optional(e) && !self.chain_tops.contains(&(e.span.lo, e.span.hi)) {
-            return self.optional_chain(e, sp);
+            return Some(self.optional_chain(e, sp));
         }
         if let ExprKind::Assign(_, l, _) = &e.kind
             && chain_spine_has_optional(l)
             && !self.chain_tops.contains(&(e.span.lo, e.span.hi))
         {
-            return self.optional_chain(e, sp);
+            return Some(self.optional_chain(e, sp));
         }
         // a change below a property with a setter: get, change, set (#366)
         if let Some(v) = self.writeback_mutation(e, expected) {
-            return v;
+            return Some(v);
+        }
+        // a key path as a value, `x[keyPath: kp]` (`key_path.rs`)
+        if let Some(v) = self.key_path_hook(e, expected) {
+            return Some(v);
         }
         if let Some(t) = expected
             && let Some(v) = self.class_upcast(e, t, sp)
         {
-            return v;
+            return Some(v);
+        }
+        // a sequence of values where one of `Any` is expected (`any Sequence`, `any Collection`,
+        // `any IteratorProtocol` erase their elements): each element boxed
+        if let Some(t) = expected
+            && let Some(v) = self.any_elements_coerce(e, t, sp)
+        {
+            return Some(v);
+        }
+        // a sequence where `any Sequence<T>` (an `AnySequence<T>`) is expected: `AnySequence::new(v)`;
+        // a collection that is not an Array where `any Collection<T>` (an Array) is: a copy of its
+        // elements, `ts_array(&v)` (`erased_std_sequence`)
+        if let Some(t) = expected
+            && !matches!(e.kind, ExprKind::Ternary(..))
+            && let Some(to_array) = match &self.norm_cow(t).kind {
+                TypeKind::Array(_) => Some(true),
+                // (written `any Sequence<T>`: an `AnySequence` another value's type gave, as for
+                // `zip([AnySequence(xs)], [[1]])`, converts nothing)
+                // (with its element: a bare `AnySequence` another value's type gave, as for
+                // `zip([AnySequence(xs)], [[1]])`, converts nothing)
+                TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "AnySequence" && !segs[0].generic_args.is_empty() && !self.ix.types.contains("AnySequence") => Some(false),
+                _ => None,
+            }
+            && let vt = self.type_of(e).map(|vt| self.norm_ty(&vt)).unwrap_or_else(|| Type { kind: TypeKind::Infer, span: e.span })
+            && match (&vt.kind, to_array) {
+                // (`AnySequence::new` takes any sequence, an `AnySequence` too)
+                (_, false) => {
+                    crate::index::type_head_name(&vt).is_none_or(|n| n != "AnySequence")
+                        && !self.is_text_value(e)
+                        && (matches!(vt.kind, TypeKind::Array(_)) || self.known_collection(e).is_some() || (matches!(vt.kind, TypeKind::Infer) && matches!(e.kind, ExprKind::Call(..))))
+                }
+                (TypeKind::Path(_), true) => crate::index::type_head_name(&vt).is_some_and(|n| {
+                    (matches!(n.as_str(), "Set" | "Range" | "ClosedRange") && !self.ix.types.contains(&n))
+                        || super::is_runtime_slice(self.ix, &n)
+                        || super::user_collection_trait(self.ix, &n, "ts_count").is_some()
+                }),
+                _ => false,
+            }
+        {
+            let v = self.expr_with(e, None);
+            return Some(if to_array {
+                let r = self.rb.addr_of(false, v, sp);
+                self.rb.call_global(&["rustyswift_rt", "ts_array"], thin_vec![r], sp)
+            } else {
+                self.rb.call_global(&["rustyswift_rt", "AnySequence", "new"], thin_vec![v], sp)
+            });
+        }
+        // a value where an `Any` is expected: boxed (`dyn_cast.rs`)
+        if let Some(v) = self.any_value_coerce(e, expected, sp) {
+            return Some(v);
+        }
+        // a value where an `any Hashable` is expected (`assoc_exist.rs`)
+        if let Some(v) = self.std_eq_coerce(e, expected, sp) {
+            return Some(v);
+        }
+        // an `any Q` where `any P` of a protocol it refines is expected (`assoc_exist.rs`)
+        if let Some(v) = self.pat_upcast(e, expected, sp) {
+            return Some(v);
+        }
+        // an `any P<Int>` where `any P` is expected: erased (`assoc_exist.rs`)
+        if let Some(t) = expected
+            && let Some((pn, targs)) = self.pat_of(&self.norm_cow(t))
+            && targs.is_empty()
+            && let Some(vt) = self.type_of(e)
+            && let Some((vn, vargs)) = self.pat_of(&self.norm_cow(&vt))
+            && vn == pn
+            && !vargs.is_empty()
+        {
+            let v = if is_place_like(e) { self.place(e, false) } else { self.expr(e) };
+            // (a class-constrained one's: the same object, through another reference)
+            let v = if self.pat_exist.get(&pn).is_some_and(|i| i.class) {
+                let r_ = self.rb.addr_of(false, v, sp);
+                self.rb.call_global(&["std", "rc", "Rc", "clone"], thin_vec![r_], sp)
+            } else {
+                v
+            };
+            return Some(self.rb.method(v, "__ts_dyn_erase", sp, ThinVec::new(), sp));
         }
         // a concrete value where `any P` is expected: `(Box::new(v) as Box<dyn P>)` (#63, #52)
+        // (`c ? A() : B()`: each branch is converted, by the ternary's lowering)
         if let Some(t @ Type { kind: TypeKind::Any(_), .. }) = expected
+            && !matches!(e.kind, ExprKind::Ternary(..))
             && self.type_of(e).is_some_and(|vt| !matches!(self.norm_cow(&vt).kind, TypeKind::Any(_) | TypeKind::Infer))
         {
             let t = t.clone();
@@ -557,12 +840,12 @@ impl<'a> Lcx<'a> {
             // `any Error`: `SwiftError::new(v)` (a class object as a `ClassError`)
             if self.is_error_existential(&t) {
                 let v = self.class_error_value(e, v, sp);
-                return self.rb.call_global(&["rustyswift_rt", "SwiftError", "new"], thin_vec![v], sp);
+                return Some(self.rb.call_global(&["rustyswift_rt", "SwiftError", "new"], thin_vec![v], sp));
             }
             let b = self.rb.call_global(&["std", "boxed", "Box", "new"], thin_vec![v], sp);
             let ty = self.ty(&t, TyPos::Other);
             let c = self.rb.cast(b, ty, sp);
-            return self.rb.paren(c, sp);
+            return Some(self.rb.paren(c, sp));
         }
         // the standard library's `extension Sequence` passing its closure parameter on to another
         // of its algorithms (`split(whereSeparator:)` to `split(maxSplits:…)`): the closure moves
@@ -574,7 +857,7 @@ impl<'a> Lcx<'a> {
             && g.is_empty()
             && self.fns.last().is_some_and(|f| f.fn_params.contains(&id.name))
         {
-            return self.rb.expr_ident(&id.name, sp);
+            return Some(self.rb.expr_ident(&id.name, sp));
         }
         // a function-typed parameter passed on to a crate function: lend it as
         // `(&mut f as &mut dyn FnMut(A) -> B)`, so it can be passed again (`apply(apply(xs, f), f)`,
@@ -583,19 +866,41 @@ impl<'a> Lcx<'a> {
             && let Some(Type { kind: TypeKind::Function { .. }, .. }) = expected
             && let Some(v) = self.lend_fn_param(e, true, sp)
         {
-            return v;
+            return Some(v);
         }
         // a Rust closure value (`impl FnMut`) stored where Swift stores a closure (`Rc<dyn Fn>`)
         if !unboxed
-            && let Some(Type { kind: TypeKind::Function { params, .. }, .. }) = expected
+            && let Some(Type { kind: TypeKind::Function { params, effects, .. }, .. }) = expected
             && params.len() <= 6
             && self.impl_fn_value(e)
         {
             let n = params.len();
+            // (an `@escaping` async parameter is an `impl AsyncFn`, shared as an `Rc` of a
+            // closure returning a boxed future)
+            if effects.is_async {
+                let v = self.expr_with(e, None);
+                return Some(self.rb.call_global(&["rustyswift_rt", &format!("ts_shared_async_fn{n}")], thin_vec![v], sp));
+            }
+            // a `@Sendable` one is shared as an `Arc` (`ts_send_fn<N>`)
+            let send = if effects.sendable { "send" } else { "shared" };
             // a call keeps the expected type (it infers a generic callee's type parameters); a
             // parameter or local moves in as it is
             let v = if matches!(e.kind, ExprKind::Call(..)) { self.expr_unboxed(e, expected) } else { self.expr_with(e, None) };
-            return self.rb.call_global(&["rustyswift_rt", &format!("ts_shared_fn{n}")], thin_vec![v], sp);
+            return Some(self.rb.call_global(&["rustyswift_rt", &format!("ts_{send}_fn{n}")], thin_vec![v], sp));
+        }
+        // a stored `@Sendable` closure (an `Arc`) where a closure that is not `@Sendable` is
+        // stored (an `Rc`): `ts_unsend_fn<N>(f)`, a closure that calls it
+        if !unboxed
+            && let Some(Type { kind: TypeKind::Function { params, effects, .. }, .. }) = expected
+            && !effects.sendable
+            && !effects.is_async
+            && params.len() <= 6
+            && !matches!(e.kind, ExprKind::Closure(_))
+            && !self.impl_fn_value(e)
+            && let Some(own) = self.type_of(e).filter(|t| matches!(&self.norm_cow(t).kind, TypeKind::Function { effects, .. } if super::sendable::is_send_fn(effects)))
+        {
+            let v = self.expr_with(e, Some(&own));
+            return Some(self.rb.call_global(&["rustyswift_rt", &format!("ts_unsend_fn{}", params.len())], thin_vec![v], sp));
         }
         // a stored closure named where another is stored (`[inc, double]`, `let g: (Int) -> Int = inc`):
         // a second reference to it, as Swift closures are reference values (#163)
@@ -609,18 +914,31 @@ impl<'a> Lcx<'a> {
         {
             let v = self.expr_with(e, None);
             let r_ = self.rb.addr_of(false, v, sp);
-            return self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r_], sp);
+            return Some(self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r_], sp));
+        }
+        // a stored async closure that a call returns, passed for an async parameter
+        // (`apply(makeStep())`): `ts_async_fn_ref<N>(v)`, a plain closure that calls it
+        if unboxed
+            && let Some(TypeKind::Function { params, effects, .. }) = expected.map(|t| self.norm_ty(t).kind)
+            && effects.is_async
+            && params.len() <= 6
+            && !matches!(e.kind, ExprKind::Closure(_) | ExprKind::Ident(..) | ExprKind::Member(..) | ExprKind::Subscript(..) | ExprKind::Dollar(..))
+            && self.type_of(e).is_some_and(|t| self.is_async_fn_type(&t))
+        {
+            let n = params.len();
+            let v = self.expr_with(e, None);
+            return Some(self.rb.call_global(&["rustyswift_rt", &format!("ts_async_fn_ref{n}")], thin_vec![v], sp));
         }
         if unboxed && let Some(w) = self.fn_value_wrapper(e, expected) {
             self.unboxed_fn = true;
-            return self.expr_with(&w, expected);
+            return Some(self.expr_with(&w, expected));
         }
         if let Some(Type { kind: TypeKind::Optional(inner), .. }) = expected
             && (promotable(e, self) && !self.type_of(e).is_some_and(|t| matches!(self.norm_cow(&t).kind, TypeKind::Optional(_))) || self.type_of(e).is_some_and(|t| !matches!(t.kind, TypeKind::Optional(_))) && !matches!(e.kind, ExprKind::Nil | ExprKind::ImplicitMember(_)))
         {
             // a literal, constructor, or a value the type environment knows is not optional
             let v = self.expr_with(e, Some(inner));
-            return self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp);
+            return Some(self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp));
         }
         if let Some(Type { kind: TypeKind::Optional(_), .. }) = expected
             && needs_promote(e)
@@ -629,49 +947,25 @@ impl<'a> Lcx<'a> {
             // value of unknown optionality flowing into `T?`: let rustc's method resolution decide
             let v = self.expr_with(e, None);
             let w = self.rb.call_global(&["rustyswift_rt", "Promote", "new"], thin_vec![v], sp);
-            return self.rb.method(w, "ts_promote", sp, ThinVec::new(), sp);
+            return Some(self.rb.method(w, "ts_promote", sp, ThinVec::new(), sp));
         }
+        None
+    }
+
+    /// Split out of `expr_with_unguarded` to keep that function's stack frame small: it is on the
+    /// recursion of nested expressions, and a debug build gives every local of a function its own slot.
+    #[inline(never)]
+    fn expr_kind(&mut self, e: &Expr, expected: Option<&Type>, unboxed: bool, sp: rustc_span::Span) -> PExpr {
         match &e.kind {
             ExprKind::Int(t) => self.int_lit(t, expected, sp),
             // `#vec(1, 2)`, `#line` (#427)
             ExprKind::Call(callee, args) if let ExprKind::Macro(m) = &callee.kind => self.rust_macro_call(m, args, callee.span, sp),
-            ExprKind::Macro(m) => match self.pound_literal(m, e.span, sp) {
-                Some(lit) => self.expr_with(&lit, expected),
-                None => self.rb.err_expr(sp),
-            },
+            ExprKind::Macro(_) => self.expr_kind_macro(e, expected, sp),
             ExprKind::CasePattern(_) => self.stray_case_pattern(e.span, sp),
-            ExprKind::Specialize(..) => match self.specialized_crate_path(e, sp) {
-                Some((p, _)) => self.rb.expr_path(p),
-                None => self.rb.err_expr(sp),
-            },
-            ExprKind::Float(t) if let Some(et) = expected.filter(|et| self.generic_numeric(et) == Some(true)) => {
-                let lit = self.rb.float(t, Some("f64"), sp);
-                self.generic_literal("ts_float_literal", et, lit, sp)
-            }
-            ExprKind::Float(t) => {
-                let suffix = expected.and_then(|t| self.numeric_of(t)).filter(|s| s.starts_with('f'));
-                self.rb.float(t, suffix, sp)
-            }
-            ExprKind::Str(parts) => {
-                // `let c: Character = "a"`: Swift types a double-quoted literal from context
-                if expected.is_some_and(|t| self.is_type_named(t, "Character"))
-                    && let Some(text) = self.str_literal_text(e)
-                {
-                    return self.character_value(&text, e.span, sp);
-                }
-                // `let sc: Unicode.Scalar = "A"`: a `char` literal
-                if expected.is_some_and(|t| self.is_unicode_scalar(t))
-                    && let Some(text) = self.str_literal_text(e)
-                {
-                    let mut cs = text.chars();
-                    if let (Some(c), None) = (cs.next(), cs.next()) {
-                        return self.rb.char_lit(c, sp);
-                    }
-                    self.err(e.span, "a `Unicode.Scalar` literal must be exactly one Unicode scalar");
-                    return self.rb.err_expr(sp);
-                }
-                self.string(parts, sp)
-            }
+            ExprKind::Specialize(..) => self.expr_kind_specialize(e, sp),
+            ExprKind::Float(..) if let Some(v) = self.expr_kind_float(e, expected, sp) => v,
+            ExprKind::Float(_) => self.float_lit(e, expected, sp),
+            ExprKind::Str(_) => self.expr_kind_str(e, expected, sp),
             ExprKind::Char(c) => self.character_value(&c.to_string(), e.span, sp),
             ExprKind::Bool(b) => self.rb.bool_lit(*b, sp),
             ExprKind::Nil => self.rb.expr_global(&["std", "option", "Option", "None"], sp),
@@ -683,189 +977,34 @@ impl<'a> Lcx<'a> {
                     && matches!(id.name.as_str(), "max" | "min")
                     && !self.ix.funcs_by_base.contains_key(&id.name)
                     && !self.fns.iter().any(|f| f.locals.contains(&id.name) || f.vars.contains_key(&id.name))
-                    && matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { params, .. }) if params.len() == 2) =>
-            {
-                let s = e.span;
-                let arg = |i| Arg { label: None, value: Expr { kind: ExprKind::Dollar(i, s), span: s }, span: s };
-                let call = Expr { kind: ExprKind::Call(Box::new(e.clone()), vec![arg(0), arg(1)]), span: s };
-                let c = Closure { captures: vec![], params: None, effects: Default::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: s }], span: s } };
-                self.expr_with(&Expr { kind: ExprKind::Closure(Box::new(c)), span: s }, expected)
-            }
-            ExprKind::Ident(id, gargs) if gargs.is_empty() && self.fns.last().is_some_and(|f| f.clone_caps.contains(&id.name)) => {
-                let v = self.ident_expr(id, gargs, sp);
-                let r = self.rb.addr_of(false, v, sp);
-                self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp)
-            }
+                    && matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { params, .. }) if params.len() == 2) => self.expr_kind_ident(e, expected),
+            ExprKind::Ident(id, gargs) if gargs.is_empty() && self.fns.last().is_some_and(|f| f.clone_caps.contains(&id.name)) => self.ident_clone_capture(e, sp),
             ExprKind::Ident(id, gargs) => self.ident_expr(id, gargs, sp),
-            ExprKind::SelfValue => {
-                if let Some(v) = self.class_self_expr(e.span, sp) {
-                    return v;
-                }
-                if let Some(v) = self.fns.last().and_then(|f| f.init_value.clone()) {
-                    return self.rb.expr_ident(&v, sp);
-                }
-                if self.fns.last().is_some_and(|f| f.init.is_some()) {
-                    self.err(e.span, "`self` can only be used to assign stored properties inside an `init` (rustyswift v0)");
-                }
-                // `self` as a value in an `extension Sequence` (`zip(self, xs)`, `f(self)`): a copy
-                // of its elements, as an Array (#372)
-                if self.sequence_self && self.fns.last().is_some_and(|f| f.self_ref) {
-                    let s = self.rb.expr_ident("self", sp);
-                    // in a member that returns `Self` (which requires `Self: SeqCopy`): a copy of it
-                    if self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|t| matches!(t.kind, TypeKind::SelfType)) {
-                        return self.rb.call_global(&["rustyswift_rt", "SeqCopy", "ts_seq_copy"], thin_vec![s], sp);
-                    }
-                    // (the standard library's `self` is a receiver of any kind: `SwiftElements`)
-                    let (view, f) = if self.core_sequence_self { ("SwiftElements", "ts_element_array") } else { ("SequenceView", "ts_to_array") };
-                    return self.rb.call_global(&["rustyswift_rt", view, f], thin_vec![s], sp);
-                }
-                let v = self.rb.expr_ident("self", sp);
-                if self.fns.last().is_some_and(|f| f.self_ref) {
-                    // the receiver is `&self` / `&mut self`: `self` the value is `*self`
-                    let d = self.rb.deref(v, sp);
-                    self.rb.paren(d, sp)
-                } else {
-                    v
-                }
-            }
-            ExprKind::Super => {
-                self.err(e.span, "'super' cannot be used as a value; use 'super.member'");
-                self.rb.err_expr(sp)
-            }
+            ExprKind::SelfValue => self.expr_kind_self_value(e, sp),
+            ExprKind::Super => self.expr_kind_super(e, sp),
             ExprKind::SelfType => self.rb.expr_ident("Self", sp),
-            ExprKind::Dollar(n, _) => {
-                // the closure the `$n` belongs to: the innermost one without written parameters
-                let at = self.fns.iter().rposition(|f| !f.named_params).unwrap_or(self.fns.len() - 1);
-                let f = &mut self.fns[at];
-                f.dollar_max = Some(f.dollar_max.map_or(*n, |m| m.max(*n)));
-                let name = format!("__dollar{n}");
-                let deref = f.deref_names.contains(&name);
-                let v = self.rb.expr_ident(&name, sp);
-                if deref {
-                    let d = self.rb.deref(v, sp);
-                    self.rb.paren(d, sp)
-                } else {
-                    v
-                }
-            }
+            ExprKind::Dollar(_, _) => self.expr_kind_dollar(e, sp),
             ExprKind::Discard => self.rb.expr(r::ExprKind::Underscore, sp),
-            ExprKind::ImplicitMember(name) => {
-                // `.pi * r`, `.max` against a numeric type: its constant
-                if let Some(t) = expected.map(|t| self.norm_ty(t))
-                    && let TypeKind::Path(segs) = &t.kind
-                    && let [seg] = segs.as_slice()
-                    && !self.ix.types.contains(&seg.name.name)
-                    && let Some(c) = builtin_constant(&seg.name.name, &name.name)
-                {
-                    return self.rb.expr_global(c, sp);
-                }
-                // `.zero` where a generic `T: AdditiveArithmetic` is expected: `T.zero`
-                if let Some(t) = expected.map(|t| self.norm_ty(t))
-                    && let TypeKind::Path(segs) = &t.kind
-                    && let [seg] = segs.as_slice()
-                    && seg.generic_args.is_empty()
-                    && self.is_generic_name(&seg.name.name)
-                {
-                    let ty = Expr { kind: ExprKind::Ident(seg.name.clone(), vec![]), span: e.span.shrink_to_lo() };
-                    let m = Expr { kind: ExprKind::Member(Box::new(ty), name.clone()), span: e.span };
-                    return self.expr_with(&m, expected);
-                }
-                if let Some(v) = self.implicit_static(expected, name, None, e.span) {
-                    return v;
-                }
-                let ee = self.expect_enum(expected, &name.name);
-                self.enum_case_value(None, name, None, ee.as_deref(), sp)
-            }
+            ExprKind::ImplicitMember(_) => self.expr_kind_implicit_member(e, expected, sp),
             // `CommandLine.arguments`: the program's arguments, the program's path first
             ExprKind::Member(base, name)
                 if matches!(&base.kind, ExprKind::Ident(id, g) if id.name == "CommandLine" && g.is_empty())
                     && !self.ix.types.contains("CommandLine")
-                    && matches!(name.name.as_str(), "arguments" | "argc") =>
-            {
-                let args = self.rb.call_global(&["rustyswift_rt", "ts_command_line_arguments"], ThinVec::new(), sp);
-                if name.name == "argc" {
-                    let n = self.rb.method(args, "len", sp, ThinVec::new(), sp);
-                    self.rb.cast(n, self.rb.ty_name("i32", sp), sp)
-                } else {
-                    args
-                }
-            }
+                    && matches!(name.name.as_str(), "arguments" | "argc") => self.expr_kind_member(e, sp),
             // Foundation's string properties (`s.capitalized`), as for its methods below
-            ExprKind::Member(base, name)
-                if let Some(fix) = foundation_string_property(&name.name)
-                    && !self.ix.methods_by_base.contains_key(&name.name)
-                    && !self.ix.is_stored_field(&name.name)
-                    && self.type_of(base).is_some_and(|t| self.is_type_named(&t, "String") || self.is_type_named(&t, "Substring")) =>
-            {
-                self.err_with_note(name.span, format!("`{}` is Foundation and is not available", name.name), fix);
-                self.rb.err_expr(sp)
-            }
+            ExprKind::Member(..) if let Some(v) = self.foundation_string_property_fix(e, sp) => v,
             ExprKind::Member(base, name) => self.member(base, name, sp),
             // a class's `lazy var` (`lazy_props.rs`): its storage is initialized in its cell,
             // `self.__lazy·x.read("C.__lazy·x", |__l| __l.ts_lazy_get(init))`, not in a copy
-            ExprKind::Call(callee, args)
-                if let ExprKind::Member(store, m) = &callee.kind
-                    && m.name == "ts_lazy_get"
-                    && let ExprKind::Member(obj, pname) = &store.kind
-                    && pname.name.starts_with(crate::lazy_props::STORAGE_PREFIX)
-                    && let [a] = args.as_slice()
-                    && let Some((class, prop)) = self.class_prop_of(obj, &pname.name)
-                    && !class.is_empty() =>
-            {
-                let nsp = self.sp(pname.span);
-                let recv = self.class_recv(obj);
-                let field = self.class_field(recv, &class, &prop.name, nsp, sp);
-                let init = self.expr(&a.value);
-                let body = self.rb.method(self.rb.expr_ident("__l", sp), "ts_lazy_get", sp, thin_vec![init], sp);
-                let param = self.rb.param(self.rb.pat_ident("__l", false, sp), self.rb.ty_infer(sp), sp);
-                let f = self.rb.closure(thin_vec![param], None, body, false, sp);
-                let at = self.rb.str_lit(&format!("{class}.{}", prop.name), sp);
-                self.rb.method(field, "read", sp, thin_vec![at, f], sp)
-            }
+            ExprKind::Call(..) if let Some(v) = self.expr_kind_call(e, sp) => v,
             // Foundation's string methods were removed (#427): name the Rust replacement
-            ExprKind::Call(callee, args)
-                if let ExprKind::Member(_, name) = &callee.kind
-                    && let Some(fix) = foundation_string_method(&name.name, args)
-                    && !self.ix.methods_by_base.contains_key(&name.name) =>
-            {
-                self.err_with_note(name.span, format!("`{}` is Foundation and is not available", foundation_signature(&name.name, args)), fix);
-                self.rb.err_expr(sp)
-            }
+            ExprKind::Call(..) if let Some(v) = self.foundation_string_method_fix(e, sp) => v,
             // `T(x)` for a generic numeric `T` (`T: FloatingPoint`): a numeric conversion, as for
             // `Double(x)`
-            ExprKind::Call(callee, args)
-                if let ExprKind::Ident(id, g) = &callee.kind
-                    && g.is_empty()
-                    && let [a] = args.as_slice()
-                    && a.label.is_none()
-                    && self.is_generic_name(&id.name)
-                    && self.generic_numeric(&crate::index::named_type(&id.name)).is_some() =>
-            {
-                let t = crate::index::named_type(&id.name);
-                if let Some(c) = self.generic_int_convert(&t, &a.value, false, sp) {
-                    return c;
-                }
-                let v = self.expr(&a.value);
-                let ty = self.ty(&t, TyPos::Other);
-                let infer = self.rb.ty_infer(sp);
-                let mut path = self.rb.global_path(&["rustyswift_rt", "ts_convert"], sp);
-                path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
-                    span: sp,
-                    args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty)), r::AngleBracketedArg::Arg(r::GenericArg::Type(infer))],
-                })));
-                self.rb.call(self.rb.expr_path(path), thin_vec![v], sp)
-            }
+            ExprKind::Call(..) if let Some(v) = self.generic_numeric_conversion(e, sp) => v,
             // a `lazy var`'s storage (`crate::lazy_props`): empty, or set by an assignment
-            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Ident(id, _) if id.name == crate::lazy_props::STORAGE) => {
-                let f = if args.is_empty() { "ts_new" } else { "ts_with" };
-                let path = self.rb.global_path(&["rustyswift_rt", "LazyVar", f], sp);
-                let args: ThinVec<_> = args.iter().map(|a| self.expr(&a.value)).collect();
-                self.rb.call(self.rb.expr_path(path), args, sp)
-            }
-            ExprKind::Call(callee, args) if let Some(args) = init_refs_as_closures(callee, args) => {
-                let call = Expr { kind: ExprKind::Call(callee.clone(), args), span: e.span };
-                self.expr_with(&call, expected)
-            }
+            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Ident(id, _) if id.name == crate::lazy_props::STORAGE) => self.lazy_storage_call(e, sp),
+            ExprKind::Call(..) if let Some(v) = self.init_refs_call(e, expected) => v,
             // the standard library's `makeIterator()` of `self` (a loop over another sequence
             // in step with it): its elements by value, `SwiftElements::ts_elems(self)` (#470)
             ExprKind::Call(callee, args)
@@ -895,623 +1034,1195 @@ impl<'a> Lcx<'a> {
                 let v = self.expr(b);
                 self.rb.call_global(&["std", "iter", "IntoIterator", "into_iter"], thin_vec![v], sp)
             }
-            ExprKind::Call(callee, args) => {
-                // `try xs.map { try f($0) }`: the closure returns a `Result`, adapted to what the
-                // method expects; the first error stops the calls and is the call's error
-                let try_shape = self.try_closure_shape(callee, args);
-                if let Some((body_lo, shape)) = try_shape {
-                    self.try_closures.insert(body_lo, shape);
-                }
-                self.arg_preludes.push(vec![]);
-                let c = self.call(callee, args, expected, sp);
-                let pre = self.arg_preludes.pop().unwrap_or_default();
-                let c = self.with_arg_prelude(pre, c, sp);
-                match try_shape {
-                    Some((body_lo, shape)) if !self.try_closures.contains_key(&body_lo) => {
-                        let slot = self.rb.pat_ident(TRY_SLOT, false, sp);
-                        let param = self.rb.param(slot, self.rb.ty_infer(sp), sp);
-                        let f = self.rb.closure(thin_vec![param], None, c, false, sp);
-                        let mut v = self.rb.call_global(&["rustyswift_rt", "ts_try_run"], thin_vec![f], sp);
-                        if shape == "ts_try_val" {
-                            let unwrap = self.rb.expr_global(&["rustyswift_rt", "ts_try_unwrap_all"], sp);
-                            v = self.rb.method(v, "map", sp, thin_vec![unwrap], sp);
-                        } else if shape == "ts_try_val_opt" {
-                            let flatten = self.rb.expr_global(&["std", "option", "Option", "flatten"], sp);
-                            v = self.rb.method(v, "map", sp, thin_vec![flatten], sp);
-                        }
-                        if self.fns.last().is_some_and(|f| f.known_try > 0) {
-                            v = self.apply_try_inner(v, sp);
-                        }
-                        v
-                    }
-                    Some((body_lo, _)) => {
-                        // (the closure was not lowered as one: leave it to the normal error)
-                        self.try_closures.remove(&body_lo);
-                        c
-                    }
-                    None => c,
-                }
-            }
+            // `try xs.sorted { try key($0) < key($1) }`: the algorithm's throwing twin in the
+            // core, `ts_rethrows_sorted(by:)` (`stdlib/Rethrows.swift`), with the closure as a
+            // throwing one
+            ExprKind::Call(..) if let Some(v) = self.rethrows_twin_call(e, expected, sp) => v,
+            // `xs.sorted { try key($0) < key($1) }` with no `try`: the call throws as Swift's
+            // `rethrows` one does, so it needs one (as Swift says)
+            ExprKind::Call(callee, args)
+                if !self.fns.last().is_some_and(|f| f.any_try > 0)
+                    && (self.rethrows_twin_any(callee, args).is_some() || self.try_closure_shape_any(callee, args).is_some()) => self.try_closure_call(e, expected, sp),
+            ExprKind::Call(_, _) => self.plain_call(e, expected, sp),
             ExprKind::Subscript(base, args) => self.subscript_get(base, args, sp),
-            ExprKind::ForceUnwrap(inner) => {
-                let i = self.expr(inner);
-                self.rb.method(i, "unwrap", sp.shrink_to_hi(), ThinVec::new(), sp)
-            }
-            ExprKind::OptionalChain(inner) => {
-                // `a?` inside a chain: the unwrapped value, or leave the chain with `nil`
-                let Some((label, mutable)) = self.chain_labels.last().cloned() else {
-                    self.err(e.span, "`?` must be followed by a member access, call or subscript");
-                    return self.rb.err_expr(sp);
-                };
-                let v = self.gensym("v");
-                // an inner chain (`a?.b?.c`) leaves through the same label
-                self.chain_tops.push((inner.span.lo, inner.span.hi));
-                let subject = match &inner.kind {
-                    // `d[k]?.x = v`: the entry, borrowed mutably if present (#135)
-                    ExprKind::Subscript(b, args) if mutable && args.len() == 1 && default_arg(args).is_none() && self.key_type(b).is_some() => {
-                        let kt = self.key_type(b);
-                        let k = self.expr_with(&args[0].value, kt.as_ref());
-                        let kr = self.rb.addr_of(false, k, sp);
-                        let m = self.place(b, true);
-                        self.rb.method(m, "get_mut", sp, thin_vec![kr], sp)
-                    }
-                    _ => {
-                        let s = if mutable { self.place(inner, true) } else { self.expr(inner) };
-                        self.rb.addr_of(mutable, s, sp)
-                    }
-                };
-                self.chain_tops.pop();
-                let some = self.rb.pat_some(self.rb.pat_ident(&v, false, sp), sp);
-                let none = self.rb.pat_path(self.rb.global_path(&["std", "option", "Option", "None"], sp));
-                let nonev = self.rb.expr_global(&["std", "option", "Option", "None"], sp);
-                let brk = self.rb.break_(Some(&label), Some(nonev), sp);
-                let arms = thin_vec![self.rb.arm(some, None, self.rb.expr_ident(&v, sp), sp), self.rb.arm(none, None, brk, sp)];
-                self.rb.match_(subject, arms, sp)
-            }
-            ExprKind::Unary(op, inner)
-                if *op != UnOp::Plus
-                    && let Some(v) = self.class_operator_call(
-                        match op {
-                            UnOp::Neg => "-",
-                            UnOp::Not => "!",
-                            _ => "~",
-                        },
-                        true,
-                        &[&**inner],
-                        sp,
-                    ) =>
-            {
-                v
-            }
-            ExprKind::Unary(op, inner) => {
-                let i = self.expr_with(inner, expected);
-                let i = if is_place_like(inner) && !(self.implicit_copies && is_clone(&i)) && self.has_user_op(inner, if *op == UnOp::Neg { "-" } else { "!" }) { self.rb.method(i, "clone", sp, ThinVec::new(), sp) } else { i };
-                match op {
-                    UnOp::Neg => self.rb.unary(r::UnOp::Neg, i, sp),
-                    UnOp::Not | UnOp::BitNot => self.rb.unary(r::UnOp::Not, i, sp),
-                    UnOp::Plus => i,
-                }
-            }
+            ExprKind::ForceUnwrap(_) => self.expr_kind_force_unwrap(e, sp),
+            ExprKind::OptionalChain(_) => self.expr_kind_optional_chain(e, sp),
+            ExprKind::Unary(..) if let Some(v) = self.expr_kind_unary(e, sp) => v,
+            ExprKind::Unary(_, _) => self.unary_op(e, expected, sp),
             ExprKind::Binary(op, l, r_) => self.binary(*op, l, r_, expected, sp),
+            ExprKind::Assign(_, l, _) if self.task_local_assign(l) => self.rb.err_expr(sp),
+            ExprKind::Assign(AssignOp::Assign, l, rhs) if let Some(v) = self.stream_assign(l, rhs, sp) => v,
             ExprKind::Assign(op, l, rhs) if let Some(v) = self.generic_subscript_assign(*op, l, rhs, sp) => v,
+            ExprKind::Assign(..) if let Some(v) = self.expr_kind_assign(e, sp) => v,
+            ExprKind::Assign(op, l, rhs) if let Some(v) = self.class_assign(*op, l, rhs, sp) => v,
+            ExprKind::Assign(AssignOp::WrapAdd | AssignOp::WrapSub | AssignOp::WrapMul, _, _) => self.wrapping_assign(e, sp),
+            ExprKind::Assign(AssignOp::Assign, l, rhs) if matches!(l.kind, ExprKind::Subscript(..)) => self.subscript_assign(e, sp),
             ExprKind::Assign(op, l, rhs)
-                if let Some(t) = compound_op_text(*op)
-                    && let Some(v) = self.class_operator_call(t, false, &[&**l, &**rhs], sp) =>
-            {
+                if matches!(&l.kind, ExprKind::Subscript(b, a) if self.user_subscript(b, a).is_some()) => self.user_subscript_assign(e, sp),
+            ExprKind::Assign(op, l, rhs) if self.setter_target(l).is_some() || self.static_setter_target(l).is_some() || self.meta_setter(l).is_some() => self.setter_assign(e, sp),
+            // `s.double = 5` on a get-only computed property: Swift's error
+            ExprKind::Assign(..) if let Some(v) = self.get_only_assign(e, sp) => v,
+            ExprKind::Assign(_, _, _) => self.plain_assign(e, sp),
+            ExprKind::Ternary(_, _, _) => self.expr_kind_ternary(e, expected, sp),
+            ExprKind::Cast(_, _, _) => self.expr_kind_cast(e, sp),
+            ExprKind::InOut(_) => self.expr_kind_in_out(e, sp),
+            ExprKind::Try(kind, inner) => self.try_expr(*kind, inner, expected, sp),
+            ExprKind::Await(_) => self.expr_kind_await(e, expected),
+            ExprKind::Ownership(_, _) => self.expr_kind_ownership(e, expected, sp),
+            ExprKind::Tuple(_) => self.expr_kind_tuple(e, expected, sp),
+            ExprKind::Paren(_) => self.expr_kind_paren(e, expected, unboxed, sp),
+            ExprKind::Array(_) => self.expr_kind_array(e, expected, sp),
+            ExprKind::Dictionary(_) => self.expr_kind_dictionary(e, expected, sp),
+            // `sorted(by: <)` over class values: the operator of the class, as `{ $0 < $1 }`
+            ExprKind::OperatorRef(..) if let Some(v) = self.expr_kind_operator_ref(e, expected) => v,
+            // `["+": (+)]` as `[String: (Int, Int) -> Int]`: a stored closure, like `{ $0 + $1 }`
+            ExprKind::OperatorRef(op)
+                if !unboxed
+                    && matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { params, .. }) if params.len() == 2)
+                    && !matches!(op, BinOp::NilCoalesce | BinOp::RangeHalfOpen | BinOp::RangeClosed | BinOp::Identical | BinOp::NotIdentical) => self.operator_ref_closure(e, expected),
+            ExprKind::OperatorRef(_) => self.operator_ref(e, sp),
+            ExprKind::Closure(_) => self.expr_kind_closure(e, expected, unboxed, sp),
+            ExprKind::If(i) => self.if_expr(i, true, expected, sp),
+            ExprKind::Switch(s) => self.switch(s, true, expected, None, sp),
+            ExprKind::Range(_, _, _) => self.expr_kind_range(e, expected, sp),
+            ExprKind::Error => self.rb.err_expr(sp),
+        }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_macro(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Macro(m) = &e.kind else { unreachable!() };
+        match self.pound_literal(m, e.span, sp) {
+            Some(lit) => self.expr_with(&lit, expected),
+            None => self.rb.err_expr(sp),
+    }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_specialize(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Specialize(..) = &e.kind else { unreachable!() };
+        match self.specialized_crate_path(e, sp) {
+            Some((p, _)) => self.rb.expr_path(p),
+            None => self.rb.err_expr(sp),
+    }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_float(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Float(t) = &e.kind else { return None };
+        if let Some(et) = expected.filter(|et| self.generic_numeric(et) == Some(true)) {
+            return Some({
+                let lit = self.rb.float(t, Some("f64"), sp);
+                self.generic_literal("ts_float_literal", et, lit, sp)
+            });
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn float_lit(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Float(t) = &e.kind else { unreachable!() };
+        let suffix = expected.and_then(|t| self.numeric_of(t)).filter(|s| s.starts_with('f'));
+        self.rb.float(t, suffix, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_str(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Str(parts) = &e.kind else { unreachable!() };
+        // `let c: Character = "a"`: Swift types a double-quoted literal from context
+        if expected.is_some_and(|t| self.is_type_named(t, "Character"))
+            && let Some(text) = self.str_literal_text(e)
+        {
+            return self.character_value(&text, e.span, sp);
+        }
+        // `let sc: Unicode.Scalar = "A"`: a `char` literal
+        if expected.is_some_and(|t| self.is_unicode_scalar(t))
+            && let Some(text) = self.str_literal_text(e)
+        {
+            let mut cs = text.chars();
+            if let (Some(c), None) = (cs.next(), cs.next()) {
+                return self.rb.char_lit(c, sp);
+            }
+            self.err(e.span, "a `Unicode.Scalar` literal must be exactly one Unicode scalar");
+            return self.rb.err_expr(sp);
+        }
+        self.string(parts, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_ident(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        let ExprKind::Ident(id, g) = &e.kind else { unreachable!() };
+        let s = e.span;
+        let arg = |i| Arg { label: None, value: Expr { kind: ExprKind::Dollar(i, s), span: s }, span: s };
+        let call = Expr { kind: ExprKind::Call(Box::new(e.clone()), vec![arg(0), arg(1)]), span: s };
+        let c = Closure { key_path: None, global_actor: None, sendable: false, captures: vec![], params: None, effects: Default::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: s }], span: s } };
+        self.expr_with(&Expr { kind: ExprKind::Closure(Box::new(c)), span: s }, expected)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn ident_clone_capture(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Ident(id, gargs) = &e.kind else { unreachable!() };
+        let v = self.ident_expr(id, gargs, sp);
+        let r = self.rb.addr_of(false, v, sp);
+        self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_self_value(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::SelfValue = &e.kind else { unreachable!() };
+        // in a type member of a class with a metatype: the metatype (`meta.rs`)
+        if self.meta_self.is_some() {
+            return self.meta_value(&super::meta::MetaRecv::Meta, sp);
+        }
+        if let Some(v) = self.class_self_expr(e.span, sp) {
+            return v;
+        }
+        if let Some(v) = self.fns.last().and_then(|f| f.init_value.clone()) {
+            return self.rb.expr_ident(&v, sp);
+        }
+        if self.fns.last().is_some_and(|f| f.init.is_some()) {
+            self.err(e.span, "`self` can only be used to assign stored properties inside an `init` (rustyswift v0)");
+        }
+        // `self` as a value in an `extension Sequence` (`zip(self, xs)`, `f(self)`): a copy
+        // of its elements, as an Array (#372)
+        if self.sequence_self && self.fns.last().is_some_and(|f| f.self_ref) {
+            let s = self.rb.expr_ident("self", sp);
+            // in a member that returns `Self` (which requires `Self: SeqCopy`): a copy of it
+            if self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|t| matches!(t.kind, TypeKind::SelfType)) {
+                return self.rb.call_global(&["rustyswift_rt", "SeqCopy", "ts_seq_copy"], thin_vec![s], sp);
+            }
+            // (the standard library's `self` is a receiver of any kind: `SwiftElements`)
+            let (view, f) = if self.core_sequence_self { ("SwiftElements", "ts_element_array") } else { ("SequenceView", "ts_to_array") };
+            return self.rb.call_global(&["rustyswift_rt", view, f], thin_vec![s], sp);
+        }
+        let v = self.rb.expr_ident("self", sp);
+        if self.fns.last().is_some_and(|f| f.self_ref) {
+            // the receiver is `&self` / `&mut self`: `self` the value is `*self`
+            let d = self.rb.deref(v, sp);
+            self.rb.paren(d, sp)
+        } else {
+            v
+        }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_super(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Super = &e.kind else { unreachable!() };
+        self.err(e.span, "'super' cannot be used as a value; use 'super.member'");
+        self.rb.err_expr(sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_dollar(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Dollar(n, _) = &e.kind else { unreachable!() };
+        // the closure the `$n` belongs to: the innermost one without written parameters
+        let at = self.fns.iter().rposition(|f| !f.named_params).unwrap_or(self.fns.len() - 1);
+        let f = &mut self.fns[at];
+        f.dollar_max = Some(f.dollar_max.map_or(*n, |m| m.max(*n)));
+        let name = format!("__dollar{n}");
+        let deref = f.deref_names.contains(&name);
+        let v = self.rb.expr_ident(&name, sp);
+        if deref {
+            let d = self.rb.deref(v, sp);
+            self.rb.paren(d, sp)
+        } else {
+            v
+        }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_implicit_member(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::ImplicitMember(name) = &e.kind else { unreachable!() };
+        // `.pi * r`, `.max` against a numeric type: its constant
+        if let Some(t) = expected.map(|t| self.norm_ty(t))
+            && let TypeKind::Path(segs) = &t.kind
+            && let [seg] = segs.as_slice()
+            && !self.ix.types.contains(&seg.name.name)
+            && let Some(c) = builtin_constant(&seg.name.name, &name.name)
+        {
+            return self.rb.expr_global(c, sp);
+        }
+        // `.zero` against a standard numeric type (`counts[k, default: .zero]`): its `0`
+        if name.name == "zero"
+            && let Some(t) = expected.map(|t| self.norm_ty(t))
+            && let TypeKind::Path(segs) = &t.kind
+            && let [seg] = segs.as_slice()
+            && !self.ix.types.contains(&seg.name.name)
+            && self.numeric_of(&t).is_some()
+        {
+            return self.expr_with(&Expr { kind: ExprKind::Int("0".into()), span: e.span }, expected);
+        }
+        // `.zero` where a generic `T: AdditiveArithmetic` is expected: `T.zero` (or an
+        // associated type a protocol extension constrains, `where Value: AdditiveArithmetic`)
+        if let Some(t) = expected.map(|t| self.norm_ty(t))
+            && let TypeKind::Path(segs) = &t.kind
+            && let [seg] = segs.as_slice()
+            && seg.generic_args.is_empty()
+            && (self.is_generic_name(&seg.name.name) || self.assoc_bounds.iter().any(|(a, _)| *a == seg.name.name))
+        {
+            let ty = Expr { kind: ExprKind::Ident(seg.name.clone(), vec![]), span: e.span.shrink_to_lo() };
+            let m = Expr { kind: ExprKind::Member(Box::new(ty), name.clone()), span: e.span };
+            return self.expr_with(&m, expected);
+        }
+        if let Some(v) = self.implicit_static(expected, name, None, e.span) {
+            return v;
+        }
+        let ee = self.expect_enum(expected, &name.name);
+        self.enum_case_value(None, name, None, ee.as_deref(), sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_member(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Member(base, name) = &e.kind else { unreachable!() };
+        let args = self.rb.call_global(&["rustyswift_rt", "ts_command_line_arguments"], ThinVec::new(), sp);
+        if name.name == "argc" {
+            let n = self.rb.method(args, "len", sp, ThinVec::new(), sp);
+            self.rb.cast(n, self.rb.ty_name("i32", sp), sp)
+        } else {
+            args
+        }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn foundation_string_property_fix(&mut self, e: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Member(base, name) = &e.kind else { return None };
+        if let Some(fix) = foundation_string_property(&name.name)
+            && !self.ix.methods_by_base.contains_key(&name.name)
+            && !self.ix.is_stored_field(&name.name)
+            && self.type_of(base).is_some_and(|t| self.is_type_named(&t, "String") || self.is_type_named(&t, "Substring")) {
+            return Some({
+                self.err_with_note(name.span, format!("`{}` is Foundation and is not available", name.name), fix);
+                self.rb.err_expr(sp)
+            });
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_call(&mut self, e: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Call(callee, args) = &e.kind else { return None };
+        if let ExprKind::Member(store, m) = &callee.kind
+            && m.name == "ts_lazy_get"
+            && let ExprKind::Member(obj, pname) = &store.kind
+            && pname.name.starts_with(crate::lazy_props::STORAGE_PREFIX)
+            && let [a] = args.as_slice()
+            && let Some((class, prop)) = self.class_prop_of(obj, &pname.name)
+            && !class.is_empty() {
+            return Some({
+                let nsp = self.sp(pname.span);
+                let recv = self.class_recv(obj);
+                let field = self.class_field(recv, &class, &prop.name, nsp, sp);
+                let init = self.expr(&a.value);
+                let body = self.rb.method(self.rb.expr_ident("__l", sp), "ts_lazy_get", sp, thin_vec![init], sp);
+                let param = self.rb.param(self.rb.pat_ident("__l", false, sp), self.rb.ty_infer(sp), sp);
+                let f = self.rb.closure(thin_vec![param], None, body, false, sp);
+                let at = self.rb.str_lit(&format!("{class}.{}", prop.name), sp);
+                self.rb.method(field, "read", sp, thin_vec![at, f], sp)
+            });
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn foundation_string_method_fix(&mut self, e: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Call(callee, args) = &e.kind else { return None };
+        if let ExprKind::Member(_, name) = &callee.kind
+            && let Some(fix) = foundation_string_method(&name.name, args)
+            && !self.ix.methods_by_base.contains_key(&name.name) {
+            return Some({
+                self.err_with_note(name.span, format!("`{}` is Foundation and is not available", foundation_signature(&name.name, args)), fix);
+                self.rb.err_expr(sp)
+            });
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn generic_numeric_conversion(&mut self, e: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Call(callee, args) = &e.kind else { return None };
+        if let ExprKind::Ident(id, g) = &callee.kind
+            && g.is_empty()
+            && let [a] = args.as_slice()
+            && a.label.is_none()
+            && self.is_generic_name(&id.name)
+            && self.generic_numeric(&crate::index::named_type(&id.name)).is_some() {
+            return Some({
+                let t = crate::index::named_type(&id.name);
+                if let Some(c) = self.generic_int_convert(&t, &a.value, false, sp) {
+                    return Some(c);
+                }
+                let v = self.expr(&a.value);
+                let ty = self.ty(&t, TyPos::Other);
+                let infer = self.rb.ty_infer(sp);
+                let mut path = self.rb.global_path(&["rustyswift_rt", "ts_convert"], sp);
+                path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+                    span: sp,
+                    args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty)), r::AngleBracketedArg::Arg(r::GenericArg::Type(infer))],
+                })));
+                self.rb.call(self.rb.expr_path(path), thin_vec![v], sp)
+            });
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn lazy_storage_call(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Call(callee, args) = &e.kind else { unreachable!() };
+        let f = if args.is_empty() { "ts_new" } else { "ts_with" };
+        let path = self.rb.global_path(&["rustyswift_rt", "LazyVar", f], sp);
+        let args: ThinVec<_> = args.iter().map(|a| self.expr(&a.value)).collect();
+        self.rb.call(self.rb.expr_path(path), args, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn init_refs_call(&mut self, e: &Expr, expected: Option<&Type>) -> Option<PExpr> {
+        let ExprKind::Call(callee, args) = &e.kind else { return None };
+        if let Some(args) = init_refs_as_closures(callee, args) {
+            return Some({
+                let call = Expr { kind: ExprKind::Call(callee.clone(), args), span: e.span };
+                self.expr_with(&call, expected)
+            });
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn rethrows_twin_call(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Call(callee, args) = &e.kind else { return None };
+        if let Some((twin, twin_args, body_lo)) = self.rethrows_twin(callee, args) {
+            return Some({
+                if let Some(lo) = body_lo {
+                    self.try_closures.insert(lo, RETHROWS_SHAPE);
+                }
+                let call = Expr { kind: ExprKind::Call(Box::new(twin), twin_args), span: e.span };
+                let v = self.expr_with(&call, expected);
+                if let Some(lo) = body_lo {
+                    self.try_closures.remove(&lo);
+                }
+                // (the call is a known throwing one to the enclosing `try`, so its error is
+                // taken here: `try xs.min { … }!`)
+                if self.in_known_try() { self.apply_try_inner(v, sp) } else { v }
+            });
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn try_closure_call(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Call(callee, args) = &e.kind else { unreachable!() };
+        let name = match &callee.kind {
+            ExprKind::Member(_, n) => n.name.clone(),
+            _ => String::new(),
+        };
+        self.diags.push(
+            rustyswift_syntax::Diagnostic::error(self.tsp(sp), "call can throw but is not marked with 'try'")
+                .with_note(format!("call is to 'rethrows' method `{name}`, but its closure argument can throw: write `try` before the call")),
+        );
+        let t = Expr { kind: ExprKind::Try(TryKind::Plain, Box::new(e.clone())), span: e.span };
+        self.expr_with(&t, expected)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn plain_call(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Call(callee, args) = &e.kind else { unreachable!() };
+        // `try xs.map { try f($0) }`: the closure returns a `Result`, adapted to what the
+        // method expects; the first error stops the calls and is the call's error
+        let try_shape = self.try_closure_shape(callee, args);
+        if let Some((body_lo, shape)) = try_shape {
+            self.try_closures.insert(body_lo, shape);
+        }
+        self.arg_preludes.push(vec![]);
+        let c = self.call(callee, args, expected, sp);
+        let pre = self.arg_preludes.pop().unwrap_or_default();
+        let c = self.with_arg_prelude(pre, c, sp);
+        match try_shape {
+            Some((body_lo, shape)) if !self.try_closures.contains_key(&body_lo) => {
+                let slot = self.rb.pat_ident(TRY_SLOT, false, sp);
+                let param = self.rb.param(slot, self.rb.ty_infer(sp), sp);
+                let f = self.rb.closure(thin_vec![param], None, c, false, sp);
+                let mut v = self.rb.call_global(&["rustyswift_rt", "ts_try_run"], thin_vec![f], sp);
+                if shape == "ts_try_val" {
+                    let unwrap = self.rb.expr_global(&["rustyswift_rt", "ts_try_unwrap_all"], sp);
+                    v = self.rb.method(v, "map", sp, thin_vec![unwrap], sp);
+                } else if shape == "ts_try_val_opt" {
+                    let flatten = self.rb.expr_global(&["std", "option", "Option", "flatten"], sp);
+                    v = self.rb.method(v, "map", sp, thin_vec![flatten], sp);
+                }
+                if self.fns.last().is_some_and(|f| f.known_try > 0) {
+                    v = self.apply_try_inner(v, sp);
+                }
                 v
             }
-            ExprKind::Assign(op, l, rhs) if let Some(v) = self.class_assign(*op, l, rhs, sp) => v,
-            ExprKind::Assign(op @ (AssignOp::WrapAdd | AssignOp::WrapSub | AssignOp::WrapMul), l, rhs) => {
-                // `a &+= b` → `::rustyswift_rt::ts_wrapping_add_assign(&mut a, b)`
-                let lt = self.type_of(l);
-                let v = self.expr_with(rhs, lt.as_ref());
-                let lhs = self.place(l, true);
-                let lm = self.rb.addr_of(true, lhs, sp);
-                let f = match op {
-                    AssignOp::WrapAdd => "ts_wrapping_add_assign",
-                    AssignOp::WrapSub => "ts_wrapping_sub_assign",
-                    _ => "ts_wrapping_mul_assign",
-                };
-                self.rb.call_global(&["rustyswift_rt", f], thin_vec![lm, v], sp)
+            Some((body_lo, _)) => {
+                // (the closure was not lowered as one: leave it to the normal error)
+                self.try_closures.remove(&body_lo);
+                c
             }
-            ExprKind::Assign(AssignOp::Assign, l, rhs) if matches!(l.kind, ExprKind::Subscript(..)) => {
-                let ExprKind::Subscript(base, args) = &l.kind else { unreachable!() };
-                if let Some(d) = default_arg(args) {
-                    // `d[k, default: v] = x`
-                    let p = self.subscript_default_place(base, &args[0].value, d, sp);
+            None => c,
+        }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_force_unwrap(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::ForceUnwrap(inner) = &e.kind else { unreachable!() };
+        let i = self.expr(inner);
+        self.rb.method(i, "unwrap", sp.shrink_to_hi(), ThinVec::new(), sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_optional_chain(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::OptionalChain(inner) = &e.kind else { unreachable!() };
+        // `a?` inside a chain: the unwrapped value, or leave the chain with `nil`
+        let Some((label, mutable)) = self.chain_labels.last().cloned() else {
+            self.err(e.span, "`?` must be followed by a member access, call or subscript");
+            return self.rb.err_expr(sp);
+        };
+        let v = self.gensym("v");
+        // an inner chain (`a?.b?.c`) leaves through the same label
+        self.chain_tops.push((inner.span.lo, inner.span.hi));
+        let subject = match &inner.kind {
+            // `d[k]?.x = v`: the entry, borrowed mutably if present (#135)
+            ExprKind::Subscript(b, args) if mutable && args.len() == 1 && default_arg(args).is_none() && self.key_type(b).is_some() => {
+                let kt = self.key_type(b);
+                let k = self.expr_with(&args[0].value, kt.as_ref());
+                let kr = self.rb.addr_of(false, k, sp);
+                let m = self.place(b, true);
+                self.rb.method(m, "get_mut", sp, thin_vec![kr], sp)
+            }
+            _ => {
+                let s = if mutable { self.place(inner, true) } else { self.expr(inner) };
+                self.rb.addr_of(mutable, s, sp)
+            }
+        };
+        self.chain_tops.pop();
+        let some = self.rb.pat_some(self.rb.pat_ident(&v, false, sp), sp);
+        let none = self.rb.pat_path(self.rb.global_path(&["std", "option", "Option", "None"], sp));
+        let nonev = self.rb.expr_global(&["std", "option", "Option", "None"], sp);
+        let brk = self.rb.break_(Some(&label), Some(nonev), sp);
+        let arms = thin_vec![self.rb.arm(some, None, self.rb.expr_ident(&v, sp), sp), self.rb.arm(none, None, brk, sp)];
+        self.rb.match_(subject, arms, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_unary(&mut self, e: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Unary(op, inner) = &e.kind else { return None };
+        if *op != UnOp::Plus
+            && let Some(v) = self.class_operator_call(
+    match op {
+    UnOp::Neg => "-",
+    UnOp::Not => "!",
+    _ => "~",
+    },
+    true,
+    &[&**inner],
+    sp,
+    ) {
+            return Some({
+                v
+            });
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn unary_op(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Unary(op, inner) = &e.kind else { unreachable!() };
+        let i = self.expr_with(inner, expected);
+        let i = if is_place_like(inner) && !(self.implicit_copies && is_clone(&i)) && self.has_user_op(inner, if *op == UnOp::Neg { "-" } else { "!" }) { self.rb.method(i, "clone", sp, ThinVec::new(), sp) } else { i };
+        match op {
+            UnOp::Neg => self.rb.unary(r::UnOp::Neg, i, sp),
+            UnOp::Not | UnOp::BitNot => self.rb.unary(r::UnOp::Not, i, sp),
+            UnOp::Plus => i,
+        }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_assign(&mut self, e: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Assign(op, l, rhs) = &e.kind else { return None };
+        if let Some(t) = compound_op_text(*op)
+            && let Some(v) = self.class_operator_call(t, false, &[&**l, &**rhs], sp) {
+            return Some({
+                v
+            });
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn wrapping_assign(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Assign(op @ (AssignOp::WrapAdd | AssignOp::WrapSub | AssignOp::WrapMul), l, rhs) = &e.kind else { unreachable!() };
+        // `a &+= b` → `::rustyswift_rt::ts_wrapping_add_assign(&mut a, b)`
+        let lt = self.type_of(l);
+        let v = self.expr_with(rhs, lt.as_ref());
+        let lhs = self.place(l, true);
+        let lm = self.rb.addr_of(true, lhs, sp);
+        let f = match op {
+            AssignOp::WrapAdd => "ts_wrapping_add_assign",
+            AssignOp::WrapSub => "ts_wrapping_sub_assign",
+            _ => "ts_wrapping_mul_assign",
+        };
+        self.rb.call_global(&["rustyswift_rt", f], thin_vec![lm, v], sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn subscript_assign(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Assign(AssignOp::Assign, l, rhs) = &e.kind else { unreachable!() };
+        let ExprKind::Subscript(base, args) = &l.kind else { unreachable!() };
+        if let Some(d) = default_arg(args) {
+            // `d[k, default: v] = x`
+            let p = self.subscript_default_place(base, &args[0].value, d, sp);
+            let v = self.expr(rhs);
+            return self.rb.assign(p, v, sp);
+        }
+        // `grid[grid.count - 1][0] = v`: the inner index first (#136)
+        if inner_subscript_index(base) {
+            let mut st = ThinVec::new();
+            let l2 = self.hoist_indices(l, &mut st);
+            let a = mk_expr(ExprKind::Assign(AssignOp::Assign, Box::new(l2), rhs.clone()), e.span);
+            let v = self.expr(&a);
+            st.push(self.rb.tail(v));
+            return self.rb.block_expr(self.rb.block(st, sp), None);
+        }
+        let et = self.type_of(l).unwrap_or_else(infer_ty);
+        let roots = place_roots(base);
+        let reads = expr_mentions(rhs, &roots) || args.iter().any(|a| expr_mentions(&a.value, &roots));
+        let mut st = ThinVec::new();
+        let idx = self.index_arg_of(base, args, sp);
+        let v = self.expr_with(rhs, Some(&et));
+        // `a[1] = a[0]`: index and value first, then the mutable borrow
+        // `items[p.sku] = p`: the key reads the value that the assignment moves; Swift
+        // evaluates the index first (#150)
+        let key_reads_value = is_place_like(rhs) && args.iter().any(|a| expr_mentions(&a.value, &place_roots(rhs)));
+        let (idx, v) = if reads {
+            (self.hoist(idx, &mut st, sp), self.hoist(v, &mut st, sp))
+        } else if key_reads_value {
+            (self.hoist(idx, &mut st, sp), v)
+        } else {
+            (idx, v)
+        };
+        let bm = self.subscript_recv(base, true, sp);
+        let set = self.rb.call_global(&["rustyswift_rt", "SubscriptSet", "ts_set"], thin_vec![bm, idx, v], sp);
+        if st.is_empty() {
+            return set;
+        }
+        st.push(self.rb.tail(set));
+        self.rb.block_expr(self.rb.block(st, sp), None)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn user_subscript_assign(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Assign(op, l, rhs) = &e.kind else { unreachable!() };
+        // `m[i] += v` on a crate subscript: `{ let __i = i; let mut __v = m.get(__i); __v += v; m.set(__i, __v) }`
+        let ExprKind::Subscript(base, args) = &l.kind else { unreachable!() };
+        let idx = self.index_arg_of(base, args, sp);
+        let (ni, nv) = (self.gensym("i"), self.gensym("v"));
+        let mut st = ThinVec::new();
+        st.push(self.rb.local(self.rb.pat_ident(&ni, false, sp), None, Some(idx), None, sp));
+        let br = self.subscript_recv(base, false, sp);
+        let iv = self.rb.method(self.rb.expr_ident(&ni, sp), "clone", sp, ThinVec::new(), sp);
+        let get = self.rb.call_global(&["rustyswift_rt", "SubscriptGet", "ts_get"], thin_vec![br, iv], sp);
+        st.push(self.rb.local(self.rb.pat_ident(&nv, true, sp), None, Some(get), None, sp));
+        let et = self.type_of(l).unwrap_or_else(infer_ty);
+        let v = self.expr_with(rhs, Some(&et));
+        st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
+        let bmr = self.subscript_recv(base, true, sp);
+        let set = self.rb.call_global(&["rustyswift_rt", "SubscriptSet", "ts_set"], thin_vec![bmr, self.rb.expr_ident(&ni, sp), self.rb.expr_ident(&nv, sp)], sp);
+        st.push(self.rb.semi(set));
+        self.rb.block_expr(self.rb.block(st, sp), None)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn setter_assign(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Assign(op, l, rhs) = &e.kind else { unreachable!() };
+        // a property with a setter or observers: `base.ts_set_x(v)`;
+        // `base.x op= v` → `{ let mut __v = base.x; __v op= v; base.ts_set_x(__v) }`
+        // (a `static` one: `T::ts_set_x(v)`)
+        let meta_name = match &l.kind {
+            ExprKind::Member(_, n) | ExprKind::Ident(n, _) => Some(n.clone()),
+            _ => None,
+        };
+        let (base, name, owner) = match self.static_setter_target(l) {
+            Some((owner, name)) => (Expr { kind: ExprKind::SelfType, span: name.span }, name, Some(owner)),
+            // `t.x = v` with `t: Base.Type` (`meta.rs`)
+            None if let Some(n) = meta_name.filter(|_| self.meta_setter(l).is_some()) => (Expr { kind: ExprKind::SelfType, span: n.span }, n, Some(String::new())),
+            None => {
+                let (b, n) = self.setter_target(l).expect("setter");
+                (b, n, None)
+            }
+        };
+        let lt = self.type_of(l).unwrap_or_else(infer_ty);
+        // through a class-constrained protocol value (`a.balance -= x` with `a: any
+        // Account`, `balance -= x` in its extension): the object's `&self` setter
+        let by_ref = owner.is_none() && self.class_protocol_receiver(&base, &name.name);
+        let setter = if by_ref { format!("__ts_set_ref_{}", name.name) } else { format!("ts_set_{}", name.name) };
+        let nsp = self.sp(name.span);
+        // of a class with a metatype: its setter, through the metatype (`meta.rs`)
+        let meta_set = owner.as_ref().and_then(|_| self.meta_setter(l));
+        let set = |this: &mut Self, v: PExpr| match &owner {
+            Some(_) if let Some((callee, recv)) = &meta_set => {
+                let r_ = this.meta_recv_expr(recv, nsp);
+                this.rb.call(callee.clone(), thin_vec![r_, v], sp)
+            }
+            Some(o) => {
+                let f = this.rb.expr_path(this.rb.path(&[o.as_str(), setter.as_str()], nsp));
+                this.rb.call(f, thin_vec![v], sp)
+            }
+            None => {
+                let b = this.place(&base, !by_ref);
+                this.rb.method(b, &setter, nsp, thin_vec![v], sp)
+            }
+        };
+        if *op == AssignOp::Assign {
+            let v = self.expr_with(rhs, Some(&lt));
+            return set(self, v);
+        }
+        let nv = self.gensym("v");
+        let cur = self.expr(l);
+        let cur = self.rb.method(cur, "clone", sp, ThinVec::new(), sp);
+        let mut st = thin_vec![self.rb.local(self.rb.pat_ident(&nv, true, sp), None, Some(cur), None, sp)];
+        let text = *op == AssignOp::Add && (self.is_type_named(&lt, "String") || self.is_string_operand(rhs) && self.maybe_text(&lt));
+        let list = *op == AssignOp::Add && matches!(self.norm_cow(&lt).kind, TypeKind::Array(_));
+        if list {
+            // `xs += ys` → `ts_concat_assign(&mut __v, ys)`
+            let v = self.concat_operand(rhs, Some(&lt));
+            let m = self.rb.addr_of(true, self.rb.expr_ident(&nv, sp), sp);
+            st.push(self.rb.semi(self.rb.call_global(&["rustyswift_rt", "ts_concat_assign"], thin_vec![m, v], sp)));
+        } else {
+            let v = match self.str_literal_text(rhs) {
+                Some(t) if text => self.rb.str_lit(&t, self.sp(rhs.span)),
+                // `s += t` → `s += &t` (`String: AddAssign<&str>`)
+                _ if text => {
                     let v = self.expr(rhs);
-                    return self.rb.assign(p, v, sp);
+                    let vsp = v.span;
+                    self.rb.addr_of(false, v, vsp)
                 }
-                // `grid[grid.count - 1][0] = v`: the inner index first (#136)
-                if inner_subscript_index(base) {
-                    let mut st = ThinVec::new();
-                    let l2 = self.hoist_indices(l, &mut st);
-                    let a = mk_expr(ExprKind::Assign(AssignOp::Assign, Box::new(l2), rhs.clone()), e.span);
-                    let v = self.expr(&a);
-                    st.push(self.rb.tail(v));
-                    return self.rb.block_expr(self.rb.block(st, sp), None);
-                }
-                let et = self.type_of(l).unwrap_or_else(infer_ty);
-                let roots = place_roots(base);
-                let reads = expr_mentions(rhs, &roots) || args.iter().any(|a| expr_mentions(&a.value, &roots));
-                let mut st = ThinVec::new();
-                let idx = self.index_arg_of(base, args, sp);
-                let v = self.expr_with(rhs, Some(&et));
-                // `a[1] = a[0]`: index and value first, then the mutable borrow
-                // `items[p.sku] = p`: the key reads the value that the assignment moves; Swift
-                // evaluates the index first (#150)
-                let key_reads_value = is_place_like(rhs) && args.iter().any(|a| expr_mentions(&a.value, &place_roots(rhs)));
-                let (idx, v) = if reads {
-                    (self.hoist(idx, &mut st, sp), self.hoist(v, &mut st, sp))
-                } else if key_reads_value {
-                    (self.hoist(idx, &mut st, sp), v)
-                } else {
-                    (idx, v)
-                };
-                let bm = self.subscript_recv(base, true, sp);
-                let set = self.rb.call_global(&["rustyswift_rt", "SubscriptSet", "ts_set"], thin_vec![bm, idx, v], sp);
-                if st.is_empty() {
-                    return set;
-                }
-                st.push(self.rb.tail(set));
-                self.rb.block_expr(self.rb.block(st, sp), None)
-            }
-            ExprKind::Assign(op, l, rhs)
-                if matches!(&l.kind, ExprKind::Subscript(b, a) if self.user_subscript(b, a).is_some()) =>
-            {
-                // `m[i] += v` on a crate subscript: `{ let __i = i; let mut __v = m.get(__i); __v += v; m.set(__i, __v) }`
-                let ExprKind::Subscript(base, args) = &l.kind else { unreachable!() };
-                let idx = self.index_arg_of(base, args, sp);
-                let (ni, nv) = (self.gensym("i"), self.gensym("v"));
-                let mut st = ThinVec::new();
-                st.push(self.rb.local(self.rb.pat_ident(&ni, false, sp), None, Some(idx), None, sp));
-                let br = self.subscript_recv(base, false, sp);
-                let iv = self.rb.method(self.rb.expr_ident(&ni, sp), "clone", sp, ThinVec::new(), sp);
-                let get = self.rb.call_global(&["rustyswift_rt", "SubscriptGet", "ts_get"], thin_vec![br, iv], sp);
-                st.push(self.rb.local(self.rb.pat_ident(&nv, true, sp), None, Some(get), None, sp));
-                let et = self.type_of(l).unwrap_or_else(infer_ty);
-                let v = self.expr_with(rhs, Some(&et));
-                st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
-                let bmr = self.subscript_recv(base, true, sp);
-                let set = self.rb.call_global(&["rustyswift_rt", "SubscriptSet", "ts_set"], thin_vec![bmr, self.rb.expr_ident(&ni, sp), self.rb.expr_ident(&nv, sp)], sp);
-                st.push(self.rb.semi(set));
-                self.rb.block_expr(self.rb.block(st, sp), None)
-            }
-            ExprKind::Assign(op, l, rhs) if self.setter_target(l).is_some() => {
-                // a property with a setter or observers: `base.ts_set_x(v)`;
-                // `base.x op= v` → `{ let mut __v = base.x; __v op= v; base.ts_set_x(__v) }`
-                let (base, name) = self.setter_target(l).expect("setter");
-                let lt = self.type_of(l).unwrap_or_else(infer_ty);
-                // through a class-constrained protocol value (`a.balance -= x` with `a: any
-                // Account`, `balance -= x` in its extension): the object's `&self` setter
-                let by_ref = self.class_protocol_receiver(&base, &name.name);
-                let setter = if by_ref { format!("__ts_set_ref_{}", name.name) } else { format!("ts_set_{}", name.name) };
-                let nsp = self.sp(name.span);
-                if *op == AssignOp::Assign {
-                    let v = self.expr_with(rhs, Some(&lt));
-                    let b = self.place(&base, !by_ref);
-                    return self.rb.method(b, &setter, nsp, thin_vec![v], sp);
-                }
-                let nv = self.gensym("v");
-                let cur = self.expr(l);
-                let cur = self.rb.method(cur, "clone", sp, ThinVec::new(), sp);
-                let mut st = thin_vec![self.rb.local(self.rb.pat_ident(&nv, true, sp), None, Some(cur), None, sp)];
-                let text = *op == AssignOp::Add && (self.is_type_named(&lt, "String") || self.is_string_operand(rhs) && self.maybe_text(&lt));
-                let list = *op == AssignOp::Add && matches!(self.norm_cow(&lt).kind, TypeKind::Array(_));
-                if list {
-                    // `xs += ys` → `ts_concat_assign(&mut __v, ys)`
-                    let v = self.concat_operand(rhs, Some(&lt));
-                    let m = self.rb.addr_of(true, self.rb.expr_ident(&nv, sp), sp);
-                    st.push(self.rb.semi(self.rb.call_global(&["rustyswift_rt", "ts_concat_assign"], thin_vec![m, v], sp)));
-                } else {
-                    let v = match self.str_literal_text(rhs) {
-                        Some(t) if text => self.rb.str_lit(&t, self.sp(rhs.span)),
-                        // `s += t` → `s += &t` (`String: AddAssign<&str>`)
-                        _ if text => {
-                            let v = self.expr(rhs);
-                            let vsp = v.span;
-                            self.rb.addr_of(false, v, vsp)
-                        }
-                        _ => self.expr_with(rhs, Some(&lt)),
-                    };
-                    st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
-                }
-                let b = self.place(&base, !by_ref);
-                st.push(self.rb.semi(self.rb.method(b, &setter, nsp, thin_vec![self.rb.expr_ident(&nv, sp)], sp)));
-                self.rb.block_expr(self.rb.block(st, sp), None)
-            }
-            // `s.double = 5` on a get-only computed property: Swift's error
-            ExprKind::Assign(_, l, _)
-                if (self.is_value_property(l) || self.is_requirement_property(l))
-                    && self.setter_target(l).is_none()
-                    && let ExprKind::Member(_, n) | ExprKind::Ident(n, _) = &l.kind =>
-            {
+                _ => self.expr_with(rhs, Some(&lt)),
+            };
+            st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
+        }
+        let v = self.rb.expr_ident(&nv, sp);
+        let call = set(self, v);
+        st.push(self.rb.semi(call));
+        self.rb.block_expr(self.rb.block(st, sp), None)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn get_only_assign(&mut self, e: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Assign(_, l, _) = &e.kind else { return None };
+        if (self.is_value_property(l) || self.is_requirement_property(l))
+            && self.setter_target(l).is_none()
+            && let ExprKind::Member(_, n) | ExprKind::Ident(n, _) = &l.kind {
+            return Some({
                 if self.is_requirement_property(l) {
                     self.err(n.span, format!("assigning the protocol requirement '{}' through a generic or `any` value is not supported in rustyswift yet", n.name));
                 } else {
                     self.err(n.span, format!("cannot assign to property: '{}' is a get-only property", n.name));
                 }
                 self.rb.err_expr(sp)
-            }
-            ExprKind::Assign(op, l, rhs) => {
-                // the target's type (when known) is the value's expected type: literal typing,
-                // Optional promotion (`best = 5` into an `Int?`); `a?.b = v` stores into `b` itself
-                let lt = if chain_spine_has_optional(l) { self.type_of_plain(l) } else { self.type_of(l) };
-                if *op == AssignOp::Add && (lt.as_ref().is_some_and(|t| matches!(self.norm_cow(t).kind, TypeKind::Array(_))) || self.is_array_operand(rhs)) {
-                    // `xs += ys` → `::rustyswift_rt::ts_concat_assign(&mut xs, ys)`
-                    // `grid[0] += grid[1]`: Swift reads the right side before the inout access
-                    // to the target begins, so a right side that reads the target is bound first (#335)
-                    let mut pre = ThinVec::new();
-                    let v = self.concat_operand(rhs, lt.as_ref());
-                    let v = if expr_mentions(rhs, &self.target_roots(l)) { self.hoist_owned(v, cmp_place(rhs), &mut pre, sp) } else { v };
-                    let lhs = if matches!(l.kind, ExprKind::Call(..)) {
-                        // `cell.borrow_mut() += [4]`: through the reference the call returns (#441)
-                        let c = self.expr(l);
-                        let d = self.rb.deref(c, sp);
-                        self.rb.paren(d, sp)
-                    } else {
-                        self.place(l, true)
-                    };
-                    let lsp = lhs.span;
-                    let lm = self.rb.addr_of(true, lhs, lsp);
-                    let call = self.rb.call_global(&["rustyswift_rt", "ts_concat_assign"], thin_vec![lm, v], sp);
-                    if pre.is_empty() {
-                        return call;
-                    }
-                    pre.push(self.rb.tail(call));
-                    return self.rb.block_expr(self.rb.block(pre, sp), None);
-                }
-                // `a[i()] += v()`: Swift evaluates the index before the value, but Rust evaluates a
-                // primitive compound assignment's right side first, so the index is bound first (#105)
-                let mut pre = ThinVec::new();
-                let lhs = match &l.kind {
-                    // `grid[grid.count - 1][0] += 1`: the inner index first (#136)
-                    ExprKind::Subscript(b, args) if default_arg(args).is_none() && inner_subscript_index(b) => {
-                        let l2 = self.hoist_indices(l, &mut pre);
-                        self.place(&l2, true)
-                    }
-                    ExprKind::Subscript(base, args)
-                        if *op != AssignOp::Assign && default_arg(args).is_none() && args.len() == 1 && !is_simple_index(&args[0].value) =>
-                    {
-                        let idx = self.index_arg_of(base, args, sp);
-                        let idx = self.hoist(idx, &mut pre, sp);
-                        let b = self.place(base, true);
-                        let bm = self.rb.addr_of(true, b, sp);
-                        let call = self.rb.call_global(&["rustyswift_rt", "Subscript", "ts_at_mut"], thin_vec![bm, idx], sp);
-                        let d = self.rb.deref(call, sp);
-                        self.rb.paren(d, sp)
-                    }
-                    // `runs[runs.count - 1].count += 1`: the index of a subscript inside the target
-                    // is evaluated before the mutable access begins (#136)
-                    ExprKind::Member(..) if inner_subscript_index(l) => {
-                        let l2 = self.hoist_indices(l, &mut pre);
-                        self.place(&l2, true)
-                    }
-                    // `counts.entry(k).or_insert(0) += 1`: a call is not a place, so assigning to
-                    // one assigns through the reference it returns (#441)
-                    ExprKind::Call(..) => {
-                        let c = self.expr(l);
-                        let d = self.rb.deref(c, sp);
-                        self.rb.paren(d, sp)
-                    }
-                    _ => self.place(l, true),
-                };
-                let mut rhs_by_ref = false;
-                let rhs_v = match op {
-                    AssignOp::Shl | AssignOp::Shr => self.expr(rhs),
-                    // (also when only the value is known to be text: `s.value += "!"` on a generic `T`)
-                    AssignOp::Add
-                        if lt.as_ref().is_some_and(|t| self.is_type_named(t, "String"))
-                            || self.is_string_operand(rhs) && lt.as_ref().is_none_or(|t| self.maybe_text(t)) =>
-                    {
-                        // `s += t` → `s += &t` (`String: AddAssign<&str>`)
-                        match self.str_literal_text(rhs) {
-                            Some(t) => self.rb.str_lit(&t, self.sp(rhs.span)),
-                            None if let Some(v) = self.appended_element(l, rhs, &mut pre, sp) => v,
-                            None => {
-                                // a local other than the target is borrowed in place, not copied
-                                let local = self.implicit_copies && matches!(&rhs.kind, ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id).is_none())
-                                    && place_root_name(rhs) != place_root_name(l);
-                                let v = if local { self.place(rhs, false) } else { self.expr(rhs) };
-                                let vsp = v.span;
-                                rhs_by_ref = true;
-                                self.rb.addr_of(false, v, vsp)
-                            }
-                        }
-                    }
-                    AssignOp::Assign => self.expr_with(rhs, Some(&lt.unwrap_or_else(infer_ty))),
-                    _ => {
-                        let ctx = lt.filter(|t| !matches!(t.kind, TypeKind::Optional(_))).unwrap_or_else(infer_ty);
-                        self.expr_with(rhs, Some(&ctx))
-                    }
-                };
-                let rhs_v = if *op != AssignOp::Assign && is_place_like(rhs) && !(self.implicit_copies && is_clone(&rhs_v)) && self.has_user_op(rhs, "") { self.rb.method(rhs_v, "clone", sp, ThinVec::new(), sp) } else { rhs_v };
-                // `ws[0] += ws[1]`, `s += s`: an overloaded compound assignment takes `&mut` of the
-                // target before evaluating its right side, but Swift reads the right side before
-                // the inout access begins; a right side that reads the target is bound first (#335).
-                // The target's own indices were bound before it, so the order stays Swift's.
-                let rhs_v = if *op != AssignOp::Assign && expr_mentions(rhs, &self.target_roots(l)) { self.hoist_owned(rhs_v, rhs_by_ref, &mut pre, sp) } else { rhs_v };
-                let v = match op {
-                    AssignOp::Assign => self.rb.assign(lhs, rhs_v, sp),
-                    op => self.rb.assign_op(assign_op(*op), sp, lhs, rhs_v, sp),
-                };
-                if pre.is_empty() {
-                    return v;
-                }
-                pre.push(self.rb.tail(v));
-                self.rb.block_expr(self.rb.block(pre, sp), None)
-            }
-            ExprKind::Ternary(c, t, f) => {
-                // `c ? x : nil` with no optional context: the other branch is promoted
-                let opt_ctx = match (expected.map(|t| &t.kind), &t.kind, &f.kind) {
-                    (Some(TypeKind::Optional(_)), ..) => None,
-                    (_, ExprKind::Nil, ExprKind::Nil) => None,
-                    (_, ExprKind::Nil, _) => Some(self.type_of(f)),
-                    (_, _, ExprKind::Nil) => Some(self.type_of(t)),
-                    _ => None,
-                };
-                let opt_ty = opt_ctx.map(|other| match other.map(|o| self.norm_ty(&o)) {
-                    Some(o) if matches!(o.kind, TypeKind::Optional(_)) => o,
-                    Some(o) => Type { kind: TypeKind::Optional(Box::new(o)), span: e.span },
-                    None => Type { kind: TypeKind::Optional(Box::new(infer_ty())), span: e.span },
-                });
-                // `c ? "." : ch` with `ch: Character`: the string literal is a `Character` (#209)
-                let char_ty = match (expected, &t.kind, &f.kind) {
-                    (None, ExprKind::Str(_), _) => self.character_branch(f),
-                    (None, _, ExprKind::Str(_)) => self.character_branch(t),
-                    _ => None,
-                };
-                // `c ? 0 : x / 2.0`: a literal branch takes the other branch's numeric type (#263)
-                let num_ty = match (expected, is_literalish(t), is_literalish(f)) {
-                    (None, true, false) => self.type_of(f),
-                    (None, false, true) => self.type_of(t),
-                    _ => None,
-                }
-                .filter(|o| self.numeric_of(o).is_some());
-                // `c ? Dog() : Cat()`: both branches upcast to the common superclass
-                let join_ty = if expected.is_none() { self.class_join_of(&[t, f]).map(|j| crate::index::named_type(&j)) } else { None };
-                let expected = opt_ty.as_ref().or(char_ty.as_ref()).or(num_ty.as_ref()).or(join_ty.as_ref()).or(expected);
-                let c = self.expr(c);
-                let t = self.expr_with(t, expected);
-                let f = self.expr_with(f, expected);
-                let tb = self.rb.block_of_expr(t);
-                let fb = self.rb.block_of_expr(f);
-                let fe = self.rb.block_expr(fb, None);
-                self.rb.if_(c, tb, Some(fe), sp)
-            }
-            ExprKind::Cast(inner, kind, ty) => match kind {
-                // `x as Any`: Swift code writes it to print an optional without a warning; the
-                // value is unchanged (rustyswift has no `Any` box)
-                CastKind::As if super::tyenv::is_bare_any(ty) && !self.ix.types.contains("Any") => self.expr(inner),
-                CastKind::As => {
-                    // `[1, 2] as [UInt8]`, `[:] as [String: Int]`: a collection literal is typed by
-                    // the annotation, with no conversion (Rust's `as` only converts primitives)
-                    if matches!(inner.kind, ExprKind::Array(_) | ExprKind::Dictionary(_)) {
-                        return self.expr_with(inner, Some(ty));
-                    }
-                    // `dog as Animal`: an upcast to a class with subclasses (a downcast is an error)
-                    if let Some(c) = self.class_of_type(ty).filter(|c| self.is_dispatch_class(c))
-                        && self.class_of_expr(inner).is_some()
-                    {
-                        return self.dispatch_cast(inner, CastKind::As, &c, ty, sp);
-                    }
-                    // `players as [Entity]`: each element upcast
-                    if let Some(v) = self.hier_array_upcast(inner, ty, true, sp).or_else(|| self.hier_upcast(inner, ty, sp)) {
-                        return v;
-                    }
-                    // `5 as UInt8` types the literal; anything else is an explicit `as` conversion
-                    let i = if is_literalish(inner) { self.expr_with(inner, Some(ty)) } else { self.expr(inner) };
-                    let t = self.ty(ty, TyPos::Other);
-                    let p = self.rb.paren(i, sp);
-                    self.rb.cast(p, t, sp)
-                }
-                _ if let Some(v) = self.class_cast(inner, *kind, ty, sp) => v,
-                _ if let Some(v) = self.error_downcast(inner, *kind, ty, sp) => v,
-                _ if let Some(v) = self.existential_downcast(inner, *kind, ty, sp) => v,
-                _ if let Some(v) = self.array_downcast(inner, *kind, ty, sp) => v,
-                _ => {
-                    self.err(e.span, "dynamic casts (`as?`, `as!`, `is`) are not supported: rustyswift has no runtime type information");
-                    self.rb.err_expr(sp)
-                }
-            },
-            ExprKind::InOut(inner) => {
-                let p = self.place(inner, true);
-                self.rb.addr_of(true, p, sp)
-            }
-            ExprKind::Try(kind, inner) => self.try_expr(*kind, inner, expected, sp),
-            ExprKind::Await(inner) => {
-                // `await` covers its whole operand: each async call inside gets `.await`
-                if let ExprKind::Try(..) = &inner.kind {
-                    self.err(inner.span, "'try' must precede 'await'");
-                }
-                self.fcx().await_depth += 1;
-                let v = self.expr_with(inner, expected);
-                self.fcx().await_depth -= 1;
-                v
-            }
-            ExprKind::Ownership(op, inner) => match op {
-                // a global (#220) is not a local binding: Swift rejects consuming it
-                OwnershipOp::Consume
-                    if let ExprKind::Ident(id, g) = &inner.kind
-                        && g.is_empty()
-                        && self.global_cell(&id.name).is_some() =>
-                {
-                    self.err(inner.span, "'consume' can only be applied to a local binding ('let', 'var', or parameter)");
-                    self.rb.err_expr(sp)
-                }
-                // `consume x` ends `x`'s lifetime: `{ x }` moves out of the place even where
-                // Rust would only read it (`_ = consume x`, `let _ = consume x`, #110)
-                OwnershipOp::Consume if is_place_like(inner) => {
-                    let v = self.expr_with(inner, expected);
-                    let b = self.rb.block(thin_vec![self.rb.tail(v)], sp);
-                    self.rb.block_expr(b, None)
-                }
-                OwnershipOp::Consume => self.expr_with(inner, expected),
-                OwnershipOp::Copy => {
-                    if self.implicit_copies && self.last_copies.contains(&e.span) {
-                        let text = path_text_of(inner);
-                        self.note_unneeded_copy(e.span, inner, format!("{text} is not used after this, so it can move instead"));
-                    }
-                    let i = self.expr(inner);
-                    // (a copy already: an implicit copy of `inner`)
-                    if self.implicit_copies && is_clone(&i) {
-                        return i;
-                    }
-                    self.rb.method(i, "clone", sp, ThinVec::new(), sp)
-                }
-                OwnershipOp::Borrow => {
-                    let i = self.place(inner, false);
-                    self.rb.addr_of(false, i, sp)
-                }
-            },
-            ExprKind::Tuple(args) => {
-                let tys = match expected.map(|t| &t.kind) {
-                    Some(TypeKind::Tuple(ts, _)) if ts.len() == args.len() => ts.iter().map(Some).collect(),
-                    Some(TypeKind::Infer) => vec![expected; args.len()],
-                    _ => vec![None; args.len()],
-                };
-                let es: ThinVec<_> = args.iter().zip(tys).map(|(a, t)| self.expr_with(&a.value, t)).collect();
-                self.rb.tuple(es, sp)
-            }
-            ExprKind::Paren(inner) => {
-                self.unboxed_fn = unboxed;
-                let i = self.expr_with(inner, expected);
-                self.rb.paren(i, sp)
-            }
-            ExprKind::Array(elems) => {
-                // `[.read, .write]` as an `OptionSet`: the union of its elements (#153)
-                if self.option_set_type(expected).is_some() {
-                    let es: ThinVec<_> = elems.iter().map(|x| self.expr_with(x, expected)).collect();
-                    let arr = self.rb.array(es, sp);
-                    return self.rb.call_global(&["rustyswift_rt", "SwiftOptionSet", "ts_from_elems"], thin_vec![arr], sp);
-                }
-                let et = match expected.map(|t| &t.kind) {
-                    Some(TypeKind::Array(t)) => Some(&**t),
-                    Some(TypeKind::Path(segs)) if segs.len() == 1 && segs[0].name.name == "Set" && segs[0].generic_args.len() == 1 => Some(&segs[0].generic_args[0]),
-                    Some(TypeKind::Infer) => expected,
-                    _ => None,
-                };
-                // without context, an array literal's elements share one type: `[1, x]` with
-                // `x: UInt8` is `[UInt8]`, `[1, 2.5]` is `[Double]`
-                if et.is_none() && !self.check_class_join(elems, e.span) {
-                    return self.rb.err_expr(sp);
-                }
-                let inferred = if et.is_none() { self.type_of(e) } else { None };
-                let et = match (et, inferred.as_ref().map(|t| &t.kind)) {
-                    (None, Some(TypeKind::Array(t))) => Some(&**t),
-                    (et, _) => et,
-                };
-                // an element type that names nothing here (a callee's own type parameter: `[T]`
-                // in `f([1.5, 2])` for `f<T>(_: [T])`): the literal's own element type
-                let unknown = |t: &Type| matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].generic_args.is_empty() && {
-                    let n = &s[0].name.name;
-                    !self.ix.types.contains(n) && !self.is_generic_name(n) && super::ty::builtin_type(n).is_none() && !self.ix.protocols.contains_key(n) && !self.ix.typealiases.contains(n) && super::ty::builtin_protocol(n).is_none() && !matches!(n.as_str(), "Any" | "AnyObject" | "Self")
-                });
-                let own = if et.is_some_and(unknown) { self.type_of(e) } else { None };
-                let et = match own.as_ref().map(|t| &t.kind) {
-                    Some(TypeKind::Array(t)) => Some(&**t),
-                    _ => et,
-                };
-                // an annotated `Set<T>` (or a Dictionary, for `[]`) builds that collection
-                let coll: &[&str] = match expected.map(|t| &t.kind) {
-                    Some(TypeKind::Path(segs)) if segs.len() == 1 && segs[0].name.name == "Set" => &["std", "collections", "HashSet"],
-                    Some(TypeKind::Dictionary(..)) if elems.is_empty() => &["std", "collections", "HashMap"],
-                    _ => &["std", "vec", "Vec"],
-                };
-                if elems.is_empty() {
-                    let path: Vec<&str> = coll.iter().copied().chain(["new"]).collect();
-                    return self.rb.call_global(&path, ThinVec::new(), sp);
-                }
-                let es: ThinVec<_> = elems.iter().map(|x| self.expr_with(x, et)).collect();
-                let arr = self.rb.array(es, sp);
-                let path: Vec<&str> = coll.iter().copied().chain(["from"]).collect();
-                self.rb.call_global(&path, thin_vec![arr], sp)
-            }
-            ExprKind::Dictionary(pairs) => {
-                let (kt, vt) = match expected.map(|t| &t.kind) {
-                    Some(TypeKind::Dictionary(k, v)) => (Some(&**k), Some(&**v)),
-                    Some(TypeKind::Infer) => (expected, expected),
-                    _ => (None, None),
-                };
-                if pairs.is_empty() {
-                    return self.rb.call_global(&["std", "collections", "HashMap", "new"], ThinVec::new(), sp);
-                }
-                let es: ThinVec<_> = pairs
-                    .iter()
-                    .map(|(k, v)| {
-                        let psp = self.sp(k.span.to(v.span));
-                        let k = self.expr_with(k, kt);
-                        let v = self.expr_with(v, vt);
-                        self.rb.tuple(thin_vec![k, v], psp)
-                    })
-                    .collect();
-                let arr = self.rb.array(es, sp);
-                self.rb.call_global(&["std", "collections", "HashMap", "from"], thin_vec![arr], sp)
-            }
-            // `sorted(by: <)` over class values: the operator of the class, as `{ $0 < $1 }`
-            ExprKind::OperatorRef(op)
-                if (is_arith(*op) || is_shift(*op) || *op == BinOp::Lt)
-                    && let Some(TypeKind::Function { params, .. }) = expected.map(|t| self.norm_ty(t).kind)
-                    && params.iter().any(|p| self.class_of_type(p).is_some()) =>
-            {
-                self.expr_with(&operator_closure(*op, e.span), expected)
-            }
-            // `["+": (+)]` as `[String: (Int, Int) -> Int]`: a stored closure, like `{ $0 + $1 }`
-            ExprKind::OperatorRef(op)
-                if !unboxed
-                    && matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { params, .. }) if params.len() == 2)
-                    && !matches!(op, BinOp::NilCoalesce | BinOp::RangeHalfOpen | BinOp::RangeClosed | BinOp::Identical | BinOp::NotIdentical) =>
-            {
-                self.expr_with(&operator_closure(*op, e.span), expected)
-            }
-            ExprKind::OperatorRef(op) => {
-                // `+` as a function value → `|a, b| a + b` (parameter types from the callee)
-                let a = self.rb.expr_ident("__lhs", sp);
-                let b = self.rb.expr_ident("__rhs", sp);
-                let body = match op {
-                    // operators lowered as runtime calls or special forms (`&+`, `??`, `...`, `===`)
-                    // `xs.reduce(0, &+)`: the runtime's overflow function (#317)
-                    BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul | BinOp::MaskShl | BinOp::MaskShr => {
-                        self.rb.call_global(&["rustyswift_rt", overflow_fn(*op)], thin_vec![a, b], sp)
-                    }
-                    // operators lowered as special forms (`??`, `...`, `===`)
-                    BinOp::NilCoalesce | BinOp::RangeHalfOpen | BinOp::RangeClosed | BinOp::Identical | BinOp::NotIdentical => {
-                        self.err_with_note(e.span, "this operator cannot be used as a function value in rustyswift", "wrap it in a closure, e.g. `{ $0 ?? $1 }`");
-                        return self.rb.err_expr(sp);
-                    }
-                    _ => self.rb.binary(bin_op(*op), sp, a, b, sp),
-                };
-                let params = thin_vec![
-                    self.rb.param(self.rb.pat_ident("__lhs", false, sp), self.rb.ty_infer(sp), sp),
-                    self.rb.param(self.rb.pat_ident("__rhs", false, sp), self.rb.ty_infer(sp), sp)
-                ];
-                self.rb.closure(params, None, body, false, sp)
-            }
-            ExprKind::Closure(c) => {
-                // a closure stored in a function-typed variable, field, element or payload is a
-                // `Rc<dyn Fn>`: box it, with its parameter types spelled out
-                let boxed = !unboxed && matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }));
-                let v = self.closure(c, expected, boxed, sp);
-                if !boxed {
-                    return v;
-                }
-                let b = self.rb.call_global(&["std", "rc", "Rc", "new"], thin_vec![v], sp);
-                let t = self.ty(expected.expect("function type"), TyPos::Other);
-                let c = self.rb.cast(b, t, sp);
-                self.rb.paren(c, sp)
-            }
-            ExprKind::If(i) => self.if_expr(i, true, expected, sp),
-            ExprKind::Switch(s) => self.switch(s, true, expected, None, sp),
-            ExprKind::Range(lo, hi, closed) => {
-                let ends: Vec<&Expr> = lo.iter().chain(hi.iter()).map(|b| &**b).collect();
-                let bound = self.range_bound_of(expected);
-                let ctx = self.operand_ctx(&ends, bound.as_ref());
-                let lo = lo.as_ref().map(|x| self.expr_with(x, ctx.as_ref()));
-                let hi = hi.as_ref().map(|x| self.expr_with(x, ctx.as_ref()));
-                self.rb.range(lo, hi, *closed, sp)
-            }
-            ExprKind::Error => self.rb.err_expr(sp),
+            });
         }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn plain_assign(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Assign(op, l, rhs) = &e.kind else { unreachable!() };
+        // the target's type (when known) is the value's expected type: literal typing,
+        // Optional promotion (`best = 5` into an `Int?`); `a?.b = v` stores into `b` itself
+        let lt = if chain_spine_has_optional(l) { self.type_of_plain(l) } else { self.type_of(l) };
+        if *op == AssignOp::Add && (lt.as_ref().is_some_and(|t| matches!(self.norm_cow(t).kind, TypeKind::Array(_))) || self.is_array_operand(rhs)) {
+            // `xs += ys` → `::rustyswift_rt::ts_concat_assign(&mut xs, ys)`
+            // `grid[0] += grid[1]`: Swift reads the right side before the inout access
+            // to the target begins, so a right side that reads the target is bound first (#335)
+            let mut pre = ThinVec::new();
+            let v = self.concat_operand(rhs, lt.as_ref());
+            let v = if expr_mentions(rhs, &self.target_roots(l)) { self.hoist_owned(v, cmp_place(rhs), &mut pre, sp) } else { v };
+            let lhs = if matches!(l.kind, ExprKind::Call(..)) {
+                // `cell.borrow_mut() += [4]`: through the reference the call returns (#441)
+                let c = self.expr(l);
+                let d = self.rb.deref(c, sp);
+                self.rb.paren(d, sp)
+            } else {
+                self.place(l, true)
+            };
+            let lsp = lhs.span;
+            let lm = self.rb.addr_of(true, lhs, lsp);
+            let call = self.rb.call_global(&["rustyswift_rt", "ts_concat_assign"], thin_vec![lm, v], sp);
+            if pre.is_empty() {
+                return call;
+            }
+            pre.push(self.rb.tail(call));
+            return self.rb.block_expr(self.rb.block(pre, sp), None);
+        }
+        // `a[i()] += v()`: Swift evaluates the index before the value, but Rust evaluates a
+        // primitive compound assignment's right side first, so the index is bound first (#105)
+        let mut pre = ThinVec::new();
+        let lhs = match &l.kind {
+            // `grid[grid.count - 1][0] += 1`: the inner index first (#136)
+            ExprKind::Subscript(b, args) if default_arg(args).is_none() && inner_subscript_index(b) => {
+                let l2 = self.hoist_indices(l, &mut pre);
+                self.place(&l2, true)
+            }
+            ExprKind::Subscript(base, args)
+                if *op != AssignOp::Assign && default_arg(args).is_none() && args.len() == 1 && !is_simple_index(&args[0].value) =>
+            {
+                let idx = self.index_arg_of(base, args, sp);
+                let idx = self.hoist(idx, &mut pre, sp);
+                let b = self.place(base, true);
+                let bm = self.rb.addr_of(true, b, sp);
+                let call = self.rb.call_global(&["rustyswift_rt", "Subscript", "ts_at_mut"], thin_vec![bm, idx], sp);
+                let d = self.rb.deref(call, sp);
+                self.rb.paren(d, sp)
+            }
+            // `runs[runs.count - 1].count += 1`: the index of a subscript inside the target
+            // is evaluated before the mutable access begins (#136)
+            ExprKind::Member(..) if inner_subscript_index(l) => {
+                let l2 = self.hoist_indices(l, &mut pre);
+                self.place(&l2, true)
+            }
+            // `counts.entry(k).or_insert(0) += 1`: a call is not a place, so assigning to
+            // one assigns through the reference it returns (#441)
+            ExprKind::Call(..) => {
+                let c = self.expr(l);
+                let d = self.rb.deref(c, sp);
+                self.rb.paren(d, sp)
+            }
+            _ => self.place(l, true),
+        };
+        let mut rhs_by_ref = false;
+        let rhs_v = match op {
+            AssignOp::Shl | AssignOp::Shr => self.expr(rhs),
+            // (also when only the value is known to be text: `s.value += "!"` on a generic `T`)
+            AssignOp::Add
+                if lt.as_ref().is_some_and(|t| self.is_type_named(t, "String"))
+                    || self.is_string_operand(rhs) && lt.as_ref().is_none_or(|t| self.maybe_text(t)) =>
+            {
+                // `s += t` → `s += &t` (`String: AddAssign<&str>`)
+                match self.str_literal_text(rhs) {
+                    Some(t) => self.rb.str_lit(&t, self.sp(rhs.span)),
+                    None if let Some(v) = self.appended_element(l, rhs, &mut pre, sp) => v,
+                    None => {
+                        // a local other than the target is borrowed in place, not copied
+                        let local = self.implicit_copies && matches!(&rhs.kind, ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id).is_none())
+                            && place_root_name(rhs) != place_root_name(l);
+                        let v = if local { self.place(rhs, false) } else { self.expr(rhs) };
+                        let vsp = v.span;
+                        rhs_by_ref = true;
+                        self.rb.addr_of(false, v, vsp)
+                    }
+                }
+            }
+            AssignOp::Assign => self.expr_with(rhs, Some(&lt.unwrap_or_else(infer_ty))),
+            _ => {
+                let ctx = lt.filter(|t| !matches!(t.kind, TypeKind::Optional(_))).unwrap_or_else(infer_ty);
+                self.expr_with(rhs, Some(&ctx))
+            }
+        };
+        let rhs_v = if *op != AssignOp::Assign && is_place_like(rhs) && !(self.implicit_copies && is_clone(&rhs_v)) && self.has_user_op(rhs, "") { self.rb.method(rhs_v, "clone", sp, ThinVec::new(), sp) } else { rhs_v };
+        // `ws[0] += ws[1]`, `s += s`: an overloaded compound assignment takes `&mut` of the
+        // target before evaluating its right side, but Swift reads the right side before
+        // the inout access begins; a right side that reads the target is bound first (#335).
+        // The target's own indices were bound before it, so the order stays Swift's.
+        // So is one that reads what the target's key moves (`d[o.name, default: .zero] +=
+        // o.total`, `o.total` computed): the key was taken as the last use of `o`.
+        let key_roots: Vec<String> = match &l.kind {
+            ExprKind::Subscript(_, args) => args.iter().filter_map(|a| place_root(&a.value)).collect(),
+            _ => vec![],
+        };
+        let rhs_v = if *op != AssignOp::Assign && (expr_mentions(rhs, &self.target_roots(l)) || !key_roots.is_empty() && expr_mentions(rhs, &key_roots)) {
+            self.hoist_owned(rhs_v, rhs_by_ref, &mut pre, sp)
+        } else {
+            rhs_v
+        };
+        let v = match op {
+            AssignOp::Assign => self.rb.assign(lhs, rhs_v, sp),
+            op => self.rb.assign_op(assign_op(*op), sp, lhs, rhs_v, sp),
+        };
+        if pre.is_empty() {
+            return v;
+        }
+        pre.push(self.rb.tail(v));
+        self.rb.block_expr(self.rb.block(pre, sp), None)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_ternary(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Ternary(c, t, f) = &e.kind else { unreachable!() };
+        // `c ? x : nil` with no optional context: the other branch is promoted
+        let opt_ctx = match (expected.map(|t| &t.kind), &t.kind, &f.kind) {
+            (Some(TypeKind::Optional(_)), ..) => None,
+            (_, ExprKind::Nil, ExprKind::Nil) => None,
+            (_, ExprKind::Nil, _) => Some(self.type_of(f)),
+            (_, _, ExprKind::Nil) => Some(self.type_of(t)),
+            _ => None,
+        };
+        let opt_ty = opt_ctx.map(|other| match other.map(|o| self.norm_ty(&o)) {
+            Some(o) if matches!(o.kind, TypeKind::Optional(_)) => o,
+            Some(o) => Type { kind: TypeKind::Optional(Box::new(o)), span: e.span },
+            None => Type { kind: TypeKind::Optional(Box::new(infer_ty())), span: e.span },
+        });
+        // `c ? "." : ch` with `ch: Character`: the string literal is a `Character` (#209)
+        let char_ty = match (expected, &t.kind, &f.kind) {
+            (None, ExprKind::Str(_), _) => self.character_branch(f),
+            (None, _, ExprKind::Str(_)) => self.character_branch(t),
+            _ => None,
+        };
+        // `c ? 0 : x / 2.0`: a literal branch takes the other branch's numeric type (#263)
+        let num_ty = match (expected, is_literalish(t), is_literalish(f)) {
+            (None, true, false) => self.type_of(f),
+            (None, false, true) => self.type_of(t),
+            _ => None,
+        }
+        .filter(|o| self.numeric_of(o).is_some());
+        // `c ? Dog() : Cat()`: both branches upcast to the common superclass
+        let join_ty = if expected.is_none() { self.class_join_of(&[t, f]).map(|j| crate::index::named_type(&j)) } else { None };
+        // `c ? Toggle.self : Button.self`: both upcast to the common superclass's metatype
+        let join_ty = join_ty.or_else(|| if expected.is_none() { self.metatype_join(t, f) } else { None });
+        let expected = opt_ty.as_ref().or(char_ty.as_ref()).or(num_ty.as_ref()).or(join_ty.as_ref()).or(expected);
+        let c = self.expr(c);
+        let t = self.expr_with(t, expected);
+        let f = self.expr_with(f, expected);
+        let tb = self.rb.block_of_expr(t);
+        let fb = self.rb.block_of_expr(f);
+        let fe = self.rb.block_expr(fb, None);
+        self.rb.if_(c, tb, Some(fe), sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_cast(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Cast(inner, kind, ty) = &e.kind else { unreachable!() };
+        match kind {
+            // `x as Any`: Swift code writes it to print an optional without a warning; the
+            // value is unchanged (rustyswift has no `Any` box)
+            CastKind::As if super::tyenv::is_bare_any(ty) && !self.ix.types.contains("Any") => self.expr(inner),
+            CastKind::As => {
+                // `[1, 2] as [UInt8]`, `[:] as [String: Int]`: a collection literal is typed by
+                // the annotation, with no conversion (Rust's `as` only converts primitives)
+                if matches!(inner.kind, ExprKind::Array(_) | ExprKind::Dictionary(_)) {
+                    return self.expr_with(inner, Some(ty));
+                }
+                // `dog as Animal`: an upcast to a class with subclasses (a downcast is an error)
+                if let Some(c) = self.class_of_type(ty).filter(|c| self.is_dispatch_class(c))
+                    && self.class_of_expr(inner).is_some()
+                {
+                    return self.dispatch_cast(inner, CastKind::As, &c, ty, sp);
+                }
+                // `players as [Entity]`: each element upcast
+                if let Some(v) = self.hier_array_upcast(inner, ty, true, sp).or_else(|| self.hier_upcast(inner, ty, sp)) {
+                    return v;
+                }
+                // `obj as AnyObject`, `obj as any P` (class-constrained): `class_upcast`
+                if self.is_class_existential(ty)
+                    && let Some(v) = self.class_upcast(inner, ty, sp)
+                {
+                    return v;
+                }
+                // `value() as Int` with `value` overloaded by result type: the coercion
+                // chooses the overload, and the call already has the type
+                if self.chosen_by_result(inner, ty) {
+                    return self.expr_with(inner, Some(ty));
+                }
+                // `5 as UInt8` types the literal; anything else is an explicit `as` conversion
+                let i = if is_literalish(inner) { self.expr_with(inner, Some(ty)) } else { self.expr(inner) };
+                let t = self.ty(ty, TyPos::Other);
+                let p = self.rb.paren(i, sp);
+                self.rb.cast(p, t, sp)
+            }
+            _ if let Some(v) = self.class_cast(inner, *kind, ty, sp) => v,
+            _ if let Some(v) = self.error_downcast(inner, *kind, ty, sp) => v,
+            _ if let Some(v) = self.existential_downcast(inner, *kind, ty, sp) => v,
+            _ if let Some(v) = self.array_downcast(inner, *kind, ty, sp) => v,
+            _ if let Some(v) = self.dyn_cast(inner, *kind, ty, sp) => v,
+            _ => {
+                self.dyn_cast_error(inner, ty, e.span);
+                self.rb.err_expr(sp)
+            }
+    }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_in_out(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::InOut(inner) = &e.kind else { unreachable!() };
+        let p = self.place(inner, true);
+        self.rb.addr_of(true, p, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_await(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        let ExprKind::Await(inner) = &e.kind else { unreachable!() };
+        // `await` covers its whole operand: each async call inside gets `.await`
+        if let ExprKind::Try(..) = &inner.kind {
+            self.err(inner.span, "'try' must precede 'await'");
+        }
+        self.fcx().await_depth += 1;
+        let v = self.expr_with(inner, expected);
+        self.fcx().await_depth -= 1;
+        v
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_ownership(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Ownership(op, inner) = &e.kind else { unreachable!() };
+        match op {
+            // a global (#220) is not a local binding: Swift rejects consuming it
+            OwnershipOp::Consume
+                if let ExprKind::Ident(id, g) = &inner.kind
+                    && g.is_empty()
+                    && self.global_cell(&id.name).is_some() =>
+            {
+                self.err(inner.span, "'consume' can only be applied to a local binding ('let', 'var', or parameter)");
+                self.rb.err_expr(sp)
+            }
+            // `consume x` ends `x`'s lifetime: `{ x }` moves out of the place even where
+            // Rust would only read it (`_ = consume x`, `let _ = consume x`, #110)
+            OwnershipOp::Consume if is_place_like(inner) => {
+                let v = self.expr_with(inner, expected);
+                let b = self.rb.block(thin_vec![self.rb.tail(v)], sp);
+                self.rb.block_expr(b, None)
+            }
+            OwnershipOp::Consume => self.expr_with(inner, expected),
+            OwnershipOp::Copy => {
+                if self.implicit_copies && self.last_copies.contains(&e.span) {
+                    let text = path_text_of(inner);
+                    self.note_unneeded_copy(e.span, inner, format!("{text} is not used after this, so it can move instead"));
+                }
+                let i = self.expr(inner);
+                // (a copy already: an implicit copy of `inner`)
+                if self.implicit_copies && is_clone(&i) {
+                    return i;
+                }
+                self.rb.method(i, "clone", sp, ThinVec::new(), sp)
+            }
+            OwnershipOp::Borrow => {
+                let i = self.place(inner, false);
+                self.rb.addr_of(false, i, sp)
+            }
+    }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_tuple(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Tuple(args) = &e.kind else { unreachable!() };
+        let tys = match expected.map(|t| &t.kind) {
+            Some(TypeKind::Tuple(ts, _)) if ts.len() == args.len() => ts.iter().map(Some).collect(),
+            Some(TypeKind::Infer) => vec![expected; args.len()],
+            _ => vec![None; args.len()],
+        };
+        let es: ThinVec<_> = args.iter().zip(tys).map(|(a, t)| self.expr_with(&a.value, t)).collect();
+        self.rb.tuple(es, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_paren(&mut self, e: &Expr, expected: Option<&Type>, unboxed: bool, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Paren(inner) = &e.kind else { unreachable!() };
+        self.unboxed_fn = unboxed;
+        let i = self.expr_with(inner, expected);
+        self.rb.paren(i, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_array(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Array(elems) = &e.kind else { unreachable!() };
+        // `[.read, .write]` as an `OptionSet`: the union of its elements (#153)
+        if self.option_set_type(expected).is_some() {
+            let es: ThinVec<_> = elems.iter().map(|x| self.expr_with(x, expected)).collect();
+            let arr = self.rb.array(es, sp);
+            return self.rb.call_global(&["rustyswift_rt", "SwiftOptionSet", "ts_from_elems"], thin_vec![arr], sp);
+        }
+        let et = match expected.map(|t| &t.kind) {
+            Some(TypeKind::Array(t)) => Some(&**t),
+            Some(TypeKind::Path(segs)) if segs.len() == 1 && segs[0].name.name == "Set" && segs[0].generic_args.len() == 1 => Some(&segs[0].generic_args[0]),
+            Some(TypeKind::Infer) => expected,
+            _ => None,
+        };
+        // without context, an array literal's elements share one type: `[1, x]` with
+        // `x: UInt8` is `[UInt8]`, `[1, 2.5]` is `[Double]`
+        if et.is_none() && !self.check_class_join(elems, e.span) {
+            return self.rb.err_expr(sp);
+        }
+        let inferred = if et.is_none() { self.type_of(e) } else { None };
+        let et = match (et, inferred.as_ref().map(|t| &t.kind)) {
+            (None, Some(TypeKind::Array(t))) => Some(&**t),
+            (et, _) => et,
+        };
+        // an element type that names nothing here (a callee's own type parameter: `[T]`
+        // in `f([1.5, 2])` for `f<T>(_: [T])`): the literal's own element type
+        let unknown = |t: &Type| matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].generic_args.is_empty() && {
+            let n = &s[0].name.name;
+            !self.ix.types.contains(n) && !self.is_generic_name(n) && super::ty::builtin_type(n).is_none() && !self.ix.protocols.contains_key(n) && !self.ix.typealiases.contains(n) && super::ty::builtin_protocol(n).is_none() && !matches!(n.as_str(), "Any" | "AnyObject" | "Self")
+        });
+        let own = if et.is_some_and(unknown) { self.type_of(e) } else { None };
+        let et = match own.as_ref().map(|t| &t.kind) {
+            Some(TypeKind::Array(t)) => Some(&**t),
+            _ => et,
+        };
+        // an annotated `Set<T>` (or a Dictionary, for `[]`) builds that collection
+        let coll: &[&str] = match expected.map(|t| &t.kind) {
+            Some(TypeKind::Path(segs)) if segs.len() == 1 && segs[0].name.name == "Set" => &["std", "collections", "HashSet"],
+            Some(TypeKind::Dictionary(..)) if elems.is_empty() => &["std", "collections", "HashMap"],
+            _ => &["std", "vec", "Vec"],
+        };
+        if elems.is_empty() {
+            let path: Vec<&str> = coll.iter().copied().chain(["new"]).collect();
+            return self.rb.call_global(&path, ThinVec::new(), sp);
+        }
+        let es: ThinVec<_> = elems.iter().map(|x| self.expr_with(x, et)).collect();
+        let arr = self.rb.array(es, sp);
+        let path: Vec<&str> = coll.iter().copied().chain(["from"]).collect();
+        self.rb.call_global(&path, thin_vec![arr], sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_dictionary(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Dictionary(pairs) = &e.kind else { unreachable!() };
+        let (kt, vt) = match expected.map(|t| &t.kind) {
+            Some(TypeKind::Dictionary(k, v)) => (Some(&**k), Some(&**v)),
+            Some(TypeKind::Infer) => (expected, expected),
+            _ => (None, None),
+        };
+        if pairs.is_empty() {
+            return self.rb.call_global(&["std", "collections", "HashMap", "new"], ThinVec::new(), sp);
+        }
+        let es: ThinVec<_> = pairs
+            .iter()
+            .map(|(k, v)| {
+                let psp = self.sp(k.span.to(v.span));
+                let k = self.expr_with(k, kt);
+                let v = self.expr_with(v, vt);
+                self.rb.tuple(thin_vec![k, v], psp)
+            })
+            .collect();
+        let arr = self.rb.array(es, sp);
+        self.rb.call_global(&["std", "collections", "HashMap", "from"], thin_vec![arr], sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_operator_ref(&mut self, e: &Expr, expected: Option<&Type>) -> Option<PExpr> {
+        let ExprKind::OperatorRef(op) = &e.kind else { return None };
+        if (is_arith(*op) || is_shift(*op) || *op == BinOp::Lt)
+            && let Some(TypeKind::Function { params, .. }) = expected.map(|t| self.norm_ty(t).kind)
+            && params.iter().any(|p| self.class_of_type(p).is_some()) {
+            return Some({
+                self.expr_with(&operator_closure(*op, e.span), expected)
+            });
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn operator_ref_closure(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        let ExprKind::OperatorRef(op) = &e.kind else { unreachable!() };
+        self.expr_with(&operator_closure(*op, e.span), expected)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn operator_ref(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::OperatorRef(op) = &e.kind else { unreachable!() };
+        // `+` as a function value → `|a, b| a + b` (parameter types from the callee)
+        let a = self.rb.expr_ident("__lhs", sp);
+        let b = self.rb.expr_ident("__rhs", sp);
+        let body = match op {
+            // operators lowered as runtime calls or special forms (`&+`, `??`, `...`, `===`)
+            // `xs.reduce(0, &+)`: the runtime's overflow function (#317)
+            BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul | BinOp::MaskShl | BinOp::MaskShr => {
+                self.rb.call_global(&["rustyswift_rt", overflow_fn(*op)], thin_vec![a, b], sp)
+            }
+            // operators lowered as special forms (`??`, `...`, `===`)
+            BinOp::NilCoalesce | BinOp::RangeHalfOpen | BinOp::RangeClosed | BinOp::Identical | BinOp::NotIdentical => {
+                self.err_with_note(e.span, "this operator cannot be used as a function value in rustyswift", "wrap it in a closure, e.g. `{ $0 ?? $1 }`");
+                return self.rb.err_expr(sp);
+            }
+            _ => self.rb.binary(bin_op(*op), sp, a, b, sp),
+        };
+        let params = thin_vec![
+            self.rb.param(self.rb.pat_ident("__lhs", false, sp), self.rb.ty_infer(sp), sp),
+            self.rb.param(self.rb.pat_ident("__rhs", false, sp), self.rb.ty_infer(sp), sp)
+        ];
+        self.rb.closure(params, None, body, false, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_closure(&mut self, e: &Expr, expected: Option<&Type>, unboxed: bool, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Closure(c) = &e.kind else { unreachable!() };
+        // a closure stored in a function-typed variable, field, element or payload is a
+        // `Rc<dyn Fn>`: box it, with its parameter types spelled out
+        let boxed = !unboxed && matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }));
+        let v = self.closure(c, expected, boxed, sp);
+        if !boxed {
+            return v;
+        }
+        // a stored async closure: `ts_shared_async_fn<N>(async move |a| body)`, an `Rc`
+        // of a closure returning a boxed future (`ty.rs`)
+        if let Some(TypeKind::Function { params, effects, .. }) = expected.map(|t| &t.kind)
+            && effects.is_async
+        {
+            return self.rb.call_global(&["rustyswift_rt", &format!("ts_shared_async_fn{}", params.len())], thin_vec![v], sp);
+        }
+        // a `@Sendable` one is an `Arc<dyn Fn + SwiftSendable>` (stage 2 of
+        // docs/design/proposals/multithreaded-concurrency.md)
+        let sendable = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { effects, .. }) if effects.sendable);
+        let reference: &[&str] = if sendable { &["std", "sync", "Arc", "new"] } else { &["std", "rc", "Rc", "new"] };
+        let b = self.rb.call_global(reference, thin_vec![v], sp);
+        let t = self.ty(expected.expect("function type"), TyPos::Other);
+        let c = self.rb.cast(b, t, sp);
+        self.rb.paren(c, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn expr_kind_range(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Range(lo, hi, closed) = &e.kind else { unreachable!() };
+        let ends: Vec<&Expr> = lo.iter().chain(hi.iter()).map(|b| &**b).collect();
+        let bound = self.range_bound_of(expected);
+        let ctx = self.operand_ctx(&ends, bound.as_ref());
+        let lo = lo.as_ref().map(|x| self.expr_with(x, ctx.as_ref()));
+        let hi = hi.as_ref().map(|x| self.expr_with(x, ctx.as_ref()));
+        self.rb.range(lo, hi, *closed, sp)
     }
 
     // ───────────────────────────────────────────── literal typing
@@ -1549,10 +2260,6 @@ impl<'a> Lcx<'a> {
         }
     }
 
-    /// An integer literal against its expected type:
-    /// - a numeric type → that type's suffix (`Double`/`Float` → a float literal);
-    /// - `Infer` (rustc knows the context, we don't) or a non-numeric type → unsuffixed;
-    /// - no context → `i64` (Swift's `Int`; rustc would fall back to `i32`).
     /// The numeric protocol a generic parameter `t` conforms to, if any: `Some(true)` for a
     /// floating-point one (`T: FloatingPoint`), `Some(false)` for another (`T: Numeric`).
     pub(super) fn generic_numeric(&self, t: &Type) -> Option<bool> {
@@ -1589,7 +2296,7 @@ impl<'a> Lcx<'a> {
         if !src_ok {
             return None;
         }
-        let v = self.expr(&arg);
+        let v = self.expr(arg);
         let ty = self.ty(target, TyPos::Other);
         let infer = self.rb.ty_infer(sp);
         let mut path = self.rb.global_path(&["rustyswift_rt", "ts_int_convert"], sp);
@@ -1610,6 +2317,10 @@ impl<'a> Lcx<'a> {
         self.rb.call(self.rb.expr_path(path), thin_vec![lit], sp)
     }
 
+    /// An integer literal against its expected type:
+    /// - a numeric type → that type's suffix (`Double`/`Float` → a float literal);
+    /// - `Infer` (rustc knows the context, we don't) or a non-numeric type → unsuffixed;
+    /// - no context → `i64` (Swift's `Int`; rustc would fall back to `i32`).
     fn int_lit(&mut self, text: &str, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
         let Some(t) = expected else {
             return self.rb.int(text, Some("i64"), sp);
@@ -1702,6 +2413,16 @@ impl<'a> Lcx<'a> {
 
     pub fn expect_enum(&self, expected: Option<&Type>, case: &str) -> Option<String> {
         let t = self.norm_cow(expected?);
+        // a stream's `YieldResult`, `Termination`, `BufferingPolicy` (`stream.rs`)
+        if let Some((part, throwing, _)) = self.stream_part(&t) {
+            use super::stream::{POLICY, StreamPart, TERMINATION, THROWING_TERMINATION, YIELD_RESULT};
+            return match part {
+                StreamPart::YieldResult => Some(YIELD_RESULT.into()),
+                StreamPart::Termination => Some(if throwing { THROWING_TERMINATION } else { TERMINATION }.into()),
+                StreamPart::Policy => Some(POLICY.into()),
+                _ => None,
+            };
+        }
         match &t.kind {
             TypeKind::Optional(_) if matches!(case, "none" | "some") => Some("Optional".into()),
             TypeKind::Optional(inner) => self.expect_enum(Some(inner), case),
@@ -1853,6 +2574,16 @@ impl<'a> Lcx<'a> {
         use crate::index::MemberKind as K;
         // members of the type, or of a protocol it (or the extended protocol) inherits (#70)
         let found = self.ix.owners_for(ty).iter().find_map(|o| self.ix.type_members.get(o).and_then(|m| m.get(name)).copied());
+        // a static member a class inherits: `n += 1` in a subclass's static method is
+        // `Base.n += 1` (`implicit_base`), the superclass's own storage
+        let found = found.or_else(|| {
+            self.ix
+                .hierarchy
+                .ancestors(ty)
+                .into_iter()
+                .find_map(|a| self.ix.type_members.get(&a).and_then(|m| m.get(name)).copied())
+                .filter(|k| matches!(k, K::StaticVar | K::StaticMethod))
+        });
         let Some(kind) = found else {
             // in an extension of a standard type (`extension String { … uppercased() … }`), a
             // name that is nothing else is one of the type's own members (#43)
@@ -1910,6 +2641,7 @@ impl<'a> Lcx<'a> {
             // a static member inherited from a superclass: `Base.make()`
             K::StaticMethod | K::StaticVar
                 if let Some(c) = self.self_types.last()
+                    && !(self.meta_self.is_some() && self.static_cell(c, name).is_none() && self.ix.hierarchy.ancestors(c).iter().all(|a| self.static_cell(a, name).is_none()))
                     && !self.ix.type_members.get(c).is_some_and(|m| m.contains_key(name))
                     && let Some(a) = self.ix.hierarchy.ancestors(c).into_iter().find(|a| self.ix.type_members.get(a).is_some_and(|m| m.contains_key(name))) =>
             {
@@ -1938,6 +2670,16 @@ impl<'a> Lcx<'a> {
             && let Some(p) = self.fns.last().and_then(|f| f.init_moved.get(name)).cloned()
         {
             let m = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: id.span.shrink_to_lo() }), Ident { name: p, span: id.span }), span: id.span };
+            return self.expr(&m);
+        }
+        // a lifted function's argument for a box: a new reference to it (`lifted.rs`)
+        if let Some(n) = name.strip_prefix(super::boxes::BOX_RC_PREFIX) {
+            let r = self.rb.addr_of(false, self.rb.expr_ident(n, sp), sp);
+            return self.rb.call_global(&["std", "rc", "Rc", "clone"], thin_vec![r], sp);
+        }
+        // a variable an escaping closure shares: a read of its box (`boxes.rs`)
+        if gargs.is_empty() && self.boxed_var(name).is_some() {
+            let m = self.box_member(id);
             return self.expr(&m);
         }
         // `[weak x]` / `[unowned x]` captures read through the reference
@@ -1970,6 +2712,14 @@ impl<'a> Lcx<'a> {
         if let Some(t) = self.type_ref_of_ident(id, gargs) {
             return self.type_ref_expr(&t, sp);
         }
+        // a program's function named like a std trait's method, as a value: `ts_clone`
+        // (`index::RESERVED_METHOD_NAMES`)
+        let mangled = crate::index::mangle(name, &[]);
+        let name = if mangled != name && self.var_type(name).is_none() && self.ix.candidates(name, false).iter().any(|f| f.owner.is_empty() && f.mangled == mangled) {
+            mangled.as_str()
+        } else {
+            name
+        };
         let args: ThinVec<_> = gargs.iter().map(|t| self.ty(t, TyPos::Other)).collect();
         let seg = self.rb.segment(name, self.sp(id.span), Some(args));
         self.rb.expr_path(self.rb.path_from_segments(thin_vec![seg], sp))
@@ -2019,6 +2769,17 @@ impl<'a> Lcx<'a> {
         match &e.kind {
             ExprKind::Ident(id, gargs) => self.type_ref_of_ident(id, gargs),
             ExprKind::SelfType => Some(TypeRef::SelfType),
+            // `String.UnicodeScalarView`: the scalars, as an Array (as the runtime's
+            // `unicodeScalars` is)
+            ExprKind::Member(b, n)
+                if n.name == "UnicodeScalarView"
+                    && let ExprKind::Ident(id, g) = &b.kind
+                    && matches!(id.name.as_str(), "String" | "Substring")
+                    && g.is_empty()
+                    && !self.ix.types.contains(&id.name) =>
+            {
+                Some(TypeRef::Builtin("Array".into(), vec![crate::index::named_type("UnicodeScalar")]))
+            }
             // nested standard types: `Unicode.Scalar` is `UnicodeScalar` (`char`), `Unicode.UTF8`
             // is the runtime's `UTF8` codec
             ExprKind::Member(b, n)
@@ -2046,231 +2807,24 @@ impl<'a> Lcx<'a> {
     }
 
     fn member(&mut self, base: &Expr, name: &Ident, sp: rustc_span::Span) -> PExpr {
-        if let Some(v) = self.task_member(base, name, sp) {
+        if let Some(v) = self.member_hooks_early(base, name, sp) {
             return v;
-        }
-        // `node.description` on a class hierarchy: the class trait's member, by its path, since
-        // the runtime's `SwiftDescription::description` applies to the object too
-        // (not `super.description`: that is the superclass's own body, `hier.rs`)
-        if matches!(name.name.as_str(), "description" | "debugDescription")
-            && !self.super_call
-            && let Some(c) = self.class_of_expr(base)
-            && self.ix.types.contains(&c)
-            && let Some(root) = std::iter::once(c.clone())
-                .chain(self.ix.hierarchy.ancestors(&c))
-                .filter(|k| self.is_dispatch_class(k) && self.ix.type_members.get(k).is_some_and(|m| m.contains_key(&name.name)))
-                .last()
-        {
-            let v = if is_place_like(base) { self.place(base, false) } else { self.expr(base) };
-            let d = self.rb.deref(v, sp);
-            let r_ = self.rb.addr_of(false, d, sp);
-            let p = self.rb.path(&[&format!("{root}__Class"), &name.name], sp);
-            return self.rb.call(self.rb.expr_path(p), thin_vec![r_], sp);
-        }
-        // `s.utf8.count`: counted in place, without building the view's array
-        if name.name == "count"
-            && let ExprKind::Member(text, view) = &base.kind
-            && matches!(view.name.as_str(), "utf8" | "utf16" | "unicodeScalars")
-            && self.type_of(text).is_some_and(|t| self.is_type_named(&t, "String"))
-        {
-            let t = if is_place_like(text) { self.place(text, false) } else { self.expr(text) };
-            return self.rb.method(t, &format!("ts_{}_count", view.name), self.sp(name.span), ThinVec::new(), sp);
-        }
-        // `r.isEmpty` on a `Range`/`ClosedRange`: a comparison of the bounds, so a generic
-        // `Bound: Comparable` (`extension Range where Bound: Comparable`) needs no iteration
-        if name.name == "isEmpty"
-            && let Some(TypeKind::Path(segs)) = self.type_of(base).map(|t| self.norm_ty(&t).kind)
-            && let [seg] = segs.as_slice()
-            && matches!(seg.name.name.as_str(), "Range" | "ClosedRange")
-        {
-            let r_ = if is_place_like(base) { self.place(base, false) } else { self.expr(base) };
-            let r_ = self.rb.addr_of(false, r_, sp);
-            return self.rb.call_global(&["rustyswift_rt", "ts_range_is_empty"], thin_vec![r_], sp);
         }
         let nsp = self.sp(name.span);
-        // `std.collections.BTreeMap<String, Int>.new` (#442)
-        if matches!(base.kind, ExprKind::Specialize(..)) {
-            let Some((mut p, _)) = self.specialized_crate_path(base, self.sp(base.span)) else {
-                return self.rb.err_expr(sp);
-            };
-            p.segments.push(r::PathSegment::from_ident(self.rb.ident(&name.name, nsp)));
-            return self.rb.expr_path(p);
-        }
-        // `guard.pointee`: the value behind a `Deref` value, read in place (#441)
-        if self.is_deref_pointee(base, name) {
-            let b = if is_place_like(base) { self.place(base, false) } else { self.expr(base) };
-            let d = self.rb.deref(b, sp);
-            return self.rb.paren(d, sp);
-        }
-        // `std.f64.consts.PI`, `serde_json.Value.Null`: an item of a crate, by its path
-        if let Some(mut path) = self.crate_path(base) {
-            path.push(name.clone());
-            return self.crate_path_expr(&path, sp);
-        }
-        // `[Int].self`, `[String: Int].self`: a metatype value
-        if name.name == "self"
-            && matches!(base.kind, ExprKind::Array(_) | ExprKind::Dictionary(_))
-            && let Some(t) = type_of_type_expr(base)
-        {
-            let ty = self.ty(&t, TyPos::Other);
-            let mut path = self.rb.global_path(&["rustyswift_rt", "ts_metatype"], sp);
-            path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));
-            return self.rb.call(self.rb.expr_path(path), ThinVec::new(), sp);
-        }
-        // `T.Stride.zero`: the zero of an associated type of a generic parameter,
-        // `<T::Stride as ::rustyswift_rt::AdditiveArithmetic>::zero()`
-        if name.name == "zero"
-            && let ExprKind::Member(b, a) = &base.kind
-            && let ExprKind::Ident(t, g) = &b.kind
-            && g.is_empty()
-            && self.is_generic_assoc(&t.name, &a.name)
-        {
-            let seg = |n: &Ident| PathSegment { name: n.clone(), generic_args: vec![] };
-            let at = Type { kind: TypeKind::Path(vec![seg(t), seg(a)]), span: base.span };
-            let ty = self.ty(&at, super::ty::TyPos::Other);
-            let tr = self.rb.global_path(&["rustyswift_rt", "AdditiveArithmetic"], sp);
-            let f = self.rb.expr_qpath(ty, tr, "zero", sp);
-            return self.rb.call(f, ThinVec::new(), sp);
-        }
-        // static member / enum case on a type
-        if let Some(t) = self.type_ref_of(base) {
-            // a `static var`: a global cell (#241)
-            if let Some(field) = self.static_cell(&self.type_ref_name(&t), &name.name) {
-                let m = self.cell_member(&Ident { name: field, span: name.span });
-                return self.expr(&m);
-            }
-            // `UTF8.self`: a metatype argument is the type's (unit) value; the runtime's codecs
-            // (`UTF8`, `UTF16`, `UTF32`) are unit structs
-            if name.name == "self" {
-                // the runtime's codecs are unit values (`String(decoding: b, as: UTF8.self)`)
-                if matches!(&t, TypeRef::Builtin(n, _) | TypeRef::Named(n, _) if matches!(n.as_str(), "UTF8" | "UTF16" | "UTF32") && !self.ix.types.contains(n)) {
-                    return self.type_ref_expr(&t, sp);
-                }
-                // `Self.self` in a protocol extension: `Self` is not known to be printable
-                if matches!(t, TypeRef::SelfType) && self.self_type_name().is_some_and(|n| self.ix.protocols.contains_key(&n)) {
-                    let ty = self.rb.ty_name("Self", sp);
-                    let mut path = self.rb.global_path(&["rustyswift_rt", "ts_erased_metatype"], sp);
-                    path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));
-                    return self.rb.call(self.rb.expr_path(path), ThinVec::new(), sp);
-                }
-                // `Int.self`, `T.self`: a metatype value, `Metatype::<T>::new()`
-                let tp = self.type_ref_path(&t, sp);
-                let ty = self.rb.ty_path(tp);
-                let mut path = self.rb.global_path(&["rustyswift_rt", "ts_metatype"], sp);
-                path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));
-                return self.rb.call(self.rb.expr_path(path), ThinVec::new(), sp);
-            }
-            let tname = self.type_ref_name(&t);
-            if self.ix.enums.contains_key(&tname) && self.ix.case_in(&tname, &name.name).is_some() {
-                let ga = match &t { TypeRef::Named(_, g) => g.clone(), _ => vec![] };
-                let segs = vec![PathSegment { name: Ident { name: tname.clone(), span: base.span }, generic_args: ga }];
-                return self.enum_case_value(Some(&segs), name, None, None, sp);
-            }
-            // `Int.init` as a function value (`strings.compactMap(Int.init)`): a closure over
-            // the conversion, failable for text as `Int(text)` is
-            if let TypeRef::Builtin(b, _) = &t
-                && name.name == "init"
-                && is_primitive_numeric(b)
-            {
-                let arg = self.rb.expr_ident("__x", sp);
-                let tp = self.type_ref_path(&t, sp);
-                let ty = self.rb.ty_path(tp);
-                let infer = self.rb.ty_infer(sp);
-                let mut path = self.rb.global_path(&["rustyswift_rt", "ts_convert"], sp);
-                path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
-                    span: sp,
-                    args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty)), r::AngleBracketedArg::Arg(r::GenericArg::Type(infer))],
-                })));
-                let f = self.rb.expr_path(path);
-                let body = self.rb.call(f, thin_vec![arg], sp);
-                let param = self.rb.param(self.rb.pat_ident("__x", false, sp), self.rb.ty_infer(sp), sp);
-                return self.rb.closure(thin_vec![param], None, body, false, sp);
-            }
-            if let TypeRef::Builtin(b, _) = &t
-                && let Some(c) = builtin_constant(b, &name.name)
-            {
-                return self.rb.expr_global(c, sp);
-            }
-            // `T.zero`, `T.max`, `Self.pi` on a generic parameter of a numeric protocol (or
-            // `Self` in `extension BinaryInteger`): the runtime trait's static function
-            let generic_numeric = match &t {
-                TypeRef::Named(n, g) if g.is_empty() && self.is_generic_name(n) => Some(n.clone()),
-                TypeRef::SelfType if self.is_generic_name("Self") => Some("Self".to_string()),
-                _ => None,
-            }
-            .is_some_and(|n| self.generic_numeric(&crate::index::named_type(&n)).is_some());
-            let is_call = name.name == "allCases"
-                || generic_numeric
-                // (a computed property of that type, or of another, unless the type has its own
-                // stored `static let` of that name)
-                || self.ix.computed_on.contains(&(tname.clone(), name.name.clone()))
-                || (self.ix.computed.contains(&name.name) && !self.ix.member_types.get(&tname).is_some_and(|m| m.contains_key(&name.name)))
-                || matches!(t, TypeRef::Builtin(..))
-                || self.ix.lazy_statics.contains(&(tname.clone(), name.name.clone()));
-            let mname = if is_call { rename_method(&name.name) } else { name.name.as_str() };
-            let mut p = self.type_ref_path(&t, sp);
-            p.segments.push(r::PathSegment::from_ident(self.rb.ident(mname, nsp)));
-            p.span = sp;
-            let path = self.rb.expr_path(p);
-            return if is_call { self.rb.call(path, ThinVec::new(), sp) } else { path };
-        }
-        // labeled tuple element: `pair.first` → `pair.0`
-        if let ExprKind::Ident(id, _) = &base.kind
-            && let Some(i) = self.fns.last().and_then(|f| f.tuple_labels.get(&id.name)).and_then(|ls| ls.iter().position(|l| l.as_deref() == Some(name.name.as_str())))
-        {
-            let b = self.expr(base);
-            return self.rb.field(b, &i.to_string(), nsp, sp);
-        }
-        // a value whose type is a labeled tuple (`func f() -> (min: Int, max: Int)`, `[(key: K, value: V)]`)
-        if name.name.parse::<usize>().is_err()
-            && let Some(t) = self.type_of(base)
-            && let TypeKind::Tuple(_, ls) = &self.norm_cow(&t).kind
-            && let Some(i) = ls.iter().position(|l| l.as_deref() == Some(name.name.as_str()))
-        {
-            let b = self.recv_value(base);
-            return self.rb.field(b, &i.to_string(), nsp, sp);
-        }
-        // `self.x` inside an init → field local
-        if let ExprKind::SelfValue = base.kind
-            && let Some(init) = self.fns.last().and_then(|f| f.init.as_ref())
-            && init.fields.contains(&name.name)
-        {
-            let local = self.rb.expr_ident(&format!("__self_{}", name.name), sp);
-            // a class init reads a copy, so the local can still initialize the object
-            if self.fns.last().is_some_and(|f| f.class_init.is_some()) {
-                let r = self.rb.addr_of(false, local, sp);
-                return self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp);
-            }
-            return local;
-        }
-        // class properties (`class.rs`)
-        if let Some(p) = self.class_subst_place(name, sp) {
-            return p;
-        }
-        if let Some((c, p)) = self.class_prop_of(base, &name.name) {
-            return self.class_prop_read(base, &c, &p, name, sp);
-        }
-        if let Some(v) = self.class_read_projection(base, name, sp) {
+        if let Some(v) = self.member_hooks_late(base, name, sp, nsp) {
             return v;
-        }
-        // `x.description` with `x: T`, `T: CustomStringConvertible` (`Display`):
-        // `ToString::to_string(&x)` (#306)
-        if name.name == "description"
-            && let Some(t) = self.type_of(base)
-            && self.generic_conforms(&t, "CustomStringConvertible")
-        {
-            let b = self.place(base, false);
-            let r = self.rb.addr_of(false, b, sp);
-            return self.rb.call_global(&["std", "string", "ToString", "to_string"], thin_vec![r], sp);
         }
         let is_field = self.is_field_access(base, &name.name);
         // `ring.count`, `ring.first`: a collection protocol's property on the program's own
         // collection type (#330)
         if !is_field
-            && let Some(Recv::Crate(owner)) = self.type_of(base).map(|t| self.recv_of(&t))
-            && self.ix.methods_on(&owner, &name.name).is_empty()
-            && !self.ix.member_types.get(&owner).is_some_and(|m| m.contains_key(&name.name))
-            && let Some(tr) = super::user_collection_trait(self.ix, &owner, rename_method(&name.name))
+            && let Some(tr) = self.opaque_collection_trait(base, rename_method(&name.name)).or_else(|| {
+                let Some(Recv::Crate(owner)) = self.type_of(base).map(|t| self.recv_of(&t)) else { return None };
+                if !self.ix.methods_on(&owner, &name.name).is_empty() || self.ix.member_types.get(&owner).is_some_and(|m| m.contains_key(&name.name)) {
+                    return None;
+                }
+                super::user_collection_trait(self.ix, &owner, rename_method(&name.name))
+            })
         {
             let b = self.place(base, false);
             let r = self.rb.addr_of(false, b, sp);
@@ -2307,9 +2861,292 @@ impl<'a> Lcx<'a> {
             // computed property / zero-argument accessor (`n.abs` of an `extension Int`, #347)
             let own = matches!(self.type_of(base).map(|t| self.recv_of(&t)), Some(Recv::Crate(_)));
             let renamed = self.receiver_slot(base, &name.name).or_else(|| if own { None } else { self.foreign_ext_member(&name.name) });
-            let mname = renamed.as_deref().unwrap_or(rename_method(&name.name));
+            // (a computed property named like a std trait's method: `ts_hash`, as declared)
+            let program = own
+                || (self.ix.computed.contains(&name.name)
+                    && match self.type_of(base).map(|t| self.recv_of(&t)) {
+                        // (an extension's computed property of a standard type)
+                        Some(Recv::Builtin(n)) => self.ix.computed_on.contains(&(n, name.name.clone())),
+                        _ => true,
+                    });
+            let reserved = program.then(|| crate::index::mangle(&name.name, &[])).filter(|m| *m != name.name);
+            // (`sub.shout` of an `extension Substring` beside an `extension StringProtocol`)
+            let renamed = renamed.or_else(|| self.text_ext_member(base, &name.name, &crate::index::mangle(&name.name, &[])));
+            let mname = renamed.as_deref().or(reserved.as_deref()).unwrap_or(rename_method(&name.name));
             self.rb.method(b, mname, nsp, ThinVec::new(), sp)
         }
+    }
+
+    /// Split out of `member` to keep that function's stack frame small: it is on the
+    /// recursion of nested expressions, and a debug build gives every local of a function its own slot.
+    #[inline(never)]
+    fn member_hooks_early(&mut self, base: &Expr, name: &Ident, sp: rustc_span::Span) -> Option<PExpr> {
+        if let Some(v) = self.task_member(base, name, sp) {
+            return Some(v);
+        }
+        // a computed type property (or `.self`) of a class with a metatype (`meta.rs`)
+        if let Some(v) = self.meta_type_read(base, name, sp) {
+            return Some(v);
+        }
+        // `node.description` on a class hierarchy: the class trait's member, by its path, since
+        // the runtime's `SwiftDescription::description` applies to the object too
+        // (not `super.description`: that is the superclass's own body, `hier.rs`)
+        if matches!(name.name.as_str(), "description" | "debugDescription")
+            && !self.super_call
+            && let Some(c) = self.class_of_expr(base)
+            && self.ix.types.contains(&c)
+            && let Some(root) = std::iter::once(c.clone())
+                .chain(self.ix.hierarchy.ancestors(&c))
+                .filter(|k| self.is_dispatch_class(k) && self.ix.type_members.get(k).is_some_and(|m| m.contains_key(&name.name)))
+                .last()
+        {
+            let v = if is_place_like(base) { self.place(base, false) } else { self.expr(base) };
+            let d = self.rb.deref(v, sp);
+            let r_ = self.rb.addr_of(false, d, sp);
+            let p = self.rb.path(&[&format!("{root}__Class"), &name.name], sp);
+            return Some(self.rb.call(self.rb.expr_path(p), thin_vec![r_], sp));
+        }
+        // `s.utf8.count`: counted in place, without building the view's array
+        if name.name == "count"
+            && let ExprKind::Member(text, view) = &base.kind
+            && matches!(view.name.as_str(), "utf8" | "utf16" | "unicodeScalars")
+            && self.type_of(text).is_some_and(|t| self.is_type_named(&t, "String"))
+        {
+            let t = if is_place_like(text) { self.place(text, false) } else { self.expr(text) };
+            return Some(self.rb.method(t, &format!("ts_{}_count", view.name), self.sp(name.span), ThinVec::new(), sp));
+        }
+        // `r.isEmpty` on a `Range`/`ClosedRange`: a comparison of the bounds, so a generic
+        // `Bound: Comparable` (`extension Range where Bound: Comparable`) needs no iteration
+        if name.name == "isEmpty"
+            && let Some(TypeKind::Path(segs)) = self.type_of(base).map(|t| self.norm_ty(&t).kind)
+            && let [seg] = segs.as_slice()
+            && matches!(seg.name.name.as_str(), "Range" | "ClosedRange")
+        {
+            let r_ = if is_place_like(base) { self.place(base, false) } else { self.expr(base) };
+            let r_ = self.rb.addr_of(false, r_, sp);
+            return Some(self.rb.call_global(&["rustyswift_rt", "ts_range_is_empty"], thin_vec![r_], sp));
+        }
+        None
+    }
+
+    /// Split out of `member` to keep that function's stack frame small: it is on the
+    /// recursion of nested expressions, and a debug build gives every local of a function its own slot.
+    #[inline(never)]
+    fn member_hooks_late(&mut self, base: &Expr, name: &Ident, sp: rustc_span::Span, nsp: rustc_span::Span) -> Option<PExpr> {
+        // `std.collections.BTreeMap<String, Int>.new` (#442)
+        if matches!(base.kind, ExprKind::Specialize(..)) {
+            let Some((mut p, _)) = self.specialized_crate_path(base, self.sp(base.span)) else {
+                return Some(self.rb.err_expr(sp));
+            };
+            p.segments.push(r::PathSegment::from_ident(self.rb.ident(&name.name, nsp)));
+            return Some(self.rb.expr_path(p));
+        }
+        // `guard.pointee`: the value behind a `Deref` value, read in place (#441)
+        if self.is_deref_pointee(base, name) {
+            let b = if is_place_like(base) { self.place(base, false) } else { self.expr(base) };
+            let d = self.rb.deref(b, sp);
+            return Some(self.rb.paren(d, sp));
+        }
+        // `std.f64.consts.PI`, `serde_json.Value.Null`: an item of a crate, by its path
+        if let Some(mut path) = self.crate_path(base) {
+            path.push(name.clone());
+            return Some(self.crate_path_expr(&path, sp));
+        }
+        // `[Int].self`, `[String: Int].self`: a metatype value
+        if name.name == "self"
+            && matches!(base.kind, ExprKind::Array(_) | ExprKind::Dictionary(_))
+            && let Some(t) = type_of_type_expr(base)
+        {
+            let ty = self.ty(&t, TyPos::Other);
+            let mut path = self.rb.global_path(&["rustyswift_rt", "ts_metatype"], sp);
+            path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));
+            return Some(self.rb.call(self.rb.expr_path(path), ThinVec::new(), sp));
+        }
+        // `Int?.none`, `Optional<Int>.none`: `Option::<i64>::None`
+        if name.name == "none"
+            && let Some(t) = optional_type_expr(self.ix, base)
+        {
+            let ty = self.ty(&t, TyPos::Other);
+            let mut path = self.rb.global_path(&["std", "option", "Option", "None"], sp);
+            let n = path.segments.len();
+            path.segments[n - 2].args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));
+            return Some(self.rb.expr_path(path));
+        }
+        // `T.Stride.zero`: the zero of an associated type of a generic parameter,
+        // `<T::Stride as ::rustyswift_rt::AdditiveArithmetic>::zero()`
+        if name.name == "zero"
+            && let ExprKind::Member(b, a) = &base.kind
+            && let ExprKind::Ident(t, g) = &b.kind
+            && g.is_empty()
+            && self.is_generic_assoc(&t.name, &a.name)
+        {
+            let seg = |n: &Ident| PathSegment { name: n.clone(), generic_args: vec![] };
+            let at = Type { kind: TypeKind::Path(vec![seg(t), seg(a)]), span: base.span };
+            let ty = self.ty(&at, super::ty::TyPos::Other);
+            let tr = self.rb.global_path(&["rustyswift_rt", "AdditiveArithmetic"], sp);
+            let f = self.rb.expr_qpath(ty, tr, "zero", sp);
+            return Some(self.rb.call(f, ThinVec::new(), sp));
+        }
+        // `Value.zero` of an associated type a protocol extension constrains
+        // (`extension Store where Value: AdditiveArithmetic`): `<Self::Value as …>::zero()`
+        if name.name == "zero"
+            && let ExprKind::Ident(t, g) = &base.kind
+            && g.is_empty()
+            && !self.is_generic_name(&t.name)
+            && self.assoc_bounds.iter().any(|(a, _)| *a == t.name)
+            && self.var_type(&t.name).is_none()
+        {
+            let ty = self.ty(&crate::index::named_type(&t.name), super::ty::TyPos::Other);
+            let tr = self.rb.global_path(&["rustyswift_rt", "AdditiveArithmetic"], sp);
+            let f = self.rb.expr_qpath(ty, tr, "zero", sp);
+            return Some(self.rb.call(f, ThinVec::new(), sp));
+        }
+        // static member / enum case on a type
+        if let Some(t) = self.type_ref_of(base) {
+            // a `static var`: a global cell (#241)
+            if let Some(field) = self.static_cell(&self.type_ref_name(&t), &name.name) {
+                let m = self.cell_member(&Ident { name: field.clone(), span: name.span });
+                let v = self.expr(&m);
+                // a task-local: the running task's binding, else the cell's value (`task_local.rs`)
+                return Some(if self.task_locals.contains_key(&field) { self.task_local_read(&field, v, sp) } else { v });
+            }
+            // `Trace.$id` other than in `Trace.$id.withValue(…)`
+            if name.name.starts_with('$')
+                && let Some(v) = self.task_local_projection_value(&Expr { kind: ExprKind::Member(Box::new(base.clone()), name.clone()), span: name.span }, sp)
+            {
+                return Some(v);
+            }
+            // `UTF8.self`: a metatype argument is the type's (unit) value; the runtime's codecs
+            // (`UTF8`, `UTF16`, `UTF32`) are unit structs
+            if name.name == "self" {
+                // the runtime's codecs are unit values (`String(decoding: b, as: UTF8.self)`)
+                if matches!(&t, TypeRef::Builtin(n, _) | TypeRef::Named(n, _) if matches!(n.as_str(), "UTF8" | "UTF16" | "UTF32") && !self.ix.types.contains(n)) {
+                    return Some(self.type_ref_expr(&t, sp));
+                }
+                // `Self.self` in a protocol extension: `Self` is not known to be printable
+                if matches!(t, TypeRef::SelfType) && self.self_type_name().is_some_and(|n| self.ix.protocols.contains_key(&n)) {
+                    let ty = self.rb.ty_name("Self", sp);
+                    let mut path = self.rb.global_path(&["rustyswift_rt", "ts_erased_metatype"], sp);
+                    path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));
+                    return Some(self.rb.call(self.rb.expr_path(path), ThinVec::new(), sp));
+                }
+                // `Int.self`, `T.self`: a metatype value, `Metatype::<T>::new()`
+                let tp = self.type_ref_path(&t, sp);
+                let ty = self.rb.ty_path(tp);
+                let mut path = self.rb.global_path(&["rustyswift_rt", "ts_metatype"], sp);
+                path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));
+                return Some(self.rb.call(self.rb.expr_path(path), ThinVec::new(), sp));
+            }
+            let tname = self.type_ref_name(&t);
+            if self.ix.enums.contains_key(&tname) && self.ix.case_in(&tname, &name.name).is_some() {
+                let ga = match &t { TypeRef::Named(_, g) => g.clone(), _ => vec![] };
+                let segs = vec![PathSegment { name: Ident { name: tname.clone(), span: base.span }, generic_args: ga }];
+                return Some(self.enum_case_value(Some(&segs), name, None, None, sp));
+            }
+            // `Int.init` as a function value (`strings.compactMap(Int.init)`): a closure over
+            // the conversion, failable for text as `Int(text)` is
+            if let TypeRef::Builtin(b, _) = &t
+                && name.name == "init"
+                && is_primitive_numeric(b)
+            {
+                let arg = self.rb.expr_ident("__x", sp);
+                let tp = self.type_ref_path(&t, sp);
+                let ty = self.rb.ty_path(tp);
+                let infer = self.rb.ty_infer(sp);
+                let mut path = self.rb.global_path(&["rustyswift_rt", "ts_convert"], sp);
+                path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+                    span: sp,
+                    args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty)), r::AngleBracketedArg::Arg(r::GenericArg::Type(infer))],
+                })));
+                let f = self.rb.expr_path(path);
+                let body = self.rb.call(f, thin_vec![arg], sp);
+                let param = self.rb.param(self.rb.pat_ident("__x", false, sp), self.rb.ty_infer(sp), sp);
+                return Some(self.rb.closure(thin_vec![param], None, body, false, sp));
+            }
+            if let TypeRef::Builtin(b, _) = &t
+                && let Some(c) = builtin_constant(b, &name.name)
+            {
+                return Some(self.rb.expr_global(c, sp));
+            }
+            // `T.zero`, `T.max`, `Self.pi` on a generic parameter of a numeric protocol (or
+            // `Self` in `extension BinaryInteger`): the runtime trait's static function
+            let generic_numeric = match &t {
+                TypeRef::Named(n, g) if g.is_empty() && self.is_generic_name(n) => Some(n.clone()),
+                TypeRef::SelfType if self.is_generic_name("Self") => Some("Self".to_string()),
+                _ => None,
+            }
+            .is_some_and(|n| self.generic_numeric(&crate::index::named_type(&n)).is_some());
+            let is_call = name.name == "allCases"
+                || generic_numeric
+                // (a computed property of that type, or of another, unless the type has its own
+                // stored `static let` of that name)
+                || self.ix.computed_on.contains(&(tname.clone(), name.name.clone()))
+                || (self.ix.computed.contains(&name.name) && !self.ix.member_types.get(&tname).is_some_and(|m| m.contains_key(&name.name)))
+                || matches!(t, TypeRef::Builtin(..))
+                || self.ix.lazy_statics.contains(&(tname.clone(), name.name.clone()));
+            // (a computed `static var` named like a std trait's method: `ts_eq`, as declared)
+            let reserved = (is_call && !matches!(t, TypeRef::Builtin(..))).then(|| crate::index::mangle(&name.name, &[])).filter(|m| *m != name.name);
+            let mname = match &reserved {
+                Some(m) => m.as_str(),
+                None if is_call => rename_method(&name.name),
+                None => name.name.as_str(),
+            };
+            let mut p = self.type_ref_path(&t, sp);
+            p.segments.push(r::PathSegment::from_ident(self.rb.ident(mname, nsp)));
+            p.span = sp;
+            let path = self.rb.expr_path(p);
+            return Some(if is_call { self.rb.call(path, ThinVec::new(), sp) } else { path });
+        }
+        // labeled tuple element: `pair.first` → `pair.0`
+        if let ExprKind::Ident(id, _) = &base.kind
+            && let Some(i) = self.fns.last().and_then(|f| f.tuple_labels.get(&id.name)).and_then(|ls| ls.iter().position(|l| l.as_deref() == Some(name.name.as_str())))
+        {
+            let b = self.expr(base);
+            return Some(self.rb.field(b, &i.to_string(), nsp, sp));
+        }
+        // a value whose type is a labeled tuple (`func f() -> (min: Int, max: Int)`, `[(key: K, value: V)]`)
+        if name.name.parse::<usize>().is_err()
+            && let Some(t) = self.type_of(base)
+            && let TypeKind::Tuple(_, ls) = &self.norm_cow(&t).kind
+            && let Some(i) = ls.iter().position(|l| l.as_deref() == Some(name.name.as_str()))
+        {
+            let b = self.recv_value(base);
+            return Some(self.rb.field(b, &i.to_string(), nsp, sp));
+        }
+        // `self.x` inside an init → field local
+        if let ExprKind::SelfValue = base.kind
+            && let Some(init) = self.fns.last().and_then(|f| f.init.as_ref())
+            && init.fields.contains(&name.name)
+        {
+            let local = self.rb.expr_ident(&format!("__self_{}", name.name), sp);
+            // a class init reads a copy, so the local can still initialize the object
+            if self.fns.last().is_some_and(|f| f.class_init.is_some()) {
+                let r = self.rb.addr_of(false, local, sp);
+                return Some(self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp));
+            }
+            return Some(local);
+        }
+        // class properties (`class.rs`)
+        if let Some(p) = self.class_subst_place(name, sp) {
+            return Some(p);
+        }
+        if let Some((c, p)) = self.class_prop_of(base, &name.name) {
+            return Some(self.class_prop_read(base, &c, &p, name, sp));
+        }
+        if let Some(v) = self.class_read_projection(base, name, sp) {
+            return Some(v);
+        }
+        // `x.description` with `x: T`, `T: CustomStringConvertible` (`Display`):
+        // `ToString::to_string(&x)` (#306)
+        if name.name == "description"
+            && let Some(t) = self.type_of(base)
+            && self.generic_conforms(&t, "CustomStringConvertible")
+        {
+            let b = self.place(base, false);
+            let r = self.rb.addr_of(false, b, sp);
+            return Some(self.rb.call_global(&["std", "string", "ToString", "to_string"], thin_vec![r], sp));
+        }
+        None
     }
 
     /// Is `t` a known type that is neither the program's nor a Swift core one: a std or crate type
@@ -2377,6 +3214,11 @@ impl<'a> Lcx<'a> {
                 _ => {}
             }
         }
+        // a value of a Rust type has Rust's methods, called with parentheses: a member read
+        // without them is one of its public fields (`out.status` of a `std.process.Output`)
+        if self.type_of(base).is_some_and(|t| self.is_rust_path_type(&self.norm_ty(&t))) {
+            return true;
+        }
         match self.type_of(base).map(|t| self.recv_of(&t)) {
             Some(Recv::Crate(n)) => self.ix.structs.get(&n).is_some_and(|s| s.fields.iter().any(|(f, _)| f == name)),
             Some(Recv::Builtin(_)) => false,
@@ -2386,6 +3228,7 @@ impl<'a> Lcx<'a> {
 
     /// Lower an expression used as a place (assignment target, `&x`, subscripts).
     pub fn place(&mut self, e: &Expr, mutable: bool) -> PExpr {
+        self.check_private(e);
         // a place is borrowed, never copied (`ts_set(&xs)`, not `ts_set(&xs.clone())`)
         let fresh = self.implicit_copies && self.borrowed_args.insert(e.span);
         let v = self.depth_guarded(e, |l| l.place_unguarded(e, mutable));
@@ -2397,6 +3240,13 @@ impl<'a> Lcx<'a> {
 
     fn place_unguarded(&mut self, e: &Expr, mutable: bool) -> PExpr {
         let sp = self.sp(e.span);
+        // `x[keyPath: kp]` is the getter's value (a change below it is written back, `writeback.rs`)
+        if super::key_path::key_path_subscript(e).is_some() {
+            if mutable && !self.type_of(e).is_some_and(|t| self.is_class_ref(&t)) {
+                self.err(e.span, "changing a value through a key path here is not supported in rustyswift; read it into a `var`, change that, and assign it back");
+            }
+            return self.expr(e);
+        }
         match &e.kind {
             ExprKind::Subscript(base, args) => {
                 if let Some(d) = default_arg(args) {
@@ -2408,6 +3258,14 @@ impl<'a> Lcx<'a> {
                 if self.user_subscript(base, args).is_some()
                     && self.type_of(base).is_some_and(|t| self.is_class_ref(&t))
                     && (!mutable || self.type_of(e).is_some_and(|t| self.is_class_ref(&t)))
+                {
+                    return self.subscript_get(base, args, sp);
+                }
+                // `ring[a..<b]` of the program's own collection is a new `Slice` value, not a place
+                // (and so is an element of a `Slice`)
+                if !mutable
+                    && (self.collection_slice_type(base, args).is_some()
+                        || matches!(self.type_of(base).map(|t| self.recv_of(&t)), Some(Recv::Crate(o)) if super::is_runtime_slice(self.ix, &o)))
                 {
                     return self.subscript_get(base, args, sp);
                 }
@@ -2472,6 +3330,11 @@ impl<'a> Lcx<'a> {
             ExprKind::Paren(inner) => {
                 let i = self.place(inner, mutable);
                 self.rb.paren(i, sp)
+            }
+            // a boxed variable (`boxes.rs`): as a class property, `__tsBox.x`
+            ExprKind::Ident(id, ga) if ga.is_empty() && self.boxed_var(&id.name).is_some() => {
+                let m = self.box_member(id);
+                self.place(&m, mutable)
             }
             // a global cell (#220): as a class property, `__tsG.x`
             ExprKind::Ident(id, ga) if ga.is_empty() && (self.global_cell(&id.name).is_some() || self.qualified_extern_cell(id)) => {
@@ -2682,8 +3545,29 @@ impl<'a> Lcx<'a> {
             self.err_with_note(base.span, "value of type 'Self' has no subscripts", "`Self` is any `Sequence`; extend `Collection` (or `Array`) to use subscripts");
             return self.rb.err_expr(sp);
         }
+        // `slice[i]` and `slice[a..<b]` of a `Slice` of the program's own collection
+        if args.len() == 1
+            && args[0].label.is_none()
+            && let Some(Recv::Crate(o)) = self.type_of(base).map(|t| self.recv_of(&t))
+            && super::is_runtime_slice(self.ix, &o)
+        {
+            let ranged = is_range_expr(&args[0].value);
+            let a = self.expr(&args[0].value);
+            let br = self.subscript_recv(base, false, sp);
+            return if ranged {
+                self.rb.call_global(&["rustyswift_rt", "Slice", "ts_sub"], thin_vec![br, a], sp)
+            } else {
+                self.rb.call_global(&["rustyswift_rt", "Collection", "ts_subscript"], thin_vec![br, a], sp)
+            };
+        }
         // `c[i]` on a generic collection: `::rustyswift_rt::Collection::ts_subscript(&c, i)` (#330)
         if args.len() == 1 && args[0].label.is_none() && self.is_generic_collection(base) {
+            // `self[i..<j]`: its `SubSequence`, a `Slice` (`::rustyswift_rt::ts_slice(self, i..j)`)
+            if is_range_expr(&args[0].value) {
+                let r = self.expr(&args[0].value);
+                let br = if matches!(base.kind, ExprKind::SelfValue) { self.rb.expr_ident("self", sp) } else { self.subscript_recv(base, false, sp) };
+                return self.rb.call_global(&["rustyswift_rt", "ts_slice"], thin_vec![br, r], sp);
+            }
             let idx = self.expr(&args[0].value);
             let br = if matches!(base.kind, ExprKind::SelfValue) { self.rb.expr_ident("self", sp) } else { self.subscript_recv(base, false, sp) };
             return self.rb.call_global(&["rustyswift_rt", "Collection", "ts_subscript"], thin_vec![br, idx], sp);
@@ -2713,14 +3597,58 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── operators
 
     fn binary(&mut self, op: BinOp, l: &Expr, r_: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        if let Some(v) = self.binary_hooks(op, l, r_, expected, sp) {
+            return v;
+        }
+        // (the operator itself, without the whitespace around it: an error points at it, as
+        // Swift's does)
+        let gap = l.span.shrink_to_hi().to(r_.span.shrink_to_lo());
+        let gap = match self.sess.source_map().span_to_snippet(self.sp(gap)) {
+            Ok(text) if !text.trim().is_empty() => {
+                let lead = (text.len() - text.trim_start().len()) as u32;
+                let trail = (text.len() - text.trim_end().len()) as u32;
+                rustyswift_syntax::Span::new(gap.lo + lead, gap.hi - trail)
+            }
+            _ => gap,
+        };
+        let op_sp = self.sp(gap);
+        // x == nil / x != nil
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            let (subject, nil) = match (&l.kind, &r_.kind) {
+                (_, ExprKind::Nil) => (Some(l), true),
+                (ExprKind::Nil, _) => (Some(r_), true),
+                _ => (None, false),
+            };
+            if let (Some(s), true) = (subject, nil) {
+                let s = self.expr(s);
+                let m = if op == BinOp::Eq { "is_none" } else { "is_some" };
+                return self.rb.method(s, m, op_sp, ThinVec::new(), sp);
+            }
+        }
+        match op {
+            // `a ?? b` with an optional `b` is optional too: `a.or_else(|| b)`
+            BinOp::NilCoalesce if let Some(v) = self.binary_op_nil_coalesce(op, l, r_, sp, op_sp) => v,
+            BinOp::NilCoalesce => self.binary_op_nil_coalesce_default(op, l, r_, expected, sp, op_sp),
+            BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul | BinOp::MaskShl | BinOp::MaskShr => self.binary_op_wrap_add(op, l, r_, expected, sp),
+            BinOp::RangeHalfOpen | BinOp::RangeClosed => self.binary_op_range_half_open(op, l, r_, expected, sp),
+            BinOp::Add if self.is_array_operand(l) || self.is_array_operand(r_) => self.binary_op_add(op, l, r_, sp),
+            BinOp::Add if self.is_string_operand(l) || self.is_string_operand(r_) => self.binary_op_string_concat(op, l, r_, sp, op_sp),
+            _ => self.binary_op_other(op, l, r_, expected, sp, op_sp),
+        }
+    }
+
+    /// Split out of `binary` to keep that function's stack frame small: it is on the
+    /// recursion of nested expressions, and a debug build gives every local of a function its own slot.
+    #[inline(never)]
+    fn binary_hooks(&mut self, op: BinOp, l: &Expr, r_: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> Option<PExpr> {
         // an operator function on a class
         if (is_arith(op) || is_shift(op) || op == BinOp::Lt)
             && let Some(v) = self.class_operator_call(binop_text(op), false, &[l, r_], sp)
         {
-            return v;
+            return Some(v);
         }
         if matches!(op, BinOp::Identical | BinOp::NotIdentical) {
-            return self.class_identity(op, l, r_, sp);
+            return Some(self.class_identity(op, l, r_, sp));
         }
         // `pattern ~= value`: a range pattern contains the value (`::rustyswift_rt::ts_pattern_match`);
         // any other pattern is compared with `==`, as Swift's `~=` for `Equatable` does
@@ -2732,7 +3660,7 @@ impl<'a> Lcx<'a> {
             };
             let range_typed = self.type_of(l).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && matches!(segs[0].name.name.as_str(), "Range" | "ClosedRange")));
             if !is_range(l) && !range_typed {
-                return self.binary(BinOp::Eq, l, r_, expected, sp);
+                return Some(self.binary(BinOp::Eq, l, r_, expected, sp));
             }
             let ends: Vec<&Expr> = match &l.kind {
                 ExprKind::Paren(x) => match &x.kind {
@@ -2752,194 +3680,219 @@ impl<'a> Lcx<'a> {
             let (psp, vsp) = (p.span, v.span);
             let p = self.rb.addr_of(false, p, psp);
             let v = self.rb.addr_of(false, v, vsp);
-            return self.rb.call_global(&["rustyswift_rt", "ts_pattern_match"], thin_vec![p, v], sp);
+            return Some(self.rb.call_global(&["rustyswift_rt", "ts_pattern_match"], thin_vec![p, v], sp));
         }
-        let op_sp = self.sp(l.span.shrink_to_hi().to(r_.span.shrink_to_lo()));
-        // x == nil / x != nil
-        if matches!(op, BinOp::Eq | BinOp::Ne) {
-            let (subject, nil) = match (&l.kind, &r_.kind) {
-                (_, ExprKind::Nil) => (Some(l), true),
-                (ExprKind::Nil, _) => (Some(r_), true),
-                _ => (None, false),
-            };
-            if let (Some(s), true) = (subject, nil) {
-                let s = self.expr(s);
-                let m = if op == BinOp::Eq { "is_none" } else { "is_some" };
-                return self.rb.method(s, m, op_sp, ThinVec::new(), sp);
-            }
-        }
-        match op {
-            // `a ?? b` with an optional `b` is optional too: `a.or_else(|| b)`
-            BinOp::NilCoalesce
-                if let Some(lt) = self.type_of(l).map(|t| self.norm_ty(&t))
-                    && matches!(&lt.kind, TypeKind::Optional(i) if !matches!(i.kind, TypeKind::Optional(_)))
-                    && (matches!(r_.kind, ExprKind::Nil) || self.type_of(r_).is_some_and(|t| matches!(self.norm_cow(&t).kind, TypeKind::Optional(_)))) =>
-            {
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn binary_op_nil_coalesce(&mut self, op: BinOp, l: &Expr, r_: &Expr, sp: rustc_span::Span, op_sp: rustc_span::Span) -> Option<PExpr> {
+        let BinOp::NilCoalesce = op else { return None };
+        if let Some(lt) = self.type_of(l).map(|t| self.norm_ty(&t))
+            && matches!(&lt.kind, TypeKind::Optional(i) if !matches!(i.kind, TypeKind::Optional(_)))
+            && (matches!(r_.kind, ExprKind::Nil) || self.type_of(r_).is_some_and(|t| matches!(self.norm_cow(&t).kind, TypeKind::Optional(_)))) {
+            return Some({
                 let a = self.expr(l);
                 let b = self.expr_with(r_, Some(&lt));
                 let bsp = b.span;
                 let clo = self.rb.closure(ThinVec::new(), None, b, false, bsp);
                 self.rb.method(a, "or_else", op_sp, thin_vec![clo], sp)
-            }
-            BinOp::NilCoalesce => {
-                let inner = expected.filter(|t| !is_infer(Some(t))).cloned().or_else(|| match self.type_of(l).map(|t| t.kind) {
-                    Some(TypeKind::Optional(i)) => Some(*i),
-                    _ => None,
-                });
-                let a = self.expr(l);
-                let b = self.expr_with(r_, inner.as_ref());
-                let bsp = b.span;
-                let clo = self.rb.closure(ThinVec::new(), None, b, false, bsp);
-                self.rb.method(a, "unwrap_or_else", op_sp, thin_vec![clo], sp)
-            }
-            BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul | BinOp::MaskShl | BinOp::MaskShr => {
-                // overflow operators: `::rustyswift_rt::ts_wrapping_add(a, b)`, `ts_masking_shl`, …
-                let ctx = self.operand_ctx(&[l, r_], expected);
-                let a = self.expr_with(l, ctx.as_ref());
-                let b = self.expr_with(r_, ctx.as_ref());
-                self.rb.call_global(&["rustyswift_rt", overflow_fn(op)], thin_vec![a, b], sp)
-            }
-            BinOp::RangeHalfOpen | BinOp::RangeClosed => {
-                let bound = self.range_bound_of(expected);
-                let ctx = self.operand_ctx(&[l, r_], bound.as_ref());
-                let a = self.expr_with(l, ctx.as_ref());
-                let b = self.expr_with(r_, ctx.as_ref());
-                self.rb.range(Some(a), Some(b), op == BinOp::RangeClosed, sp)
-            }
-            BinOp::Add if self.is_array_operand(l) || self.is_array_operand(r_) => {
-                // Array concatenation: `::rustyswift_rt::ts_concat(a, b)`; a named operand is
-                // borrowed (and copied by the runtime), as Swift's `+` does not consume it
-                let el = [l, r_].iter().find_map(|e| match self.type_of(e).map(|t| self.norm_ty(&t).kind) {
-                    Some(TypeKind::Array(el)) => Some(Type { kind: TypeKind::Array(el), span: e.span }),
-                    _ => None,
-                });
-                let a = self.concat_operand(l, el.as_ref());
-                let b = self.concat_operand(r_, el.as_ref());
-                self.rb.call_global(&["rustyswift_rt", "ts_concat"], thin_vec![a, b], sp)
-            }
-            BinOp::Add if self.is_string_operand(l) || self.is_string_operand(r_) => {
-                // String concatenation: `String + &str`. Like Swift's, it does not consume its
-                // operands: a left operand that names a value (or a `$0`) is copied first.
-                let a = if cmp_place(l) {
-                    let p = self.place(l, false);
-                    let psp = p.span;
-                    self.rb.method(p, "clone", psp, ThinVec::new(), psp)
-                } else {
-                    self.expr(l)
-                };
-                let b = match self.str_literal_text(r_) {
-                    Some(t) => self.rb.str_lit(&t, self.sp(r_.span)),
-                    None => {
-                        // borrowed in place, not copied
-                        let v = if self.implicit_copies && plain_place(r_) { self.place(r_, false) } else { self.expr(r_) };
-                        let vsp = v.span;
-                        self.rb.addr_of(false, v, vsp)
-                    }
-                };
-                self.rb.binary(bin_op(op), op_sp, a, b, sp)
-            }
-            _ => {
-                // operands share one numeric type (Swift has no mixed arithmetic); a shift's
-                // amount is independent of the shifted value
-                let (lc, rc) = if is_shift(op) {
-                    let lc = self.operand_ctx(&[l], expected);
-                    (lc, if is_literalish(r_) { None } else { Some(infer_ty()) })
-                } else if is_arith(op) {
-                    let c = self.operand_ctx(&[l, r_], expected);
-                    (c.clone(), c)
-                } else if is_comparison(op) {
-                    // `dog == animal` (`dog < animal`): Swift compares them as the nearest common
-                    // superclass, which has the `==` (`<`); each operand is lent as a new reference of that class, so
-                    // neither is consumed
-                    if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge)
-                        && let Some(j) = self.class_join_of(&[l, r_])
-                        && self.is_dispatch_class(&j)
-                    {
-                        let a = self.expr(l);
-                        let a = self.rb.method(a, &format!("__self_{j}"), op_sp, ThinVec::new(), op_sp);
-                        let b = self.expr(r_);
-                        let b = self.rb.method(b, &format!("__self_{j}"), op_sp, ThinVec::new(), op_sp);
-                        return self.compare(op, a, b, op_sp, sp);
-                    }
-                    // `opt == 3`, `c == prev` with `prev: Character?`: the non-optional side is
-                    // promoted to the optional type (Swift compares `T?` with `T` that way)
-                    let opt = |t: Option<Type>| t.map(|t| self.norm_ty(&t)).filter(|t| matches!(t.kind, TypeKind::Optional(_)));
-                    match (opt(self.chained_type(l)), opt(self.chained_type(r_))) {
-                        // `opt == name`: the named side is promoted from a copy; the comparison
-                        // does not consume it (#256)
-                        (Some(_), None) if is_place_like(r_) => {
-                            let a = self.expr(l);
-                            let b = self.expr(r_);
-                            let b = self.rb.method(b, "clone", op_sp, ThinVec::new(), op_sp);
-                            let b = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![b], sp);
-                            return self.compare(op, a, b, op_sp, sp);
-                        }
-                        (None, Some(_)) if is_place_like(l) => {
-                            let a = self.expr(l);
-                            let a = self.rb.method(a, "clone", op_sp, ThinVec::new(), op_sp);
-                            let a = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![a], sp);
-                            let b = self.expr(r_);
-                            return self.compare(op, a, b, op_sp, sp);
-                        }
-                        (Some(o), None) | (None, Some(o)) => (Some(o.clone()), Some(o)),
-                        _ => {
-                            let c = self.operand_ctx(&[l, r_], None);
-                            (c.clone(), c)
-                        }
-                    }
-                } else {
-                    (None, None)
-                };
-                // a user operator function takes its operands by value; like Swift's, the
-                // operator does not consume named operands, so they are copied
-                let user = is_arith(op) && [l, r_].iter().any(|e| self.has_user_op(e, binop_text(op)));
-                // the operator function's parameter types type literal operands (`v * 3`)
-                let (lc, rc) = match user.then(|| self.user_op_params(l, r_, binop_text(op))).flatten() {
-                    Some((pl, pr)) => (Some(pl), Some(pr)),
-                    None => (lc, rc),
-                };
-                // `($0.team, $0.n) < ($1.team, $1.n)`: Swift compares copies; the elements that are
-                // places on both sides are compared through borrows instead of moved out (#137)
-                if is_comparison(op)
-                    && let (ExprKind::Tuple(xs), ExprKind::Tuple(ys)) = (&l.kind, &r_.kind)
-                    && xs.len() == ys.len()
-                    && xs.iter().zip(ys).any(|(x, y)| cmp_place(&x.value) && cmp_place(&y.value))
-                {
-                    let (mut ta, mut tb) = (ThinVec::new(), ThinVec::new());
-                    for (x, y) in xs.iter().zip(ys) {
-                        let c = self.operand_ctx(&[&x.value, &y.value], None);
-                        let (vx, vy) = (self.expr_with(&x.value, c.as_ref()), self.expr_with(&y.value, c.as_ref()));
-                        if cmp_place(&x.value) && cmp_place(&y.value) {
-                            let (sx, sy) = (vx.span, vy.span);
-                            ta.push(self.rb.addr_of(false, vx, sx));
-                            tb.push(self.rb.addr_of(false, vy, sy));
-                        } else {
-                            ta.push(vx);
-                            tb.push(vy);
-                        }
-                    }
-                    let (lsp, rsp) = (self.sp(l.span), self.sp(r_.span));
-                    let (a, b) = (self.rb.tuple(ta, lsp), self.rb.tuple(tb, rsp));
-                    return self.compare(op, a, b, op_sp, sp);
-                }
-                let a = self.expr_with(l, lc.as_ref());
-                let b = self.expr_with(r_, rc.as_ref());
-                let (a, b) = if user {
-                    // (`$0 * $0` in a closure too, #144)
-                    let named = |e: &Expr| is_place_like(e) || matches!(e.kind, ExprKind::Dollar(..));
-                    // (an implicit copy made it a copy already)
-                    let a = if named(l) && !(self.implicit_copies && is_clone(&a)) { self.rb.method(a, "clone", op_sp, ThinVec::new(), op_sp) } else { a };
-                    let b = if named(r_) && !(self.implicit_copies && is_clone(&b)) { self.rb.method(b, "clone", op_sp, ThinVec::new(), op_sp) } else { b };
-                    (a, b)
-                } else {
-                    (a, b)
-                };
-                if is_comparison(op) {
-                    return self.compare(op, a, b, op_sp, sp);
-                }
-                self.rb.binary(bin_op(op), op_sp, a, b, sp)
-            }
+            });
         }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn binary_op_nil_coalesce_default(&mut self, op: BinOp, l: &Expr, r_: &Expr, expected: Option<&Type>, sp: rustc_span::Span, op_sp: rustc_span::Span) -> PExpr {
+        let BinOp::NilCoalesce = op else { unreachable!() };
+        let inner = expected.filter(|t| !is_infer(Some(t))).cloned().or_else(|| match self.type_of(l).map(|t| t.kind) {
+            Some(TypeKind::Optional(i)) => Some(*i),
+            _ => None,
+        });
+        let a = self.expr(l);
+        let b = self.expr_with(r_, inner.as_ref());
+        let bsp = b.span;
+        let clo = self.rb.closure(ThinVec::new(), None, b, false, bsp);
+        self.rb.method(a, "unwrap_or_else", op_sp, thin_vec![clo], sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn binary_op_wrap_add(&mut self, op: BinOp, l: &Expr, r_: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let (BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul | BinOp::MaskShl | BinOp::MaskShr) = op else { unreachable!() };
+        // overflow operators: `::rustyswift_rt::ts_wrapping_add(a, b)`, `ts_masking_shl`, …
+        let ctx = self.operand_ctx(&[l, r_], expected);
+        let a = self.expr_with(l, ctx.as_ref());
+        let b = self.expr_with(r_, ctx.as_ref());
+        self.rb.call_global(&["rustyswift_rt", overflow_fn(op)], thin_vec![a, b], sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn binary_op_range_half_open(&mut self, op: BinOp, l: &Expr, r_: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let (BinOp::RangeHalfOpen | BinOp::RangeClosed) = op else { unreachable!() };
+        let bound = self.range_bound_of(expected);
+        let ctx = self.operand_ctx(&[l, r_], bound.as_ref());
+        let a = self.expr_with(l, ctx.as_ref());
+        let b = self.expr_with(r_, ctx.as_ref());
+        self.rb.range(Some(a), Some(b), op == BinOp::RangeClosed, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn binary_op_add(&mut self, op: BinOp, l: &Expr, r_: &Expr, sp: rustc_span::Span) -> PExpr {
+        let BinOp::Add = op else { unreachable!() };
+        // Array concatenation: `::rustyswift_rt::ts_concat(a, b)`; a named operand is
+        // borrowed (and copied by the runtime), as Swift's `+` does not consume it
+        let el = [l, r_].iter().find_map(|e| match self.type_of(e).map(|t| self.norm_ty(&t).kind) {
+            Some(TypeKind::Array(el)) => Some(Type { kind: TypeKind::Array(el), span: e.span }),
+            _ => None,
+        });
+        let a = self.concat_operand(l, el.as_ref());
+        let b = self.concat_operand(r_, el.as_ref());
+        self.rb.call_global(&["rustyswift_rt", "ts_concat"], thin_vec![a, b], sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn binary_op_string_concat(&mut self, op: BinOp, l: &Expr, r_: &Expr, sp: rustc_span::Span, op_sp: rustc_span::Span) -> PExpr {
+        let BinOp::Add = op else { unreachable!() };
+        // String concatenation: `String + &str`. Like Swift's, it does not consume its
+        // operands: a left operand that names a value (or a `$0`) is copied first.
+        let a = if cmp_place(l) {
+            let p = self.place(l, false);
+            let psp = p.span;
+            self.rb.method(p, "clone", psp, ThinVec::new(), psp)
+        } else {
+            self.expr(l)
+        };
+        let b = match self.str_literal_text(r_) {
+            Some(t) => self.rb.str_lit(&t, self.sp(r_.span)),
+            None => {
+                // borrowed in place, not copied
+                let v = if self.implicit_copies && plain_place(r_) { self.place(r_, false) } else { self.expr(r_) };
+                let vsp = v.span;
+                self.rb.addr_of(false, v, vsp)
+            }
+        };
+        self.rb.binary(bin_op(op), op_sp, a, b, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn binary_op_other(&mut self, op: BinOp, l: &Expr, r_: &Expr, expected: Option<&Type>, sp: rustc_span::Span, op_sp: rustc_span::Span) -> PExpr {
+        let (lc, rc, user) = match self.binary_operands(op, l, r_, expected, sp, op_sp) {
+            Ok(v) => v,
+            Err(v) => return v,
+        };
+        let a = self.expr_with(l, lc.as_ref());
+        let b = self.expr_with(r_, rc.as_ref());
+        let (a, b) = if user {
+            // (`$0 * $0` in a closure too, #144)
+            let named = |e: &Expr| is_place_like(e) || matches!(e.kind, ExprKind::Dollar(..));
+            // (an implicit copy made it a copy already)
+            let a = if named(l) && !(self.implicit_copies && is_clone(&a)) { self.rb.method(a, "clone", op_sp, ThinVec::new(), op_sp) } else { a };
+            let b = if named(r_) && !(self.implicit_copies && is_clone(&b)) { self.rb.method(b, "clone", op_sp, ThinVec::new(), op_sp) } else { b };
+            (a, b)
+        } else {
+            (a, b)
+        };
+        if is_comparison(op) {
+            return self.compare(op, a, b, op_sp, sp);
+        }
+        self.rb.binary(bin_op(op), op_sp, a, b, sp)
+    }
+
+    /// Split out of `binary_op_other` to keep that function's stack frame small: it is on the
+    /// recursion of nested expressions, and a debug build gives every local of a function its own slot.
+    #[inline(never)]
+    fn binary_operands(&mut self, op: BinOp, l: &Expr, r_: &Expr, expected: Option<&Type>, sp: rustc_span::Span, op_sp: rustc_span::Span) -> Result<(Option<Type>, Option<Type>, bool), PExpr> {
+        // operands share one numeric type (Swift has no mixed arithmetic); a shift's
+        // amount is independent of the shifted value
+        let (lc, rc) = if is_shift(op) {
+            let lc = self.operand_ctx(&[l], expected);
+            (lc, if is_literalish(r_) { None } else { Some(infer_ty()) })
+        } else if is_arith(op) {
+            let c = self.operand_ctx(&[l, r_], expected);
+            (c.clone(), c)
+        } else if is_comparison(op) {
+            // `dog == animal` (`dog < animal`): Swift compares them as the nearest common
+            // superclass, which has the `==` (`<`); each operand is lent as a new reference of that class, so
+            // neither is consumed
+            if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge)
+                && let Some(j) = self.class_join_of(&[l, r_])
+                && self.is_dispatch_class(&j)
+            {
+                let a = self.expr(l);
+                let a = self.rb.method(a, &format!("__self_{j}"), op_sp, ThinVec::new(), op_sp);
+                let b = self.expr(r_);
+                let b = self.rb.method(b, &format!("__self_{j}"), op_sp, ThinVec::new(), op_sp);
+                return Err(self.compare(op, a, b, op_sp, sp));
+            }
+            // `opt == 3`, `c == prev` with `prev: Character?`: the non-optional side is
+            // promoted to the optional type (Swift compares `T?` with `T` that way)
+            let opt = |t: Option<Type>| t.map(|t| self.norm_ty(&t)).filter(|t| matches!(t.kind, TypeKind::Optional(_)));
+            match (opt(self.chained_type(l)), opt(self.chained_type(r_))) {
+                // `opt == name`: the named side is promoted from a copy; the comparison
+                // does not consume it (#256)
+                (Some(_), None) if is_place_like(r_) => {
+                    let a = self.expr(l);
+                    let b = self.expr(r_);
+                    let b = self.rb.method(b, "clone", op_sp, ThinVec::new(), op_sp);
+                    let b = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![b], sp);
+                    return Err(self.compare(op, a, b, op_sp, sp));
+                }
+                (None, Some(_)) if is_place_like(l) => {
+                    let a = self.expr(l);
+                    let a = self.rb.method(a, "clone", op_sp, ThinVec::new(), op_sp);
+                    let a = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![a], sp);
+                    let b = self.expr(r_);
+                    return Err(self.compare(op, a, b, op_sp, sp));
+                }
+                (Some(o), None) | (None, Some(o)) => (Some(o.clone()), Some(o)),
+                _ => {
+                    let c = self.operand_ctx(&[l, r_], None);
+                    (c.clone(), c)
+                }
+            }
+        } else {
+            (None, None)
+        };
+        // a user operator function takes its operands by value; like Swift's, the
+        // operator does not consume named operands, so they are copied
+        let user = is_arith(op) && [l, r_].iter().any(|e| self.has_user_op(e, binop_text(op)));
+        // the operator function's parameter types type literal operands (`v * 3`)
+        let (lc, rc) = match user.then(|| self.user_op_params(l, r_, binop_text(op))).flatten() {
+            Some((pl, pr)) => (Some(pl), Some(pr)),
+            None => (lc, rc),
+        };
+        // `($0.team, $0.n) < ($1.team, $1.n)`: Swift compares copies; the elements that are
+        // places on both sides are compared through borrows instead of moved out (#137)
+        if is_comparison(op)
+            && let (ExprKind::Tuple(xs), ExprKind::Tuple(ys)) = (&l.kind, &r_.kind)
+            && xs.len() == ys.len()
+            && xs.iter().zip(ys).any(|(x, y)| cmp_place(&x.value) && cmp_place(&y.value))
+        {
+            let (mut ta, mut tb) = (ThinVec::new(), ThinVec::new());
+            for (x, y) in xs.iter().zip(ys) {
+                let c = self.operand_ctx(&[&x.value, &y.value], None);
+                let (vx, vy) = (self.expr_with(&x.value, c.as_ref()), self.expr_with(&y.value, c.as_ref()));
+                if cmp_place(&x.value) && cmp_place(&y.value) {
+                    let (sx, sy) = (vx.span, vy.span);
+                    ta.push(self.rb.addr_of(false, vx, sx));
+                    tb.push(self.rb.addr_of(false, vy, sy));
+                } else {
+                    ta.push(vx);
+                    tb.push(vy);
+                }
+            }
+            let (lsp, rsp) = (self.sp(l.span), self.sp(r_.span));
+            let (a, b) = (self.rb.tuple(ta, lsp), self.rb.tuple(tb, rsp));
+            return Err(self.compare(op, a, b, op_sp, sp));
+        }
+        Ok((lc, rc, user))
     }
 
     /// Is `e` a value of a generic collection (`c` with `C: Collection`, or `self` in an
@@ -2948,6 +3901,7 @@ impl<'a> Lcx<'a> {
         match &e.kind {
             ExprKind::SelfValue => self.collection_self || self.sequence_self,
             ExprKind::Paren(x) => self.is_generic_collection(x),
+            _ if self.type_of(e).is_some_and(|t| self.opaque_collection(&t)) => true,
             _ => self.type_of(e).is_some_and(|t| match &self.norm_cow(&t).kind {
                 TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name) => {
                     self.generic_protocols(&segs[0].name.name).iter().any(|p| super::is_collection_protocol(p))
@@ -2970,6 +3924,7 @@ impl<'a> Lcx<'a> {
             TypeKind::Array(_) | TypeKind::Dictionary(..) => Some(true),
             // an opaque result, `some Sequence<Int>`
             TypeKind::Some(_) if self.opaque_sequence(&t) => Some(false),
+            TypeKind::Some(_) if self.opaque_collection(&t) => Some(true),
             TypeKind::Path(segs) if segs.len() == 1 => {
                 let n = segs[0].name.name.as_str();
                 let coll = |ps: &[String]| ps.iter().any(|p| super::is_collection_protocol(p));
@@ -3013,6 +3968,44 @@ impl<'a> Lcx<'a> {
 
     /// `some Sequence` / `some Sequence<Int>`: an opaque function result, a Rust `impl Sequence`
     /// that the standard library's algorithms reach through `SeqRef`, as a generic `S: Sequence`'s.
+    /// A type parameter constrained to Swift's `Sequence` or a collection protocol only, or an
+    /// opaque `some Sequence<T>` / `some Collection<T>`.
+    fn std_sequence_type(&self, t: &Type) -> bool {
+        if self.opaque_sequence(t) || self.opaque_collection(t) {
+            return true;
+        }
+        let std = |p: &String| (p == "Sequence" || super::is_collection_protocol(p)) && !self.ix.protocols.contains_key(p);
+        matches!(&self.norm_cow(t).kind, TypeKind::Path(segs) if segs.len() == 1
+            && self.is_generic_name(&segs[0].name.name)
+            && { let ps = self.generic_protocols(&segs[0].name.name); !ps.is_empty() && ps.iter().all(std) })
+    }
+
+    /// `some Collection<T>` (or a refinement of it): an opaque function result.
+    pub fn opaque_collection(&self, t: &Type) -> bool {
+        matches!(&self.norm_cow(t).kind, TypeKind::Some(ps) if ps.len() == 1
+            && crate::index::type_head_name(&ps[0]).is_some_and(|n| super::is_collection_protocol(&n) && !self.ix.protocols.contains_key(&n)))
+    }
+
+    /// The element type of an opaque `some Collection<T>`: `T`.
+    fn opaque_collection_elem(&self, t: &Type) -> Option<Type> {
+        match &self.norm_cow(t).kind {
+            TypeKind::Some(ps) if ps.len() == 1 && self.opaque_collection(t) => match &ps[0].kind {
+                TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.len() == 1 => Some(segs[0].generic_args[0].clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The runtime collection trait providing `method` (a lowered name) on `base`, a value of an
+    /// opaque `some Collection<T>` result: reached by path, as the traits are not in the prelude.
+    fn opaque_collection_trait(&self, base: &Expr, method: &str) -> Option<&'static str> {
+        if !self.type_of(base).is_some_and(|t| self.opaque_collection(&t)) {
+            return None;
+        }
+        super::collection_method_trait(method)
+    }
+
     fn opaque_sequence(&self, t: &Type) -> bool {
         matches!(&self.norm_cow(t).kind, TypeKind::Some(ps) if ps.len() == 1 && crate::index::type_head_name(&ps[0]).as_deref() == Some("Sequence"))
     }
@@ -3083,6 +4076,12 @@ impl<'a> Lcx<'a> {
 
     /// An operand of Array `+`/`+=`: a named value is borrowed (`&xs`), anything else is moved.
     fn concat_operand(&mut self, e: &Expr, ty: Option<&Type>) -> PExpr {
+        // `animals += dogs`, `objects += boxes`: the elements upcast
+        if let Some(t) = ty
+            && let Some(v) = self.hier_array_upcast(e, t, false, self.sp(e.span))
+        {
+            return v;
+        }
         if cmp_place(e) {
             let p = self.place(e, false);
             let psp = p.span;
@@ -3159,10 +4158,7 @@ impl<'a> Lcx<'a> {
         if let Some((labels, wrap)) = self.tuple_labels_of(e) {
             return self.describe_labeled(e, &labels, wrap, sp);
         }
-        // a protocol's associated type in its extension's member (`"\(key)"` with `key: Key`):
-        // the conformer's type is printed through `ts_describe_any`, as the default method
-        // cannot require more of `Self::Key` than the protocol does
-        if (self.describe_any && self.param_rooted(e)) || self.protocol_assoc_value(e) {
+        if (self.describe_any && self.param_rooted(e)) || self.protocol_assoc_rooted(e) {
             let v = self.expr(e);
             let r = self.rb.addr_of(false, v, sp);
             return self.rb.call_global(&["rustyswift_rt", "ts_describe_any"], thin_vec![r], sp);
@@ -3183,6 +4179,9 @@ impl<'a> Lcx<'a> {
         let at = ty.span;
         let el = Expr { kind: ExprKind::Cast(Box::new(Expr { kind: ExprKind::Dollar(0, at), span: at }), kind, target), span: at };
         let clo = Closure {
+            key_path: None,
+            global_actor: None,
+            sendable: false,
             captures: vec![],
             params: None,
             effects: Default::default(),
@@ -3218,6 +4217,30 @@ impl<'a> Lcx<'a> {
         self.self_types.last().is_some_and(|t| (self.ix.structs.contains_key(t) && !self.is_class(t)) || self.ix.enums.contains_key(t))
     }
 
+    /// In a protocol's default member: is `e`'s type an associated type of the protocol (`id`
+    /// with `associatedtype ID: Hashable`), or built from one? Its type is only known per
+    /// conforming type, so it prints through `ts_describe_any`.
+    fn protocol_assoc_rooted(&self, e: &Expr) -> bool {
+        let Some(t) = self.type_of(e) else { return false };
+        let names = self.self_assoc_names();
+        if names.is_empty() {
+            return false;
+        }
+        let mut own: crate::fx::HashMap<String, Vec<String>> = names.into_iter().map(|a| (a, vec![])).collect();
+        own.insert("Self".into(), vec![]);
+        let mut found = Vec::new();
+        collect_param_rooted(&t, &own, &mut found);
+        found.iter().any(|f| matches!(&f.kind, TypeKind::Path(segs) if segs.iter().any(|s| s.name.name != "Self")))
+    }
+
+    /// In a protocol's own members (its default implementations): the associated types of
+    /// the protocol and of those it refines.
+    fn self_assoc_names(&self) -> Vec<String> {
+        let Some(p) = self.self_types.last() else { return vec![] };
+        let Some(ix) = self.protocol_index(p) else { return vec![] };
+        ix.owners_for(p).iter().filter_map(|o| ix.protocols.get(o)).flat_map(|i| i.assoc_types.iter().cloned()).collect()
+    }
+
     /// Is `e`'s type rooted in a type parameter the enclosing function tracks for printing?
     fn param_rooted(&self, e: &Expr) -> bool {
         let Some((own, _)) = self.describe_needs.last() else {
@@ -3228,24 +4251,6 @@ impl<'a> Lcx<'a> {
         let mut found = Vec::new();
         collect_param_rooted(&t, own, &mut found);
         !found.is_empty()
-    }
-
-    /// Is `e` a value of one of the enclosing protocol's associated types (`Key`, `Self.Key`)?
-    fn protocol_assoc_value(&self, e: &Expr) -> bool {
-        self.type_of(e).is_some_and(|t| self.protocol_assoc_type(&t))
-    }
-
-    /// Is `t` one of the enclosing protocol's associated types (`Key`, `Self.Key`), while its
-    /// extension's members lower?
-    fn protocol_assoc_type(&self, t: &Type) -> bool {
-        let Some(p) = self.self_types.last() else { return false };
-        let Some(info) = self.ix.protocols.get(p) else { return false };
-        let name = match &t.kind {
-            TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() => &segs[0].name.name,
-            TypeKind::Path(segs) if segs.len() == 2 && segs[0].name.name == "Self" && segs[1].generic_args.is_empty() => &segs[1].name.name,
-            _ => return false,
-        };
-        info.assoc_types.contains(name) && !self.is_generic_name(name)
     }
 
     /// Swift prints any value; Rust needs a bound. When `e`'s type is a generic parameter of
@@ -3425,22 +4430,102 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── calls
 
     fn call(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
-        if let Some(v) = self.task_call(callee, args, sp) {
+        if let Some(v) = self.call_hooks(callee, args, expected, sp) {
             return v;
+        }
+        self.call_kind(callee, args, expected, sp)
+    }
+
+    /// Split out of `call` to keep that function's stack frame small: it is on the
+    /// recursion of nested expressions, and a debug build gives every local of a function its own slot.
+    #[inline(never)]
+    fn call_hooks(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> Option<PExpr> {
+        // a member of an `any P` (with associated types) it cannot use (`assoc_exist.rs`)
+        if let ExprKind::Member(base, name) = &callee.kind
+            && self.pat_member_error(base, name, args)
+        {
+            return Some(self.rb.err_expr(sp));
+        }
+        // `let f: (Int) -> Int = { …; return localFunc }()`: a closure called at once returns
+        // the function type expected of the call (a stored closure), as if it were written
+        // `{ () -> (Int) -> Int in … }()`
+        if let ExprKind::Closure(c) = &callee.kind
+            && c.ret.is_none()
+            && let Some(t) = expected
+            && matches!(self.norm_ty(t).kind, TypeKind::Function { .. })
+        {
+            let mut c = (**c).clone();
+            c.ret = Some(t.clone());
+            let callee = Expr { kind: ExprKind::Closure(Box::new(c)), span: callee.span };
+            return Some(self.call(&callee, args, expected, sp));
+        }
+        // `let q: PQ<String, Int> = PQ()`, where a default of `PQ` names its generic
+        // parameters: the default's function needs them, so they are the expected type's
+        if let ExprKind::Ident(id, g) = &callee.kind
+            && g.is_empty()
+            && self.defaults_name_generics(&id.name)
+            && let Some(t) = expected.map(|t| self.norm_ty(t))
+            && let TypeKind::Path(segs) = &t.kind
+            && let [seg] = segs.as_slice()
+            && seg.name.name == id.name
+            && !seg.generic_args.is_empty()
+        {
+            let callee = Expr { kind: ExprKind::Ident(id.clone(), seg.generic_args.clone()), span: callee.span };
+            return Some(self.call(&callee, args, expected, sp));
+        }
+        // `Node(key: k)` with a member `typealias Node = ListNode<Key, Value>`: its target's
+        // initializer
+        if let ExprKind::Ident(id, g) = &callee.kind
+            && g.is_empty()
+            && self.var_type(&id.name).is_none()
+            && self.implicit_member(&id.name).is_none()
+            && let Some(target) = self.own_member_alias(&id.name)
+            && let Some(callee) = type_as_expr(&target, callee.span)
+        {
+            return Some(self.call(&callee, args, expected, sp));
+        }
+        if let Some(v) = self.task_call(callee, args, sp) {
+            return Some(v);
         }
 
         if let Some(v) = self.stream_call(callee, args, sp) {
-            return v;
+            return Some(v);
         }
         if let Some(v) = self.main_actor_run(callee, args, sp) {
-            return v;
+            return Some(v);
+        }
+        if let Some(v) = self.task_local_call(callee, args, sp) {
+            return Some(v);
         }
         if let Some(v) = self.init_delegation(callee, args, sp) {
-            return v;
+            return Some(v);
+        }
+        // `reader.lines().enumerated()`: a Rust method's result, of no Swift type, may be an
+        // iterator that cannot be copied (`io::Lines`); a Swift sequence keeps its
+        // `enumerated()`, any other iterator is read once (`rustyswift_rt::Enumerating`)
+        if let ExprKind::Member(b, n) = &callee.kind
+            && n.name == "enumerated"
+            && args.is_empty()
+            && matches!(b.kind, ExprKind::Call(..))
+            && self.type_of(b).is_none()
+        {
+            let bsp = self.sp(b.span);
+            let v = self.expr(b);
+            let w = self.rb.call_global(&["rustyswift_rt", "Enumerating", "new"], thin_vec![v], bsp);
+            let w = self.rb.addr_of(false, w, bsp);
+            return Some(self.rb.method(w, "ts_enumerated", self.sp(n.span), thin_vec![], sp));
+        }
+        // `e.copy()` on an `any P`, `copy` returning `Self` (`self_reqs.rs`)
+        if let Some(v) = self.existential_self_call(callee, args, sp) {
+            return Some(v);
+        }
+        // `s.same(b)`, a class-constrained protocol's requirement taking `Self` (`class_self.rs`)
+        if let Some(v) = self.class_self_direct_call(callee, args, sp) {
+            return Some(v);
         }
         // `f(&obj.p)`: one modify access to the class property for the call (`class.rs`)
         if let Some(v) = self.class_inout_call(callee, args, expected, sp) {
-            return v;
+            return Some(v);
         }
         // `std.collections.BTreeMap<String, Int>()` is the type's `new()`; `mpsc.channel<Int>()`,
         // `std.collections.BTreeMap<String, Int>.new()`: the function, with a turbofish (#442)
@@ -3451,7 +4536,7 @@ impl<'a> Lcx<'a> {
         };
         if let Some((spec, member)) = specialized {
             let Some((mut p, is_type)) = self.specialized_crate_path(spec, self.sp(spec.span)) else {
-                return self.rb.err_expr(sp);
+                return Some(self.rb.err_expr(sp));
             };
             let csp = self.sp(callee.span);
             if let Some(n) = member {
@@ -3461,7 +4546,7 @@ impl<'a> Lcx<'a> {
             }
             let fname = p.segments.last().map(|s| s.ident.name.as_str().to_string()).unwrap_or_default();
             let lowered = self.crate_fn_args(args, false, &fname);
-            return self.rb.call(self.rb.expr_path(p), lowered, sp);
+            return Some(self.rb.call(self.rb.expr_path(p), lowered, sp));
         }
         // `serde_json.to_string(x)`, `std.cmp.max(a, b)`: a function of a crate, by its path
         if let Some(mut path) = self.crate_path(callee).filter(|p| p.len() >= 2) {
@@ -3476,7 +4561,19 @@ impl<'a> Lcx<'a> {
             let escaping = matches!(names.as_slice(), ["std", "thread", "spawn"]);
             let fname = path.last().map(|n| n.name.clone()).unwrap_or_default();
             let lowered = self.crate_fn_args(args, escaping, &fname);
-            return self.rb.call(f, lowered, sp);
+            return Some(self.rb.call(f, lowered, sp));
+        }
+        // `File.open(path)` after `import std.fs.File`: an associated function of an imported Rust
+        // type takes its arguments as a crate function does (moved at their last use, a string
+        // literal as a `&str`)
+        if let ExprKind::Member(b, n) = &callee.kind
+            && let ExprKind::Ident(t, _) = &b.kind
+            && self.is_imported_rust_type(b)
+        {
+            let csp = self.sp(callee.span);
+            let path = self.rb.path(&[t.name.as_str(), n.name.as_str()], csp);
+            let lowered = self.crate_fn_args(args, false, &n.name);
+            return Some(self.rb.call(self.rb.expr_path(path), lowered, sp));
         }
         // `f(3)` on a value whose type declares `callAsFunction`: `f.callAsFunction(3)` (#154)
         if !matches!(callee.kind, ExprKind::Member(..) | ExprKind::SelfType)
@@ -3486,7 +4583,7 @@ impl<'a> Lcx<'a> {
         {
             let name = Ident { name: "callAsFunction".into(), span: callee.span.shrink_to_hi() };
             let m = Expr { kind: ExprKind::Member(Box::new(callee.clone()), name), span: callee.span };
-            return self.call(&m, args, expected, sp);
+            return Some(self.call(&m, args, expected, sp));
         }
         // `listener.accepts(event)` with `var accepts: (Event) -> Bool` computed (or a protocol's
         // property requirement): the property's closure, called
@@ -3514,7 +4611,7 @@ impl<'a> Lcx<'a> {
                 .is_some_and(|t| matches!(self.norm_cow(&t).kind, TypeKind::Function { .. }))
         {
             let p = Expr { kind: ExprKind::Paren(Box::new(callee.clone())), span: callee.span };
-            return self.call(&p, args, expected, sp);
+            return Some(self.call(&p, args, expected, sp));
         }
         // `let row: [Character] = Array(repeating: ".", count: n)`: the element type comes from
         // the expected Array type, as Swift infers it
@@ -3526,492 +4623,802 @@ impl<'a> Lcx<'a> {
             && let Some(TypeKind::Array(el)) = expected.map(|t| self.norm_ty(t).kind)
             && !matches!(el.kind, TypeKind::Infer)
         {
-            return self.construct(&TypeRef::Builtin("Array".into(), vec![*el]), args, callee.span, sp);
+            return Some(self.construct(&TypeRef::Builtin("Array".into(), vec![*el]), args, callee.span, sp));
         }
         // `Unicode.Scalar(v)`: a nested standard type called as an initializer
         if matches!(callee.kind, ExprKind::Member(..))
             && let Some(t) = self.type_ref_of(callee)
         {
-            return self.construct(&t, args, callee.span, sp);
+            return Some(self.construct(&t, args, callee.span, sp));
         }
+        None
+    }
+
+    /// Split out of `call` to keep that function's stack frame small: it is on the
+    /// recursion of nested expressions, and a debug build gives every local of a function its own slot.
+    #[inline(never)]
+    fn call_kind(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
         match &callee.kind {
-            ExprKind::Ident(id, gargs) if id.name == "print" && gargs.is_empty() && !self.ix.funcs_by_base.contains_key("print") => {
-                self.print(args, sp)
-            }
-            ExprKind::Ident(id, gargs) if id.name == "debugPrint" && gargs.is_empty() && !self.ix.funcs_by_base.contains_key("debugPrint") => {
-                self.print_with(args, true, sp)
-            }
+            ExprKind::Ident(id, gargs) if id.name == "print" && gargs.is_empty() && !self.ix.funcs_by_base.contains_key("print") => self.call_kind_ident(callee, args, sp),
+            ExprKind::Ident(id, gargs) if id.name == "debugPrint" && gargs.is_empty() && !self.ix.funcs_by_base.contains_key("debugPrint") => self.call_debug_print(callee, args, sp),
             // `type(of: x)`: `::rustyswift_rt::ts_type_of(&x)`, which prints the type's name
             ExprKind::Ident(id, gargs)
                 if id.name == "type"
                     && gargs.is_empty()
                     && !self.ix.funcs_by_base.contains_key("type")
-                    && matches!(args, [a] if a.label.as_ref().is_some_and(|l| l.name == "of")) =>
-            {
-                // `self` in a protocol extension: `Self` is not known to be printable, so the
-                // name comes from Rust's (`ts_erased_type_of`)
-                let erased = matches!(args[0].value.kind, ExprKind::SelfValue) && self.self_type_name().is_some_and(|n| self.ix.protocols.contains_key(&n));
-                // a class reference: its dynamic class (`Puppy` in an `[Animal]`)
-                let object = !erased && self.type_of(&args[0].value).is_some_and(|t| self.class_of_type(&t).is_some());
-                let v = self.place(&args[0].value, false);
-                let vsp = v.span;
-                let r = self.rb.addr_of(false, v, vsp);
-                let f = if erased {
-                    "ts_erased_type_of"
-                } else if object {
-                    "ts_object_type_of"
-                } else {
-                    "ts_type_of"
-                };
-                self.rb.call_global(&["rustyswift_rt", f], thin_vec![r], sp)
-            }
-            ExprKind::Ident(id, gargs) => {
-                // a lifted nested function: its captures go along (`lifted.rs`)
-                if gargs.is_empty() {
-                    match self.lifted_call(id, args) {
-                        Some(super::lifted::LiftedCall::Call(callee2, args2)) => return self.call(&callee2, &args2, expected, sp),
-                        Some(super::lifted::LiftedCall::Shadowed(n)) => {
-                            self.err(
-                                id.span,
-                                format!("`{}` uses the outer `{n}`, which a local `{n}` shadows here; rustyswift passes it to the nested function by name, so rename one of them", id.name),
-                            );
-                            return self.rb.err_expr(sp);
-                        }
-                        None => {}
-                    }
-                }
-                if gargs.is_empty()
-                    && let Some(k) = self.implicit_member_of(id)
-                {
-                    let base = self.implicit_base(k, &id.name, id.span);
-                    let callee2 = Expr { kind: ExprKind::Member(Box::new(base), id.clone()), span: callee.span };
-                    return self.call(&callee2, args, expected, sp);
-                }
-                if gargs.is_empty() && self.instance_in_static(id) {
-                    let f = self.rb.expr_ident(&id.name, sp);
-                    return self.rb.call(f, ThinVec::new(), sp);
-                }
-                if id.name == "ObjectIdentifier" && gargs.is_empty() && !self.ix.types.contains("ObjectIdentifier") {
-                    return self.object_identifier(args, sp);
-                }
-                if let Some(t) = self.type_ref_of_ident(id, gargs) {
-                    return self.construct(&t, args, callee.span, sp);
-                }
-                if self.fns.last().is_some_and(|f| f.deref_names.contains(&id.name) || f.locals.contains(&id.name))
-                    || (gargs.is_empty() && self.global_cell(&id.name).is_some())
-                {
-                    // a function-typed local, parameter or global variable (#220)
-                    let ptys = match self.var_type(&id.name).map(|t| t.kind) {
-                        Some(TypeKind::Function { params, .. }) if params.len() == args.len() => params.into_iter().map(Some).collect(),
-                        _ => vec![Some(infer_ty()); args.len()],
-                    };
-                    let throws = self.in_known_try()
-                        && matches!(self.var_type(&id.name).map(|t| t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some());
-                    let is_async = matches!(self.var_type(&id.name).map(|t| self.norm_ty(&t).kind), Some(TypeKind::Function { effects, .. }) if effects.is_async);
-                    let f = self.expr(callee);
-                    // a `borrowing` parameter (`(borrowing T, borrowing T) -> Bool`, the standard
-                    // library's comparators) is lent its argument, `&e`, never a copy
-                    let a: ThinVec<_> = args
-                        .iter()
-                        .zip(ptys)
-                        .map(|(a, t)| match t.as_ref().map(|t| &t.kind) {
-                            Some(TypeKind::Path(s)) if s.len() == 1 && s[0].name.name == rustyswift_syntax::ast::BORROWING_TYPE => {
-                                let asp = self.sp(a.value.span);
-                                let p = self.place(&a.value, false);
-                                self.rb.addr_of(false, p, asp)
-                            }
-                            _ => self.expr_with(&a.value, t.as_ref()),
-                        })
-                        .collect();
-                    // `f(f(x))` on an `impl FnMut` parameter: the inner call finishes first
-                    let names = vec![id.name.clone()];
-                    if args.iter().any(|a| expr_mentions(&a.value, &names)) {
-                        let mut st = ThinVec::new();
-                        let vals = a.into_iter().map(|v| self.hoist(v, &mut st, sp)).collect();
-                        let c = self.rb.call(f, vals, sp);
-                        let c = self.awaited(c, is_async, sp);
-                        let c = if throws { self.apply_try_inner(c, sp) } else { c };
-                        st.push(self.rb.tail(c));
-                        return self.rb.block_expr(self.rb.block(st, sp), None);
-                    }
-                    let c = self.rb.call(f, a, sp);
-                    let c = self.awaited(c, is_async, sp);
-                    return if throws { self.apply_try_inner(c, sp) } else { c };
-                }
-                self.generic_call_expected = expected.cloned();
-                let (name, mut lowered, info) = self.resolve_args(&id.name, args, Callee::Free);
-                if info.is_none() {
-                    self.label_mismatch(&id.name, args, &Callee::Free, sp);
-                }
-                // `zip(object, xs)` with a class's object that is a sequence (#359)
-                // (the standard library's; a call with a `borrow` argument had its arguments
-                // lowered for the core's declared parameters, which wrap them)
-                if id.name == "zip"
-                    && !self.ix.funcs_by_base.contains_key("zip")
-                    && !args.iter().any(|a| matches!(a.value.kind, ExprKind::Ownership(OwnershipOp::Borrow, _)))
-                    && lowered.len() == args.len()
-                {
-                    for (v, a) in lowered.iter_mut().zip(args) {
-                        // (and a String, #384)
-                        let w = if self.is_text_value(&a.value) { Some("ts_str_seq") } else { self.class_sequence_kind(&a.value).filter(|k| *k == "ClassSeq") };
-                        if let Some(w) = w {
-                            let vsp = v.span;
-                            let inner = std::mem::replace(v, self.rb.err_expr(vsp));
-                            *v = self.rb.call_global(&["rustyswift_rt", w], thin_vec![inner], vsp);
-                        }
-                    }
-                }
-                self.generic_call_expected = None;
-                let name = if self.ix.funcs.contains_key(&name) {
-                    name
-                } else {
-                    FREE_ARITY_RENAMES.iter().find(|(n, a, _)| *n == name && *a == args.len()).map_or(name, |(_, _, r)| r.to_string())
-                };
-                let rethrows = info.as_ref().is_some_and(|f| f.rethrows) && !self.fns.last().is_some_and(|f| f.any_try > 0);
-                let throws = info.as_ref().is_some_and(|f| f.throws) && self.in_known_try();
-                let targs: ThinVec<_> = gargs.iter().map(|t| self.ty(t, TyPos::Other)).collect();
-                let seg = self.rb.segment(&name, self.sp(id.span), Some(targs));
-                let f = self.rb.expr_path(self.rb.path_from_segments(thin_vec![seg], self.sp(id.span)));
-                let c = self.rb.call(f, lowered, sp);
-                let c = self.awaited(c, info.as_ref().is_some_and(|f| f.is_async), sp);
-                if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c }
-            }
-            ExprKind::SelfType => self.construct(&TypeRef::SelfType, args, callee.span, sp),
-            ExprKind::ImplicitMember(name) => {
-                // `.failure(NetError.timeout)` against `Result<T, any Error>`: the payload is lowered
-                // against the expected type, so it is boxed (#130)
-                if let Some((ok, err)) = expected.and_then(|t| self.result_args(t))
-                    && let Some(v) = self.result_case(name, args, &ok, &err, None, sp)
-                {
-                    return v;
-                }
-                if let Some(v) = self.implicit_static(expected, name, Some(args), callee.span) {
-                    return v;
-                }
-                let ee = self.expect_enum(expected, &name.name);
-                self.enum_case_value(None, name, Some(args), ee.as_deref(), sp)
-            }
+                    && matches!(args, [a] if a.label.as_ref().is_some_and(|l| l.name == "of")) => self.call_type_of(callee, args, sp),
+            ExprKind::Ident(_, _) => self.call_ident(callee, args, expected, sp),
+            ExprKind::SelfType => self.call_kind_self_type(callee, args, sp),
+            // `.init(x: 1)` where a `P` is expected: `P(x: 1)`
+            ExprKind::ImplicitMember(..) if let Some(v) = self.call_kind_implicit_member(callee, args, expected) => v,
+            ExprKind::ImplicitMember(_) => self.call_implicit_member(callee, args, expected, sp),
             // `rule.1(x)`: a closure stored in a tuple element is called in place (#207)
-            ExprKind::Member(base, name) if self.tuple_element_call(base, &name.name) => {
-                let f = self.place(callee, false);
-                let f = self.rb.paren(f, sp);
-                let a = args.iter().map(|a| self.expr_with(&a.value, Some(&infer_ty()))).collect();
-                self.rb.call(f, a, sp)
-            }
-            ExprKind::Member(base, name) => {
-                if let Some(t) = self.type_ref_of(base) {
-                    let tname = self.type_ref_name(&t);
-                    if self.ix.enums.contains_key(&tname) && self.ix.case_in(&tname, &name.name).is_some() {
-                        let ga = match &t { TypeRef::Named(_, g) => g.clone(), _ => vec![] };
-                        let segs = vec![PathSegment { name: Ident { name: tname, span: base.span }, generic_args: ga }];
-                        return self.enum_case_value(Some(&segs), name, Some(args), None, sp);
-                    }
-                    if matches!(&t, TypeRef::Builtin(..)) && name.name == "init" {
-                        return self.construct(&t, args, callee.span, sp);
-                    }
-                    // `T.init_ts…(…)`: a construction with the initializer overload resolution chose (#326)
-                    if is_init_overload(&name.name) {
-                        return self.construct_with(&t, &name.name, args, callee.span, sp);
-                    }
-                    // `Result<Int, NetError>.success(99)` → `Result::<i64, NetError>::Ok(99)` (#130)
-                    if let TypeRef::Builtin(b, g) = &t
-                        && b == "Result"
-                        && let [ok, err] = g.as_slice()
-                        && let Some(v) = self.result_case(name, args, &ok.clone(), &err.clone(), Some(&t), sp)
-                    {
-                        return v;
-                    }
-                    // static method
-                    self.static_owner_args = written_args(&t);
-                    let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Static(tname.clone()));
-                    if info.is_none() {
-                        self.label_mismatch(&name.name, args, &Callee::Static(tname), sp);
-                    }
-                    let rethrows = info.as_ref().is_some_and(|f| f.rethrows) && !self.fns.last().is_some_and(|f| f.any_try > 0);
-                    let throws = info.as_ref().is_some_and(|f| f.throws) && self.in_known_try();
-                    let mname = rename_method(&mname).to_string();
-                    let mut p = self.type_ref_path(&t, self.sp(base.span));
-                    p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, self.sp(name.span))));
-                    p.span = self.sp(callee.span);
-                    let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
-                    let c = self.awaited(c, info.as_ref().is_some_and(|f| f.is_async), sp);
-                    return if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c };
-                }
-                // `(lo...hi).contains(v)` compares bounds; it does not iterate, so the bound type
-                // only needs to be `Comparable` (#145)
-                if name.name == "contains"
-                    && args.len() == 1
-                    && args[0].label.is_none()
-                    && let Some(TypeKind::Path(segs)) = self.type_of(base).map(|t| self.norm_ty(&t).kind)
-                    && let [seg] = segs.as_slice()
-                    && matches!(seg.name.name.as_str(), "Range" | "ClosedRange")
-                {
-                    let el = seg.generic_args.first().cloned();
-                    let r_ = self.place(base, false);
-                    let r_ = self.rb.addr_of(false, r_, sp);
-                    let v = self.expr_with(&args[0].value, el.as_ref());
-                    let v = self.rb.addr_of(false, v, sp);
-                    return self.rb.call_global(&["rustyswift_rt", "ts_range_contains"], thin_vec![r_, v], sp);
-                }
-                // `s.unicodeScalars.append(c)` mutates the string, not a copied view (#106)
-                if let Some(v) = self.scalar_view_append(base, name, args, sp) {
-                    return v;
-                }
-                // a function-typed stored property: `(s.op)(x)`
-                if self.is_fn_field(base, &name.name) {
-                    let ptys = match self.type_of(callee).map(|t| t.kind) {
-                        Some(TypeKind::Function { params, .. }) if params.len() == args.len() => params.into_iter().map(Some).collect(),
-                        _ => vec![Some(infer_ty()); args.len()],
-                    };
-                    let f = self.place(callee, false);
-                    let f = self.rb.paren(f, self.sp(callee.span));
-                    let a = args.iter().zip(ptys).map(|(a, t)| self.expr_with(&a.value, t.as_ref())).collect();
-                    return self.rb.call(f, a, sp);
-                }
-                // a mutating method on a class's stored property (`class.rs`)
-                if let Some(v) = self.class_mutating_call(base, name, args, expected, sp) {
-                    return v;
-                }
-                // `bag.append(1)` on the program's own collection: the element arguments are
-                // typed by its `Element` (#330)
-                if let Some(v) = self.user_collection_element_call(base, name, args, sp) {
-                    return v;
-                }
-                // instance method: resolved against the receiver's type when it is known
-                let recv_ty = self.type_of(base);
-                let recv = recv_ty.as_ref().map_or(if self.builtin_looking(base) { Recv::Builtin(String::new()) } else { Recv::Unknown }, |t| self.recv_of(t));
-                // a value of a std type that is not a core one (`BTreeMap`, `VecDeque`): its
-                // methods are Rust's, not the runtime's Swift ones of the same name (#427)
-                let foreign_recv = recv == Recv::Unknown && recv_ty.as_ref().is_some_and(|t| self.is_foreign_type(t));
-                let ce = expected.filter(|t| self.numeric_of(t).is_some() || self.generic_numeric(t).is_some()).cloned();
-                let saved = std::mem::replace(&mut self.call_expected, ce);
-                self.ref_closure_call = false;
-                self.method_recv_elem = if recv_ty.is_none() && args.iter().any(|a| matches!(a.value.kind, ExprKind::Closure(_) | ExprKind::OperatorRef(_))) {
-                    self.elem_type(base)
-                } else {
-                    None
-                };
-                let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Method(recv.clone(), recv_ty.clone()));
-                self.method_recv_elem = None;
-                // `kind()` on `self` in an `extension Sequence` is the extension's own member, not
-                // one of an `extension Array` of the same name (#372)
-                let info = match info {
-                    Some(f) if self.sequence_self && matches!(base.kind, ExprKind::SelfValue) && f.owner != "Sequence" => self
-                        .ix
-                        .methods_by_base
-                        .get(&f.base)
-                        .and_then(|v| v.iter().find(|(o, g)| o == "Sequence" && g.mangled == f.mangled))
-                        .map(|(_, g)| g.clone())
-                        .or(Some(f)),
-                    i => i,
-                };
-                let ref_call = std::mem::take(&mut self.ref_closure_call);
-                if info.is_none() {
-                    self.label_mismatch(&name.name, args, &Callee::Method(recv.clone(), recv_ty), sp);
-                }
-                self.call_expected = saved;
-                // a mutating call through a subscript (`a[i].append(x)`, `d[k, default: []].append(x)`)
-                // mutates the element in place, not a copy read by `ts_get`
-                let mutating = match (&info, &recv) {
-                    (Some(f), _) => f.mutating,
-                    (None, Recv::Crate(_)) => false,
-                    (None, _) => MUTATING_BUILTINS.contains(&name.name.as_str()),
-                };
-                if mutating {
-                    self.check_mutated_chain(base);
-                }
-                let r = if mutating && (through_subscript(base) || through_unwrap(base)) {
-                    self.place(base, true)
-                } else if let Some((pbase, pname, class, prop)) = self.rust_class_prop(base, &name.name)
-                    && prop.kind == crate::index::PropKind::Let
-                {
-                    // a class's `let` property of a Rust type is borrowed in place:
-                    // `self.rx.try_recv()`, not a copy (#444)
-                    let bsp = self.sp(base.span);
-                    let recv = self.class_recv(&pbase);
-                    self.class_field(recv, &class, &prop.name, self.sp(pname.span), bsp)
-                } else if info.is_none() && self.is_string_operand(base) {
-                    // a `String` receiver of a Rust method: a temporary rustc found is dropped
-                    // while still borrowed (`let t = "  x ".trim()` used later) is stored in a
-                    // hidden variable (`lend_string`, #427)
-                    let v = self.recv_value(base);
-                    if self.stmt_temps.is_none() {
-                        v
-                    } else if self.hoist_args.contains(&base.span) {
-                        self.lend_arg(base.span, v)
-                    } else {
-                        self.lent_temps.insert(base.span);
-                        v
-                    }
-                } else {
-                    self.recv_value(base)
-                };
-                // the program's `extension Sequence` member (#372), or one of Swift's Sequence
-                // algorithms (#384), on a value of a generic `S: Sequence`:
-                // `::rustyswift_rt::SeqRef(&s).m()`
-                let seq_member = match &info {
-                    Some(f) => f.owner == "Sequence" && !self.ix.protocols.contains_key("Sequence"),
-                    None => self.is_generic_sequence_value(base),
-                };
-                let seq_wrapped = seq_member && self.known_collection(base) == Some(false) && self.is_generic_value(base);
-                let r = if seq_wrapped {
-                    let rsp = r.span;
-                    let b = self.rb.addr_of(false, r, rsp);
-                    self.rb.call_global(&["rustyswift_rt", "SeqRef"], thin_vec![b], rsp)
-                } else {
-                    r
-                };
-                let twin_key = match &info {
-                    Some(f) => (f.owner == "Sequence" || super::is_collection_protocol(&f.owner)).then(|| f.mangled.clone()),
-                    None => Some(crate::index::mangle(&name.name, &args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>())),
-                };
-                // a member both an `extension Sequence` and an `extension Collection` declare: Rust
-                // picks the Collection one for a collection through the probe's impls, whatever the
-                // receiver's type (#384); `self` in an `extension Sequence` has only the Sequence one
-                let probe = !seq_wrapped
-                    && !(self.sequence_self && matches!(base.kind, ExprKind::SelfValue))
-                    && twin_key.as_ref().is_some_and(|k| super::twin_probe(self.ix, &name.name, k));
-                let r = if probe {
-                    let rsp = r.span;
-                    let inner = self.rb.addr_of(false, r, rsp);
-                    let p = self.rb.call(self.rb.expr_path(self.rb.path(&["crate", "__TsTwinProbe"], rsp)), thin_vec![inner], rsp);
-                    let p = self.rb.addr_of(false, p, rsp);
-                    self.rb.paren(p, rsp)
-                } else {
-                    r
-                };
-                let rethrows = info.as_ref().is_some_and(|f| f.rethrows) && !self.fns.last().is_some_and(|f| f.any_try > 0);
-                let throws = match (&info, &recv) {
-                    (Some(f), _) => f.throws,
-                    (None, Recv::Unknown) => self.ix.throws(&mname, true),
-                    (None, _) => false,
-                } && self.in_known_try();
-                let is_async = match (&info, &recv) {
-                    (Some(f), _) => f.is_async,
-                    (None, Recv::Unknown) => self.ix.candidates(&mname, true).iter().any(|f| f.is_async),
-                    (None, _) => false,
-                };
-                let mname = match &info {
-                    Some(f) => super::shadowing_ext_name(self.ix, &f.owner, &f.base, &f.mangled)
-                        .or_else(|| super::std_collision_name(self.ix, &f.owner, &f.mangled))
-                        .unwrap_or_else(|| rename_method(&f.mangled).to_string()),
-                    None if foreign_recv && !self.ix.methods.contains_key(&mname) => mname.clone(),
-                    None => match ARITY_RENAMES.iter().find(|(n, a, _)| *n == mname && *a == args.len()) {
-                        // `insert(x)` is the runtime's only on a known `Set` (a foreign Rust type
-                        // such as `BTreeSet` keeps its own `insert`)
-                        Some(("insert", _, _)) if recv != Recv::Builtin("Set".into()) => mname.clone(),
-                        // a crate method of the same name only shadows the runtime's for unknown receivers
-                        Some((_, _, r)) if recv != Recv::Unknown || !self.ix.methods.contains_key(&mname) => r.to_string(),
-                        // `(1...10).sum()` of the program's `extension Sequence` (#347)
-                        _ if !matches!(recv, Recv::Crate(_)) && let Some(n) = self.foreign_ext_member(&mname) => n,
-                        // `env.args().count()`: Swift's `count` is a property, so a call with no
-                        // arguments on a value of a Rust type is Rust's `Iterator::count` (#427)
-                        None if mname == "count" && args.is_empty() && recv == Recv::Unknown && !self.ix.methods.contains_key(&mname) => mname.clone(),
-                        _ => rename_method(&mname).to_string(),
-                    },
-                };
-                // a slot a protocol adopted lower in the hierarchy also requires (#378)
-                let mname = match info.as_ref().and_then(|f| self.receiver_slot(base, &f.mangled)) {
-                    Some(a) => a,
-                    None => mname,
-                };
-                // a member both the program's `extension Sequence` and `extension Collection`
-                // declare that the probe cannot choose (`mutating`, or `Self` in its signature): the
-                // Collection one on a collection and on a receiver of unknown type (#372)
-                let mname = match twin_key {
-                    Some(k) if super::sequence_twin(self.ix, &name.name, &k) && !super::twin_probe(self.ix, &name.name, &k) && self.known_collection(base) == Some(false) => {
-                        format!("ts_seq_{mname}")
-                    }
-                    _ => mname,
-                };
-                // an element closure that was lent its element: the borrowing form (`element_ref.rs`)
-                let mname = match super::element_ref::ref_method(&mname) {
-                    Some(r) if ref_call && info.is_none() => r.to_string(),
-                    _ => mname,
-                };
-                // a protocol-extension member another protocol's extension shadows: chosen by the
-                // receiver's static type (#198)
-                let key = info.as_ref().map_or_else(|| crate::index::mangle(&name.name, &args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>()), |f| f.mangled.clone());
-                let mname = match self.ext_dispatch(Some(base), &key, &name.name) {
-                    super::dispatch::ExtPick::Root => mname,
-                    super::dispatch::ExtPick::Named(n) => n,
-                    super::dispatch::ExtPick::Ambiguous => {
-                        self.err_with_note(name.span, format!("ambiguous use of '{}'", name.name), "add a type annotation to the receiver");
-                        mname
-                    }
-                };
-                // a collection protocol's algorithm on the program's own collection type (#330)
-                if info.is_none()
-                    && let Recv::Crate(owner) = &recv
-                    && let Some(tr) = super::user_collection_trait(self.ix, owner, &mname)
-                {
-                    let mutable = tr == "MutableCollection" || tr == "RangeReplaceableCollection";
-                    let b = self.place(base, mutable);
-                    let mut a = thin_vec![self.rb.addr_of(mutable, b, sp)];
-                    a.extend(lowered);
-                    return self.rb.call_global(&["rustyswift_rt", tr, &mname], a, sp);
-                }
-                // a Sequence algorithm on a generic `S: Sequence` or on `self` in an `extension
-                // Sequence`, through the receiver kind of the view: `SeqRef(&s).ts_map(f)`,
-                // `ViewRef(&*self).ts_map(f)` (#384, #470). The view's own members are named by
-                // path (`SequenceView` is not in the prelude).
-                // (the standard library's `self` is a receiver of the algorithms already)
-                let view_self = info.is_none() && self.sequence_self && !self.core_sequence_self && matches!(base.kind, ExprKind::SelfValue);
-                if info.is_none() && (seq_wrapped || view_self) {
-                    if SEQUENCE_VIEW_MEMBERS.contains(&mname.as_str()) {
-                        if seq_wrapped {
-                            let mut a = thin_vec![self.rb.addr_of(false, r, sp)];
-                            a.extend(lowered);
-                            return self.rb.call_global(&["rustyswift_rt", "SequenceView", &mname], a, sp);
-                        }
-                    } else {
-                        let r = if view_self {
-                            let rsp = r.span;
-                            let b = self.rb.addr_of(false, r, rsp);
-                            self.rb.call_global(&["rustyswift_rt", "ViewRef"], thin_vec![b], rsp)
-                        } else {
-                            r
-                        };
-                        return self.rb.method(r, &mname, self.sp(name.span), lowered, sp);
-                    }
-                }
-                // `a.swapAt(0, a.count - 1)`: the arguments are evaluated before the
-                // receiver's mutable borrow starts, as in Swift
-                let roots = place_roots(base);
-                let hoist: Vec<bool> = args.iter().map(|a| mutating && !matches!(a.value.kind, ExprKind::Closure(_)) && expr_mentions(&a.value, &roots)).collect();
-                if hoist.contains(&true) && hoist.len() == lowered.len() {
-                    let mut st = ThinVec::new();
-                    let mut vals = ThinVec::new();
-                    for (v, h) in lowered.into_iter().zip(hoist) {
-                        vals.push(if h { self.hoist(v, &mut st, sp) } else { v });
-                    }
-                    let c = self.rb.method(r, &mname, self.sp(name.span), vals, sp);
-                    let c = self.awaited(c, is_async, sp);
-                    let c = if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c };
-                    st.push(self.rb.tail(c));
-                    return self.rb.block_expr(self.rb.block(st, sp), None);
-                }
-                let c = self.rb.method(r, &mname, self.sp(name.span), lowered, sp);
-                let c = self.awaited(c, is_async, sp);
-                if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c }
-            }
+            ExprKind::Member(base, name) if self.tuple_element_call(base, &name.name) => self.call_kind_member(callee, args, sp),
+            ExprKind::Member(_, _) => self.method_call(callee, args, expected, sp),
             // `[Int]()`, `[String: Int]()`: empty collections
             // `[Int]()`, `[Int](seq)`, `[String: Int]()`: the sugared type is the callee
-            ExprKind::Array(es) if es.len() == 1 && let Some(t) = type_of_type_expr(&es[0]) => {
+            ExprKind::Array(..) if let Some(v) = self.call_kind_array(callee, args, sp) => v,
+            ExprKind::Dictionary(..) if let Some(v) = self.call_kind_dictionary(callee, args, sp) => v,
+            _ => self.call_kind_other(callee, args, sp),
+        }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_kind_ident(&mut self, callee: &Expr, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Ident(id, gargs) = &callee.kind else { unreachable!() };
+        self.print(args, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_debug_print(&mut self, callee: &Expr, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Ident(id, gargs) = &callee.kind else { unreachable!() };
+        self.print_with(args, true, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_type_of(&mut self, callee: &Expr, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Ident(id, gargs) = &callee.kind else { unreachable!() };
+        // `self` in a protocol extension: `Self` is not known to be printable, so the
+        // name comes from Rust's (`ts_erased_type_of`)
+        let erased = matches!(args[0].value.kind, ExprKind::SelfValue) && self.self_type_name().is_some_and(|n| self.ix.protocols.contains_key(&n));
+        // a class reference: its dynamic class (`Puppy` in an `[Animal]`)
+        let object = !erased && self.type_of(&args[0].value).is_some_and(|t| self.class_of_type(&t).is_some());
+        // of a class with a metatype: the metatype, `ClassType(obj.__meta_C())` (`meta.rs`)
+        if object
+            && let Some(c) = self.type_of(&args[0].value).and_then(|t| self.class_of_type(&t)).filter(|c| self.is_meta_class(c))
+        {
+            let recv = self.object_recv(args[0].value.clone(), &c);
+            return self.meta_value(&recv, sp);
+        }
+        // of an `any P` with static requirements: the value's own type's metatype, as
+        // an `any P.Type` (`exist_meta.rs`)
+        if !erased
+            && !object
+            && let Some(p) = self.type_of(&args[0].value).map(|t| self.norm_ty(&t)).and_then(|t| match &t.kind {
+                TypeKind::Any(ps) if ps.len() == 1 => crate::index::type_head_name(&ps[0]),
+                _ => self.plain_existential(&t),
+            })
+            && self.existential_protos.contains(&p)
+            && self.clone_protos.contains(&p)
+        {
+            // (`&dyn P`, whether the value is the `Box<dyn P>` or a reference to it)
+            let v = self.place(&args[0].value, false);
+            let vsp = v.span;
+            let r = self.rb.addr_of(false, v, vsp);
+            let dynp = self.rb.ty_dyn(thin_vec![self.rb.trait_bound(self.rb.path(&[&p], vsp), false)], vsp);
+            let mut f = self.rb.global_path(&["rustyswift_rt", "unref"], vsp);
+            f.segments.push(self.rb.segment("ts_box_ref", vsp, Some(thin_vec![dynp, self.rb.ty_infer(vsp)])));
+            let obj = self.rb.call(self.rb.expr_path(f), thin_vec![r], vsp);
+            let glue = format!("__TsClone_{p}");
+            let m = format!("__ts_meta_{p}");
+            return self.rb.call(self.rb.expr_path(self.rb.path(&[&glue, &m], sp)), thin_vec![obj], sp);
+        }
+        let v = self.place(&args[0].value, false);
+        let vsp = v.span;
+        let r = self.rb.addr_of(false, v, vsp);
+        let f = if erased {
+            "ts_erased_type_of"
+        } else if object {
+            "ts_object_type_of"
+        } else {
+            "ts_type_of"
+        };
+        self.rb.call_global(&["rustyswift_rt", f], thin_vec![r], sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_ident(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Ident(id, gargs) = &callee.kind else { unreachable!() };
+        // a lifted nested function: its captures go along (`lifted.rs`)
+        if gargs.is_empty() {
+            match self.lifted_call(id, args) {
+                Some(super::lifted::LiftedCall::Call(callee2, args2)) => {
+                    let saved = self.lowering_lifted_call.replace(id.span);
+                    let mut c = self.call(&callee2, &args2, expected, sp);
+                    self.lowering_lifted_call = saved;
+                    if self.fns.iter().rev().find_map(|f| f.lifted_fns.get(&id.name)).is_some_and(|l| l.with_self) {
+                        self.add_self_arg(&mut c, &id.name);
+                    }
+                    return c;
+                }
+                Some(super::lifted::LiftedCall::Shadowed(n)) => {
+                    self.err(
+                        id.span,
+                        format!("`{}` uses the outer `{n}`, which a local `{n}` shadows here; rustyswift passes it to the nested function by name, so rename one of them", id.name),
+                    );
+                    return self.rb.err_expr(sp);
+                }
+                None => {}
+            }
+        }
+        if gargs.is_empty()
+            && let Some(k) = self.implicit_member_of(id)
+        {
+            let base = self.implicit_base(k, &id.name, id.span);
+            let callee2 = Expr { kind: ExprKind::Member(Box::new(base), id.clone()), span: callee.span };
+            return self.call(&callee2, args, expected, sp);
+        }
+        if gargs.is_empty() && self.instance_in_static(id) {
+            let f = self.rb.expr_ident(&id.name, sp);
+            return self.rb.call(f, ThinVec::new(), sp);
+        }
+        if id.name == "ObjectIdentifier" && gargs.is_empty() && !self.ix.types.contains("ObjectIdentifier") {
+            return self.object_identifier(args, sp);
+        }
+        if let Some(t) = self.type_ref_of_ident(id, gargs) {
+            return self.construct(&t, args, callee.span, sp);
+        }
+        if self.fns.last().is_some_and(|f| f.deref_names.contains(&id.name) || f.locals.contains(&id.name))
+            || (gargs.is_empty() && self.global_cell(&id.name).is_some())
+        {
+            // a function-typed local, parameter or global variable (#220)
+            let ptys = match self.var_type(&id.name).map(|t| t.kind) {
+                Some(TypeKind::Function { params, .. }) if params.len() == args.len() => params.into_iter().map(Some).collect(),
+                _ => vec![Some(infer_ty()); args.len()],
+            };
+            let throws = self.in_known_try()
+                && matches!(self.var_type(&id.name).map(|t| t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some());
+            let is_async = matches!(self.var_type(&id.name).map(|t| self.norm_ty(&t).kind), Some(TypeKind::Function { effects, .. }) if effects.is_async);
+            let f = self.expr(callee);
+            // a `borrowing` parameter (`(borrowing T, borrowing T) -> Bool`, the standard
+            // library's comparators) is lent its argument, `&e`, never a copy
+            let a: ThinVec<_> = args
+                .iter()
+                .zip(ptys)
+                .map(|(a, t)| match t.as_ref().map(|t| &t.kind) {
+                    Some(TypeKind::Path(s)) if s.len() == 1 && s[0].name.name == rustyswift_syntax::ast::BORROWING_TYPE => {
+                        let asp = self.sp(a.value.span);
+                        let p = self.place(&a.value, false);
+                        self.rb.addr_of(false, p, asp)
+                    }
+                    _ => self.expr_with(&a.value, t.as_ref()),
+                })
+                .collect();
+            // `f(f(x))` on an `impl FnMut` parameter: the inner call finishes first
+            let names = vec![id.name.clone()];
+            if args.iter().any(|a| expr_mentions(&a.value, &names)) {
+                let mut st = ThinVec::new();
+                let vals = a.into_iter().map(|v| self.hoist(v, &mut st, sp)).collect();
+                let c = self.rb.call(f, vals, sp);
+                let c = self.awaited(c, is_async, sp);
+                let c = if throws { self.apply_try_inner(c, sp) } else { c };
+                st.push(self.rb.tail(c));
+                return self.rb.block_expr(self.rb.block(st, sp), None);
+            }
+            let c = self.rb.call(f, a, sp);
+            let c = self.awaited(c, is_async, sp);
+            return if throws { self.apply_try_inner(c, sp) } else { c };
+        }
+        self.generic_call_expected = expected.cloned();
+        let (name, mut lowered, info) = self.resolve_args(&id.name, args, Callee::Free);
+        if info.is_none() {
+            self.label_mismatch(&id.name, args, &Callee::Free, sp);
+        }
+        // `zip(object, xs)` with a class's object that is a sequence (#359)
+        // (the standard library's; a call with a `borrow` argument had its arguments
+        // lowered for the core's declared parameters, which wrap them)
+        if id.name == "zip"
+            && !self.ix.funcs_by_base.contains_key("zip")
+            && !args.iter().any(|a| matches!(a.value.kind, ExprKind::Ownership(OwnershipOp::Borrow, _)))
+            && lowered.len() == args.len()
+        {
+            for (v, a) in lowered.iter_mut().zip(args) {
+                // (and a String, #384)
+                let w = if self.is_text_value(&a.value) { Some("ts_str_seq") } else { self.class_sequence_kind(&a.value).filter(|k| *k == "ClassSeq") };
+                if let Some(w) = w {
+                    let vsp = v.span;
+                    let inner = std::mem::replace(v, self.rb.err_expr(vsp));
+                    *v = self.rb.call_global(&["rustyswift_rt", w], thin_vec![inner], vsp);
+                }
+            }
+        }
+        self.generic_call_expected = None;
+        let name = if self.ix.funcs.contains_key(&name) {
+            name
+        } else {
+            FREE_ARITY_RENAMES.iter().find(|(n, a, _)| *n == name && *a == args.len()).map_or(name, |(_, _, r)| r.to_string())
+        };
+        let rethrows = info.as_ref().is_some_and(|f| f.rethrows) && !self.fns.last().is_some_and(|f| f.any_try > 0);
+        let throws = info.as_ref().is_some_and(|f| f.throws) && self.in_known_try();
+        let targs: ThinVec<_> = gargs.iter().map(|t| self.ty(t, TyPos::Other)).collect();
+        let seg = self.rb.segment(&name, self.sp(id.span), Some(targs));
+        let f = self.rb.expr_path(self.rb.path_from_segments(thin_vec![seg], self.sp(id.span)));
+        let c = self.rb.call(f, lowered, sp);
+        // (a nested `async` function is not in the index)
+        let local_async = info.is_none() && self.fns.iter().any(|f| f.local_async_fns.contains(&id.name));
+        self.async_callees = if local_async {
+            let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+            vec![(String::new(), crate::index::mangle(&id.name, &labels))]
+        } else {
+            info.iter().map(|f| (f.owner.clone(), f.mangled.clone())).collect()
+        };
+        let c = self.awaited(c, local_async || info.as_ref().is_some_and(|f| f.is_async), sp);
+        if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_kind_self_type(&mut self, callee: &Expr, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+        let ExprKind::SelfType = &callee.kind else { unreachable!() };
+        // `Self(…)` in a member of a class with a metatype: the dynamic class's
+        // `required init` (`meta.rs`)
+        if !self.ix.hierarchy.meta.is_empty()
+            && let Some((x, recv)) = self.meta_base(callee)
+            && let Some(v) = self.meta_init_call(&x, &recv, args, callee.span, sp)
+        {
+            return v;
+        }
+        self.construct(&TypeRef::SelfType, args, callee.span, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_kind_implicit_member(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>) -> Option<PExpr> {
+        let ExprKind::ImplicitMember(name) = &callee.kind else { return None };
+        if name.name == "init"
+            && let Some(t) = expected.map(|t| self.norm_ty(t))
+            && let Some(ty_expr) = type_as_expr(match &t.kind {
+            TypeKind::Optional(inner) => inner,
+            _ => &t,
+            }, name.span) {
+            return Some({
+                let call = Expr { kind: ExprKind::Call(Box::new(ty_expr), args.to_vec()), span: callee.span };
+                self.expr_with(&call, expected)
+            });
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_implicit_member(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::ImplicitMember(name) = &callee.kind else { unreachable!() };
+        // `.failure(NetError.timeout)` against `Result<T, any Error>`: the payload is lowered
+        // against the expected type, so it is boxed (#130)
+        if let Some((ok, err)) = expected.and_then(|t| self.result_args(t))
+            && let Some(v) = self.result_case(name, args, &ok, &err, None, sp)
+        {
+            return v;
+        }
+        if let Some(v) = self.implicit_static(expected, name, Some(args), callee.span) {
+            return v;
+        }
+        let ee = self.expect_enum(expected, &name.name);
+        self.enum_case_value(None, name, Some(args), ee.as_deref(), sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_kind_member(&mut self, callee: &Expr, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Member(base, name) = &callee.kind else { unreachable!() };
+        let f = self.place(callee, false);
+        let f = self.rb.paren(f, sp);
+        let a = args.iter().map(|a| self.expr_with(&a.value, Some(&infer_ty()))).collect();
+        self.rb.call(f, a, sp)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn method_call(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let ExprKind::Member(base, name) = &callee.kind else { unreachable!() };
+        if let Some(v) = self.method_call_hooks(base, name, callee, args, expected, sp) {
+            return v;
+        }
+        let (recv, foreign_recv, mname, lowered, info, text_compare, ref_call, mutating) = self.method_call_resolve(base, name, args, expected, sp);
+        let r = if mutating && (through_subscript(base) || through_unwrap(base)) {
+            self.place(base, true)
+        } else if let Some((pbase, pname, class, prop)) = self.rust_class_prop(base, &name.name)
+            && prop.kind == crate::index::PropKind::Let
+        {
+            // a class's `let` property of a Rust type is borrowed in place:
+            // `self.rx.try_recv()`, not a copy (#444)
+            let bsp = self.sp(base.span);
+            let recv = self.class_recv(&pbase);
+            self.class_field(recv, &class, &prop.name, self.sp(pname.span), bsp)
+        } else if info.is_none() && self.is_string_operand(base) {
+            // a `String` receiver of a Rust method: a temporary rustc found is dropped
+            // while still borrowed (`let t = "  x ".trim()` used later) is stored in a
+            // hidden variable (`lend_string`, #427)
+            let v = self.recv_value(base);
+            if self.stmt_temps.is_none() {
+                v
+            } else if self.hoist_args.contains(&base.span) {
+                self.lend_arg(base.span, v)
+            } else {
+                self.lent_temps.insert(base.span);
+                v
+            }
+        } else {
+            self.recv_value(base)
+        };
+        // `Optional.map`/`flatMap` consume their receiver: a variable, `self` or a stored
+        // property (`a.map { $0.count }` in a method) is copied first, as Swift's is
+        let r = if info.is_none()
+            && matches!(name.name.as_str(), "map" | "flatMap")
+            && (matches!(base.kind, ExprKind::SelfValue) || self.borrowable_place(base))
+            // (a local at its last use is moved: liveness, `last_receivers`)
+            && !matches!(&base.kind, ExprKind::Ident(id, _) if self.last_receivers.contains(&id.span))
+            && let Some(TypeKind::Optional(e)) = self.type_of(base).map(|t| self.norm_ty(&t).kind)
+            && self.copyable_by_clone(&self.norm_ty(&e))
+            && !self.is_class_ref(&self.norm_ty(&e))
+        {
+            let rsp = r.span;
+            self.rb.method(r, "clone", rsp, ThinVec::new(), rsp)
+        } else {
+            r
+        };
+        // the program's `extension Sequence` member (#372), or one of Swift's Sequence
+        // algorithms (#384), on a value of a generic `S: Sequence`:
+        // `::rustyswift_rt::SeqRef(&s).m()`
+        let seq_member = match &info {
+            Some(f) => f.owner == "Sequence" && !self.ix.protocols.contains_key("Sequence"),
+            None => self.is_generic_sequence_value(base),
+        };
+        let seq_wrapped = seq_member && self.known_collection(base) == Some(false) && self.is_generic_value(base);
+        let r = if seq_wrapped {
+            let rsp = r.span;
+            let b = self.rb.addr_of(false, r, rsp);
+            self.rb.call_global(&["rustyswift_rt", "SeqRef"], thin_vec![b], rsp)
+        } else {
+            r
+        };
+        let twin_key = match &info {
+            Some(f) => (f.owner == "Sequence" || super::is_collection_protocol(&f.owner)).then(|| f.mangled.clone()),
+            None => Some(crate::index::mangle(&name.name, &args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>())),
+        };
+        // a member both an `extension Sequence` and an `extension Collection` declare: Rust
+        // picks the Collection one for a collection through the probe's impls, whatever the
+        // receiver's type (#384); `self` in an `extension Sequence` has only the Sequence one
+        let probe = !seq_wrapped
+            && !(self.sequence_self && matches!(base.kind, ExprKind::SelfValue))
+            && twin_key.as_ref().is_some_and(|k| super::twin_probe(self.ix, &name.name, k));
+        let r = if probe {
+            let rsp = r.span;
+            let inner = self.rb.addr_of(false, r, rsp);
+            let p = self.rb.call(self.rb.expr_path(self.rb.path(&["crate", "__TsTwinProbe"], rsp)), thin_vec![inner], rsp);
+            let p = self.rb.addr_of(false, p, rsp);
+            self.rb.paren(p, rsp)
+        } else {
+            r
+        };
+        let rethrows = info.as_ref().is_some_and(|f| f.rethrows) && !self.fns.last().is_some_and(|f| f.any_try > 0);
+        let throws = match (&info, &recv) {
+            (Some(f), _) => f.throws,
+            (None, Recv::Unknown) => self.ix.throws(&mname, true),
+            (None, _) => false,
+        } && self.in_known_try();
+        let is_async = match (&info, &recv) {
+            (Some(f), _) => f.is_async,
+            (None, Recv::Unknown) => self.ix.candidates(&mname, true).iter().any(|f| f.is_async),
+            (None, _) => false,
+        };
+        let async_callees: Vec<super::async_rec::AsyncKey> = match (&info, &recv) {
+            (Some(f), _) => vec![(f.owner.clone(), f.mangled.clone())],
+            (None, Recv::Unknown) => self.ix.candidates(&mname, true).iter().filter(|f| f.is_async).map(|f| (f.owner.clone(), f.mangled.clone())).collect(),
+            (None, _) => vec![],
+        };
+        let mname = match &info {
+            Some(f) => super::shadowing_ext_name(self.ix, &f.owner, &f.base, &f.mangled)
+                .or_else(|| super::std_collision_name(self.ix, &f.owner, &f.mangled))
+                .unwrap_or_else(|| rename_method(&f.mangled).to_string()),
+            None if foreign_recv && !self.ix.methods.contains_key(&mname) => mname.clone(),
+            // (a Rust or standard type's `clone()`, though the program has a method of that name)
+            None if (foreign_recv || matches!(recv, Recv::Builtin(_))) && let Some(b) = mname.strip_prefix("ts_").filter(|b| crate::index::RESERVED_METHOD_NAMES.contains(b)) => b.to_string(),
+            None => match ARITY_RENAMES.iter().find(|(n, a, _)| *n == mname && *a == args.len()) {
+                // `insert(x)` is the runtime's only on a known `Set` (a foreign Rust type
+                // such as `BTreeSet` keeps its own `insert`)
+                Some(("insert", _, _)) if recv != Recv::Builtin("Set".into()) => mname.clone(),
+                // a crate method of the same name only shadows the runtime's for unknown receivers
+                Some((_, _, r)) if recv != Recv::Unknown || !self.ix.methods.contains_key(&mname) => r.to_string(),
+                // `(1...10).sum()` of the program's `extension Sequence` (#347)
+                _ if !matches!(recv, Recv::Crate(_)) && let Some(n) = self.foreign_ext_member(&mname) => n,
+                // `env.args().count()`: Swift's `count` is a property, so a call with no
+                // arguments on a value of a Rust type is Rust's `Iterator::count` (#427)
+                None if mname == "count" && args.is_empty() && recv == Recv::Unknown && !self.ix.methods.contains_key(&mname) => mname.clone(),
+                _ => rename_method(&mname).to_string(),
+            },
+        };
+        let mname = if text_compare { format!("ts_String_{mname}") } else { mname };
+        // a slot a protocol adopted lower in the hierarchy also requires (#378)
+        let mname = match info.as_ref().and_then(|f| self.receiver_slot(base, &f.mangled)) {
+            Some(a) => a,
+            None => mname,
+        };
+        // a member both the program's `extension Sequence` and `extension Collection`
+        // declare that the probe cannot choose (`mutating`, or `Self` in its signature): the
+        // Collection one on a collection and on a receiver of unknown type (#372)
+        let mname = match twin_key {
+            Some(k) if super::sequence_twin(self.ix, &name.name, &k) && !super::twin_probe(self.ix, &name.name, &k) && self.known_collection(base) == Some(false) => {
+                format!("ts_seq_{mname}")
+            }
+            _ => mname,
+        };
+        // an element closure that was lent its element: the borrowing form (`element_ref.rs`)
+        let mname = match super::element_ref::ref_method(&mname) {
+            Some(r) if ref_call && info.is_none() => r.to_string(),
+            _ => mname,
+        };
+        // a protocol-extension member another protocol's extension shadows: chosen by the
+        // receiver's static type (#198)
+        let key = info.as_ref().map_or_else(|| crate::index::mangle(&name.name, &args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>()), |f| f.mangled.clone());
+        // a member several text types' extensions declare: the receiver's static type's
+        let mname = self.text_ext_member(base, &name.name, &key).unwrap_or(mname);
+        let mname = match self.ext_dispatch(Some(base), &key, &name.name) {
+            super::dispatch::ExtPick::Root => mname,
+            super::dispatch::ExtPick::Named(n) => n,
+            super::dispatch::ExtPick::Ambiguous => {
+                self.err_with_note(name.span, format!("ambiguous use of '{}'", name.name), "add a type annotation to the receiver");
+                mname
+            }
+        };
+        // a collection protocol's algorithm on the program's own collection type (#330)
+        if info.is_none()
+            && let Some(tr) = self.opaque_collection_trait(base, &mname).or_else(|| match &recv {
+                Recv::Crate(owner) => super::user_collection_trait(self.ix, owner, &mname),
+                _ => None,
+            })
+        {
+            let mutable = tr == "MutableCollection" || tr == "RangeReplaceableCollection";
+            // (a mutating call's arguments are read first: `ring.swapAt(ring.startIndex, …)`
+            // would borrow `ring` while it is borrowed mutably)
+            let mut st = ThinVec::new();
+            let lowered: Vec<PExpr> = if mutable && !lowered.is_empty() {
+                lowered
+                    .into_iter()
+                    .map(|e| {
+                        // (a closure keeps the signature the call gives it)
+                        if matches!(e.kind, r::ExprKind::Closure(_) | r::ExprKind::Path(..) | r::ExprKind::Lit(_)) {
+                            return e;
+                        }
+                        let n = self.gensym("__a");
+                        st.push(self.rb.local(self.rb.pat_ident(&n, false, sp), None, Some(e), None, sp));
+                        self.rb.expr_ident(&n, sp)
+                    })
+                    .collect()
+            } else {
+                lowered.into_iter().collect()
+            };
+            let b = self.place(base, mutable);
+            let mut a = thin_vec![self.rb.addr_of(mutable, b, sp)];
+            a.extend(lowered);
+            let call = self.rb.call_global(&["rustyswift_rt", tr, &mname], a, sp);
+            if st.is_empty() {
+                return call;
+            }
+            st.push(self.rb.tail(call));
+            return self.rb.block_expr(self.rb.block(st, sp), None);
+        }
+        // a Sequence algorithm on a generic `S: Sequence` or on `self` in an `extension
+        // Sequence`, through the receiver kind of the view: `SeqRef(&s).ts_map(f)`,
+        // `ViewRef(&*self).ts_map(f)` (#384, #470). The view's own members are named by
+        // path (`SequenceView` is not in the prelude).
+        // (the standard library's `self` is a receiver of the algorithms already)
+        let view_self = info.is_none() && self.sequence_self && !self.core_sequence_self && matches!(base.kind, ExprKind::SelfValue);
+        if info.is_none() && (seq_wrapped || view_self) {
+            if SEQUENCE_VIEW_MEMBERS.contains(&mname.as_str()) {
+                if seq_wrapped {
+                    let mut a = thin_vec![self.rb.addr_of(false, r, sp)];
+                    a.extend(lowered);
+                    return self.rb.call_global(&["rustyswift_rt", "SequenceView", &mname], a, sp);
+                }
+            } else {
+                let r = if view_self {
+                    let rsp = r.span;
+                    let b = self.rb.addr_of(false, r, rsp);
+                    self.rb.call_global(&["rustyswift_rt", "ViewRef"], thin_vec![b], rsp)
+                } else {
+                    r
+                };
+                return self.rb.method(r, &mname, self.sp(name.span), lowered, sp);
+            }
+        }
+        // `a.swapAt(0, a.count - 1)`: the arguments are evaluated before the
+        // receiver's mutable borrow starts, as in Swift
+        let roots = place_roots(base);
+        let hoist: Vec<bool> = args.iter().map(|a| mutating && !matches!(a.value.kind, ExprKind::Closure(_)) && expr_mentions(&a.value, &roots)).collect();
+        if hoist.contains(&true) && hoist.len() == lowered.len() {
+            let mut st = ThinVec::new();
+            let mut vals = ThinVec::new();
+            for (v, h) in lowered.into_iter().zip(hoist) {
+                vals.push(if h { self.hoist(v, &mut st, sp) } else { v });
+            }
+            let c = self.rb.method(r, &mname, self.sp(name.span), vals, sp);
+            self.async_callees = async_callees;
+            let c = self.awaited(c, is_async, sp);
+            let c = if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c };
+            st.push(self.rb.tail(c));
+            return self.rb.block_expr(self.rb.block(st, sp), None);
+        }
+        let c = self.rb.method(r, &mname, self.sp(name.span), lowered, sp);
+        self.async_callees = async_callees;
+        let c = self.awaited(c, is_async, sp);
+        if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c }
+    }
+
+    /// Split out of `method_call` to keep that function's stack frame small: it is on the
+    /// recursion of nested expressions, and a debug build gives every local of a function its own slot.
+    #[inline(never)]
+    fn method_call_resolve(&mut self, base: &Expr, name: &Ident, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> (Recv, bool, String, ThinVec<PExpr>, Option<FuncInfo>, bool, bool, bool) {
+        // instance method: resolved against the receiver's type when it is known
+        let recv_ty = self.type_of(base);
+        let recv = recv_ty.as_ref().map_or(if self.builtin_looking(base) { Recv::Builtin(String::new()) } else { Recv::Unknown }, |t| self.recv_of(t));
+        // a value of a std type that is not a core one (`BTreeMap`, `VecDeque`): its
+        // methods are Rust's, not the runtime's Swift ones of the same name (#427)
+        let foreign_recv = recv == Recv::Unknown && recv_ty.as_ref().is_some_and(|t| self.is_foreign_type(t));
+        // `lines.reduce(.zero) { $0 + $1.price }` in a context of type `Money`: the
+        // implicit member's type is the call's
+        let implicit_init = name.name == "reduce"
+            && args.len() == 2
+            && args[0].label.is_none()
+            && match &args[0].value.kind {
+                ExprKind::ImplicitMember(_) => true,
+                ExprKind::Call(c, _) => matches!(c.kind, ExprKind::ImplicitMember(_)),
+                _ => false,
+            };
+        let ce = expected.filter(|t| implicit_init || self.numeric_of(t).is_some() || self.generic_numeric(t).is_some()).cloned();
+        let saved = std::mem::replace(&mut self.call_expected, ce);
+        self.ref_closure_call = false;
+        self.method_recv_elem = if recv_ty.is_none() && args.iter().any(|a| matches!(a.value.kind, ExprKind::Closure(_) | ExprKind::OperatorRef(_))) {
+            self.elem_type(base)
+        } else {
+            None
+        };
+        let (mname, mut lowered, info) = self.resolve_args(&name.name, args, Callee::Method(recv.clone(), recv_ty.clone()));
+        self.method_recv_elem = None;
+        // a String or Substring compared with another sequence of Characters:
+        // `xs.elementsEqual("ab")`, `s.lexicographicallyPrecedes(t)`,
+        // `s.starts(with: t, by: …)` (a String's own `starts(with:)` takes text as it is)
+        if info.is_none()
+            && matches!(name.name.as_str(), "elementsEqual" | "starts" | "lexicographicallyPrecedes")
+            && !matches!(recv, Recv::Crate(_))
+            && lowered.len() == args.len()
+            && args.first().is_some_and(|a| self.is_text_value(&a.value))
+            && !(name.name == "starts" && args.len() == 1 && self.is_text_value(base))
+        {
+            let vsp = lowered[0].span;
+            let inner = std::mem::replace(&mut lowered[0], self.rb.err_expr(vsp));
+            lowered[0] = self.rb.call_global(&["rustyswift_rt", "ts_str_seq"], thin_vec![inner], vsp);
+        }
+        // and a String's own `elementsEqual(_:)` and `lexicographicallyPrecedes(_:)`, of the
+        // core's `extension String` (named as `shadowing_ext_name` names it there: the
+        // core's `extension Sequence` has members of the same name)
+        // (and its `starts(with:)` of a sequence that is not text, such as an Array of
+        // Characters)
+        let text_compare = info.is_none()
+            && args.len() == 1
+            && match (name.name.as_str(), args[0].label.as_ref().map(|l| l.name.as_str())) {
+                ("elementsEqual" | "lexicographicallyPrecedes", None) => true,
+                ("starts", Some("with")) => {
+                    !self.is_text_value(&args[0].value)
+                        && !matches!(args[0].value.kind, ExprKind::Str(_))
+                        && !self.type_of(&args[0].value).is_some_and(|t| self.is_type_named(&t, "Character"))
+                }
+                _ => false,
+            }
+            && self.is_text_value(base);
+        // `"ab".elementsEqual(["a", "b"])`: the literal's elements are Characters
+        if text_compare
+            && let ExprKind::Array(es) = &args[0].value.kind
+            && !es.is_empty()
+            && es.iter().all(|e| matches!(&e.kind, ExprKind::Str(parts) if parts.iter().all(|p| matches!(p, StrPart::Lit(_)))))
+        {
+            let chars = Type { kind: TypeKind::Array(Box::new(crate::index::named_type("Character"))), span: args[0].value.span };
+            lowered[0] = self.expr_with(&args[0].value, Some(&chars));
+        }
+        // `kind()` on `self` in an `extension Sequence` is the extension's own member, not
+        // one of an `extension Array` of the same name (#372)
+        let info = match info {
+            Some(f) if self.sequence_self && matches!(base.kind, ExprKind::SelfValue) && f.owner != "Sequence" => self
+                .ix
+                .methods_by_base
+                .get(&f.base)
+                .and_then(|v| v.iter().find(|(o, g)| o == "Sequence" && g.mangled == f.mangled))
+                .map(|(_, g)| g.clone())
+                .or(Some(f)),
+            i => i,
+        };
+        let ref_call = std::mem::take(&mut self.ref_closure_call);
+        if info.is_none() {
+            self.label_mismatch(&name.name, args, &Callee::Method(recv.clone(), recv_ty), sp);
+        }
+        self.call_expected = saved;
+        // a mutating call through a subscript (`a[i].append(x)`, `d[k, default: []].append(x)`)
+        // mutates the element in place, not a copy read by `ts_get`
+        let mutating = match (&info, &recv) {
+            (Some(f), _) => f.mutating,
+            (None, Recv::Crate(_)) => false,
+            (None, _) => MUTATING_BUILTINS.contains(&name.name.as_str()),
+        };
+        if mutating {
+            self.check_mutated_chain(base);
+        }
+        (recv, foreign_recv, mname, lowered, info, text_compare, ref_call, mutating)
+    }
+
+    /// Split out of `method_call` to keep that function's stack frame small: it is on the
+    /// recursion of nested expressions, and a debug build gives every local of a function its own slot.
+    #[inline(never)]
+    fn method_call_hooks(&mut self, base: &Expr, name: &Ident, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> Option<PExpr> {
+        // `type(of: x).init(…)` of a class with no superclass and no subclass: its
+        // dynamic type is its static one, so it constructs the class (`C(…)`)
+        if name.name == "init"
+            && let ExprKind::Call(f, fargs) = &base.kind
+            && let ExprKind::Ident(id, g) = &f.kind
+            && id.name == "type"
+            && g.is_empty()
+            && !self.ix.funcs_by_base.contains_key("type")
+            && let [a] = fargs.as_slice()
+            && a.label.as_ref().is_some_and(|l| l.name == "of")
+            && let Some(c) = self.type_of(&a.value).and_then(|t| self.class_of_type(&t))
+            && self.ix.hierarchy.kind(&c) == crate::inherit::ClassKind::Plain
+        {
+            let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Ident(Ident { name: c, span: name.span }, vec![]), span: callee.span }), args.to_vec()), span: callee.span };
+            return Some(self.expr(&call));
+        }
+        // a type member of a class with a metatype: through the metatype (`meta.rs`)
+        if let Some(v) = self.meta_type_call(base, name, args, callee.span, sp) {
+            return Some(v);
+        }
+        if let Some(t) = self.type_ref_of(base) {
+            let tname = self.type_ref_name(&t);
+            if self.ix.enums.contains_key(&tname) && self.ix.case_in(&tname, &name.name).is_some() {
+                let ga = match &t { TypeRef::Named(_, g) => g.clone(), _ => vec![] };
+                let segs = vec![PathSegment { name: Ident { name: tname, span: base.span }, generic_args: ga }];
+                return Some(self.enum_case_value(Some(&segs), name, Some(args), None, sp));
+            }
+            if matches!(&t, TypeRef::Builtin(..)) && name.name == "init" {
+                return Some(self.construct(&t, args, callee.span, sp));
+            }
+            // `T.init_ts…(…)`: a construction with the initializer overload resolution chose (#326)
+            if is_init_overload(&name.name) {
+                return Some(self.construct_with(&t, &name.name, args, callee.span, sp));
+            }
+            // `Result<Int, NetError>.success(99)` → `Result::<i64, NetError>::Ok(99)` (#130)
+            if let TypeRef::Builtin(b, g) = &t
+                && b == "Result"
+                && let [ok, err] = g.as_slice()
+                && let Some(v) = self.result_case(name, args, &ok.clone(), &err.clone(), Some(&t), sp)
+            {
+                return Some(v);
+            }
+            // static method
+            self.static_owner_args = written_args(&t);
+            let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Static(tname.clone()));
+            if info.is_none() {
+                self.label_mismatch(&name.name, args, &Callee::Static(tname), sp);
+            }
+            let rethrows = info.as_ref().is_some_and(|f| f.rethrows) && !self.fns.last().is_some_and(|f| f.any_try > 0);
+            let throws = info.as_ref().is_some_and(|f| f.throws) && self.in_known_try();
+            let mname = rename_method(&mname).to_string();
+            let mut p = self.type_ref_path(&t, self.sp(base.span));
+            p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, self.sp(name.span))));
+            p.span = self.sp(callee.span);
+            let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
+            self.async_callees = info.iter().map(|f| (f.owner.clone(), f.mangled.clone())).collect();
+            let c = self.awaited(c, info.as_ref().is_some_and(|f| f.is_async), sp);
+            return Some(if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c });
+        }
+        // `(lo...hi).contains(v)` compares bounds; it does not iterate, so the bound type
+        // only needs to be `Comparable` (#145)
+        if name.name == "contains"
+            && args.len() == 1
+            && args[0].label.is_none()
+            && let Some(TypeKind::Path(segs)) = self.type_of(base).map(|t| self.norm_ty(&t).kind)
+            && let [seg] = segs.as_slice()
+            && matches!(seg.name.name.as_str(), "Range" | "ClosedRange")
+        {
+            let el = seg.generic_args.first().cloned();
+            let r_ = self.place(base, false);
+            let r_ = self.rb.addr_of(false, r_, sp);
+            let v = self.expr_with(&args[0].value, el.as_ref());
+            let v = self.rb.addr_of(false, v, sp);
+            return Some(self.rb.call_global(&["rustyswift_rt", "ts_range_contains"], thin_vec![r_, v], sp));
+        }
+        // `s.unicodeScalars.append(c)` mutates the string, not a copied view (#106)
+        if let Some(v) = self.scalar_view_append(base, name, args, sp) {
+            return Some(v);
+        }
+        // a function-typed stored property: `(s.op)(x)`
+        if self.is_fn_field(base, &name.name) {
+            let ptys = match self.type_of(callee).map(|t| t.kind) {
+                Some(TypeKind::Function { params, .. }) if params.len() == args.len() => params.into_iter().map(Some).collect(),
+                _ => vec![Some(infer_ty()); args.len()],
+            };
+            let f = self.place(callee, false);
+            let f = self.rb.paren(f, self.sp(callee.span));
+            let a = args.iter().zip(ptys).map(|(a, t)| self.expr_with(&a.value, t.as_ref())).collect();
+            let c = self.rb.call(f, a, sp);
+            // a stored async closure: `(s.op)(x).await`
+            return Some(match self.type_of(callee).map(|t| self.norm_ty(&t).kind) {
+                Some(TypeKind::Function { effects, .. }) if effects.is_async => {
+                    let c = self.awaited(c, true, sp);
+                    if effects.throws.is_some() && self.in_known_try() { self.apply_try_inner(c, sp) } else { c }
+                }
+                _ => c,
+            });
+        }
+        // a mutating method on a class's stored property (`class.rs`)
+        if let Some(v) = self.class_mutating_call(base, name, args, expected, sp) {
+            return Some(v);
+        }
+        // `bag.append(1)` on the program's own collection: the element arguments are
+        // typed by its `Element` (#330)
+        if let Some(v) = self.user_collection_element_call(base, name, args, sp) {
+            return Some(v);
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_kind_array(&mut self, callee: &Expr, args: &[Arg], sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Array(es) = &callee.kind else { return None };
+        if es.len() == 1 && let Some(t) = type_of_type_expr(&es[0]) {
+            return Some({
                 self.construct(&TypeRef::Builtin("Array".into(), vec![t]), args, callee.span, sp)
-            }
-            ExprKind::Dictionary(ps) if ps.len() == 1 && let (Some(k), Some(v)) = (type_of_type_expr(&ps[0].0), type_of_type_expr(&ps[0].1)) => {
+            });
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_kind_dictionary(&mut self, callee: &Expr, args: &[Arg], sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Dictionary(ps) = &callee.kind else { return None };
+        if ps.len() == 1 && let (Some(k), Some(v)) = (type_of_type_expr(&ps[0].0), type_of_type_expr(&ps[0].1)) {
+            return Some({
                 self.construct(&TypeRef::Builtin("Dictionary".into(), vec![k, v]), args, callee.span, sp)
+            });
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_kind_other(&mut self, callee: &Expr, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+        // `ops[i](x)` calls the element in place (a `Box<dyn Fn>` cannot be copied out);
+        // `f!(x)` borrows the optional closure instead of moving it out (#108)
+        let in_place = matches!(callee.kind, ExprKind::Subscript(..))
+            || matches!(&callee.kind, ExprKind::ForceUnwrap(i) if is_place_like(i));
+        // a stored async closure (`ops[i](x)`, `(f ?? g)(x)`): its future is awaited, and a
+        // throwing one's `Result` propagates
+        let async_fn = match self.type_of(callee).map(|t| self.norm_ty(&t).kind) {
+            Some(TypeKind::Function { effects, .. }) if effects.is_async => Some(effects.throws.is_some()),
+            _ => None,
+        };
+        let f = if in_place { self.place(callee, false) } else { self.expr(callee) };
+        let a = args.iter().map(|a| self.expr_with(&a.value, Some(&infer_ty()))).collect();
+        let c = self.rb.call(f, a, sp);
+        match async_fn {
+            Some(throws) => {
+                let c = self.awaited(c, true, sp);
+                if throws && self.in_known_try() { self.apply_try_inner(c, sp) } else { c }
             }
-            _ => {
-                // `ops[i](x)` calls the element in place (a `Box<dyn Fn>` cannot be copied out);
-                // `f!(x)` borrows the optional closure instead of moving it out (#108)
-                let in_place = matches!(callee.kind, ExprKind::Subscript(..))
-                    || matches!(&callee.kind, ExprKind::ForceUnwrap(i) if is_place_like(i));
-                let f = if in_place { self.place(callee, false) } else { self.expr(callee) };
-                let a = args.iter().map(|a| self.expr_with(&a.value, Some(&infer_ty()))).collect();
-                self.rb.call(f, a, sp)
-            }
+            None => c,
         }
     }
 
@@ -4024,13 +5431,29 @@ impl<'a> Lcx<'a> {
         }
         let target = self.fns.last().and_then(|f| f.init_value.clone())?;
         let base = if n.name == "init" { "init" } else { n.name.as_str() };
-        let c = self.construct_with(&TypeRef::SelfType, base, args, callee.span, sp);
         let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
         let mangled = mangle(base, &labels);
-        let failable = self
-            .self_type_name()
-            .and_then(|t| self.ix.inits.get(&t))
-            .is_some_and(|fs| fs.iter().any(|f| f.mangled == mangled && f.failable));
+        // in an extension of a standard type (`extension Int { init?(hex: String) {
+        // self.init(hex, radix: 16) } }`): the standard initializer, as `Int(hex, radix: 16)`
+        // reads, failable when that is
+        let std_self = self.self_type_name().filter(|t| {
+            n.name == "init"
+                && super::ty::builtin_type(t).is_some()
+                && !self.ix.types.contains(t)
+                && !self.ix.inits.get(t).is_some_and(|fs| fs.iter().any(|f| f.mangled == mangled))
+        });
+        let (c, failable) = if let Some(t) = std_self {
+            let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Ident(Ident { name: t, span: callee.span }, vec![]), span: callee.span }), args.to_vec()), span: callee.span };
+            let failable = matches!(self.type_of(&call).map(|t| self.norm_ty(&t).kind), Some(TypeKind::Optional(_)));
+            (self.expr(&call), failable)
+        } else {
+            let c = self.construct_with(&TypeRef::SelfType, base, args, callee.span, sp);
+            let failable = self
+                .self_type_name()
+                .and_then(|t| self.ix.inits.get(&t))
+                .is_some_and(|fs| fs.iter().any(|f| f.mangled == mangled && f.failable));
+            (c, failable)
+        };
         let c = if failable {
             let v = self.gensym("init");
             let some = self.rb.pat_some(self.rb.pat_ident(&v, false, sp), sp);
@@ -4063,7 +5486,9 @@ impl<'a> Lcx<'a> {
             Some(_) => return None,
         };
         let v = self.expr(&args[0].value);
-        let v = self.foreign_copy(&args[0].value, v);
+        // (another string's `unicodeScalars` is a new Array already)
+        let fresh = matches!(&args[0].value.kind, ExprKind::Member(_, n) if n.name == "unicodeScalars");
+        let v = if fresh { v } else { self.foreign_copy(&args[0].value, v) };
         let p = self.place(s, true);
         Some(self.rb.method(p, method, self.sp(name.span), thin_vec![v], sp))
     }
@@ -4125,6 +5550,83 @@ impl<'a> Lcx<'a> {
         self.rb.addr_of(false, h, sp)
     }
 
+    /// `v` where a `[Any]`, an `AnySequence<Any>` or an `AnyIterator<Any>` is expected, from a
+    /// sequence (or iterator) whose elements are not `Any`: its elements boxed, `ts_any`.
+    fn any_elements_coerce(&mut self, e: &Expr, expected: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        let is_any = |t: &Type| matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Any" && s[0].generic_args.is_empty());
+        if self.ix.types.contains("Any") || matches!(e.kind, ExprKind::Ternary(..)) {
+            return None;
+        }
+        let want = self.norm_ty(expected);
+        // (an Array literal: of `Any` elements itself)
+        if let ExprKind::Array(_) = e.kind {
+            let TypeKind::Path(segs) = &want.kind else { return None };
+            if !(segs.len() == 1 && segs[0].name.name == "AnySequence" && segs[0].generic_args.first().is_some_and(is_any) && !self.ix.types.contains("AnySequence")) {
+                return None;
+            }
+            let arr = Type { kind: TypeKind::Array(Box::new(segs[0].generic_args[0].clone())), span: e.span };
+            let v = self.expr_with(e, Some(&arr));
+            return Some(self.rb.call_global(&["rustyswift_rt", "AnySequence", "new"], thin_vec![v], sp));
+        }
+        let kind = match &want.kind {
+            TypeKind::Array(x) if is_any(x) => 0,
+            TypeKind::Path(segs) if segs.len() == 1 && let [x] = segs[0].generic_args.as_slice() && is_any(x) => match segs[0].name.name.as_str() {
+                "AnySequence" if !self.ix.types.contains("AnySequence") => 1,
+                "AnyIterator" if !self.ix.types.contains("AnyIterator") => 2,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if kind == 2 {
+            // (an iterator: an Array's `makeIterator()`, an `AnyIterator<T>`)
+            let el = match &e.kind {
+                ExprKind::Call(f, args) if args.is_empty() && let ExprKind::Member(base, m) = &f.kind && m.name == "makeIterator" => match self.type_of(base).map(|t| self.norm_ty(&t).kind) {
+                    Some(TypeKind::Array(x)) => *x,
+                    _ => return None,
+                },
+                _ => match self.type_of(e).map(|t| self.norm_ty(&t).kind) {
+                    Some(TypeKind::Path(segs)) if segs.len() == 1 && segs[0].name.name == "AnyIterator" && segs[0].generic_args.len() == 1 && !self.ix.types.contains("AnyIterator") => segs[0].generic_args[0].clone(),
+                    _ => return None,
+                },
+            };
+            if is_any(&el) {
+                return None;
+            }
+            let v = self.expr_with(e, None);
+            let boxed = self.rb.expr_path(self.rb.global_path(&["rustyswift_rt", "ts_any"], sp));
+            let mapped = self.rb.call_global(&["std", "iter", "Iterator", "map"], thin_vec![v, boxed], sp);
+            return Some(self.rb.call_global(&["rustyswift_rt", "AnyIterator", "new"], thin_vec![mapped], sp));
+        }
+        let vt = self.norm_ty(&self.type_of(e)?);
+        if matches!(vt.kind, TypeKind::Infer) || self.is_text_value(e) {
+            return None;
+        }
+        let known = matches!(vt.kind, TypeKind::Array(_))
+            || crate::index::type_head_name(&vt).is_some_and(|n| (matches!(n.as_str(), "Set" | "AnySequence") && !self.ix.types.contains(&n)));
+        if !known && kind == 0 {
+            return None;
+        }
+        let el = self.elem_type(e)?;
+        if is_any(&el) || matches!(el.kind, TypeKind::Infer) {
+            return None;
+        }
+        let v = self.expr_with(e, None);
+        if kind == 1 {
+            // (lazily, as the sequence is: each pass maps a fresh iterator of a copy)
+            let src = "{ let __ts_s = __ts_v; ::rustyswift_rt::AnySequence::from_fn(move || ::std::iter::Iterator::map(::std::iter::IntoIterator::into_iter(::std::clone::Clone::clone(&__ts_s)), ::rustyswift_rt::ts_any)) }";
+            let body = super::assoc_exist::parse_expr_src(self, src, sp)?;
+            let arm = self.rb.arm(self.rb.pat_ident("__ts_v", false, sp), None, body, sp);
+            return Some(self.rb.match_(v, thin_vec![arm], sp));
+        }
+        let r = self.rb.addr_of(false, v, sp);
+        let arr = self.rb.call_global(&["rustyswift_rt", "ts_array"], thin_vec![r], sp);
+        let it = self.rb.call_global(&["std", "iter", "IntoIterator", "into_iter"], thin_vec![arr], sp);
+        let boxed = self.rb.expr_path(self.rb.global_path(&["rustyswift_rt", "ts_any"], sp));
+        let mapped = self.rb.call_global(&["std", "iter", "Iterator", "map"], thin_vec![it, boxed], sp);
+        let vec = self.rb.call_global(&["std", "vec", "Vec", "from_iter"], thin_vec![mapped], sp);
+        Some(if kind == 0 { vec } else { self.rb.call_global(&["rustyswift_rt", "AnySequence", "new"], thin_vec![vec], sp) })
+    }
+
     /// An assignment target that goes through a setter: `(base, property)`.
     /// Whether a property set through `base` goes through a class-constrained protocol: `base`
     /// is an `any P` (or `P?` unwrapped) of a protocol whose conformers are all classes, or
@@ -4143,16 +5645,83 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 }
             })
+            // (a value of a generic type bound by a class-constrained protocol)
+            .or_else(|| match self.type_of(base).map(|t| t.kind) {
+                Some(TypeKind::Path(segs)) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name) => self
+                    .generic_protocols(&segs[0].name.name)
+                    .into_iter()
+                    .find(|p| self.ix.owners_for(p).iter().any(|o| self.ix.class_protocols.contains(o))),
+                _ => None,
+            })
         };
         // only a `{ get set }` requirement has the hidden setter (a computed property that a
         // protocol extension adds has its `ts_set_x` alone)
-        proto.is_some_and(|p| self.ix.owners_for(&p).iter().any(|o| self.ix.protocols.get(o).is_some_and(|pi| pi.settable.contains(prop))))
+        let settable = |p: &str| self.ix.owners_for(p).iter().any(|o| self.ix.class_protocols.contains(o) && self.ix.protocols.get(o).is_some_and(|pi| pi.settable.contains(prop)));
+        if proto.is_some_and(|p| self.ix.owners_for(&p).iter().any(|o| self.ix.protocols.get(o).is_some_and(|pi| pi.settable.contains(prop)))) {
+            return true;
+        }
+        // a class that meets such a requirement: the reference's `&self` setter too (its `&mut
+        // self` one is the protocol's, which a `let` cannot call)
+        match self.type_of(base).map(|t| self.norm_ty(&t).kind) {
+            Some(TypeKind::Path(segs)) if segs.len() == 1 && self.ix.classes.contains_key(&segs[0].name.name) => {
+                let c = &segs[0].name.name;
+                std::iter::once(c.clone()).chain(self.ix.hierarchy.ancestors(c)).any(|y| self.ix.conformances.get(&y).is_some_and(|ps| ps.iter().any(|p| settable(p))))
+            }
+            _ => false,
+        }
+    }
+
+    /// `G(args)` of a generic type `G` with no type arguments written, where a `G<…, X?, …>` is
+    /// expected: `G<…, X?, …>(args)`. (Only when an argument type is Optional: the others are
+    /// inferred the same either way.)
+    fn construction_from_context(&self, e: &Expr, expected: Option<&Type>) -> Option<Expr> {
+        let ExprKind::Call(callee, args) = &e.kind else { return None };
+        let ExprKind::Ident(t, g) = &callee.kind else { return None };
+        if !g.is_empty() || self.fns.last().is_some_and(|f| f.locals.contains(&t.name)) {
+            return None;
+        }
+        let n = match (self.ix.structs.get(&t.name), self.ix.classes.get(&t.name)) {
+            (Some(s), _) => s.generic_params.len(),
+            (None, Some(c)) => c.generic_params.len(),
+            _ => return None,
+        };
+        let exp = self.norm_ty(expected?);
+        let TypeKind::Path(segs) = &exp.kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        if n == 0 || seg.name.name != t.name || seg.generic_args.len() != n || !seg.generic_args.iter().any(|a| matches!(a.kind, TypeKind::Optional(_))) {
+            return None;
+        }
+        let c = Expr { kind: ExprKind::Ident(t.clone(), seg.generic_args.clone()), span: callee.span };
+        Some(Expr { kind: ExprKind::Call(Box::new(c), args.clone()), span: e.span })
+    }
+
+    /// `T.s`, `Self.s` or (in a static member of the type or a subclass) a bare `s`, of a
+    /// `static` computed property with a setter: (the type declaring it, the property).
+    pub(super) fn static_setter_target(&self, l: &Expr) -> Option<(String, Ident)> {
+        let (ty, name) = match &l.kind {
+            ExprKind::Member(b, n) => match self.type_ref_of(b)? {
+                TypeRef::Named(t, g) if g.is_empty() => (t, n.clone()),
+                TypeRef::SelfType => (self.self_type_name()?, n.clone()),
+                _ => return None,
+            },
+            ExprKind::Ident(id, g) if g.is_empty() && self.fns.last().is_some_and(|f| f.is_static) && self.implicit_member_of(id) == Some(crate::index::MemberKind::StaticVar) => {
+                (self.self_type_name()?, id.clone())
+            }
+            _ => return None,
+        };
+        let owner = std::iter::once(ty.clone())
+            .chain(self.ix.owners_for(&ty).iter().cloned())
+            .chain(self.ix.hierarchy.ancestors(&ty))
+            .find(|o| self.ix.static_setters.contains(&(o.clone(), name.name.clone())) && !self.ix.protocols.contains_key(o))?;
+        Some((owner, name))
     }
 
     pub(super) fn setter_target(&self, l: &Expr) -> Option<(Expr, Ident)> {
         let (base, name) = match &l.kind {
             ExprKind::Member(b, n) => ((**b).clone(), n.clone()),
-            ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id).is_some() => {
+            ExprKind::Ident(id, g)
+                if g.is_empty() && self.implicit_member_of(id).is_some_and(|k| !matches!(k, crate::index::MemberKind::StaticVar | crate::index::MemberKind::StaticMethod)) =>
+            {
                 (Expr { kind: ExprKind::SelfValue, span: id.span.shrink_to_lo() }, id.clone())
             }
             _ => return None,
@@ -4354,7 +5923,9 @@ impl<'a> Lcx<'a> {
             TypeKind::Path(segs) => {
                 let n = segs.last()?.name.name.clone();
                 let concrete = self.ix.types.contains(&n) || builtin_type(&n).is_some() || matches!(n.as_str(), "Array" | "Dictionary" | "Set");
-                if !concrete || self.ix.protocols.contains_key(&n) || self.is_generic_name(&n) {
+                // (or a type parameter, `$0 as? P` with `P: Plugin`: one `'static` type per call)
+                let generic = segs.len() == 1 && self.is_generic_name(&n);
+                if !(concrete || generic) || self.ix.protocols.contains_key(&n) || (self.is_generic_name(&n) && !generic) {
                     return None;
                 }
                 n
@@ -4437,7 +6008,7 @@ impl<'a> Lcx<'a> {
     /// A call of a crate function or method whose arguments match none of its declarations by
     /// label or count: Swift's wording (`missing argument label 'x:' in call`) instead of the
     /// "cannot find function" rustc would give for the unmatched mangled name (#327).
-    fn label_mismatch(&mut self, base: &str, args: &[Arg], callee: &Callee, sp: rustc_span::Span) {
+    pub(super) fn label_mismatch(&mut self, base: &str, args: &[Arg], callee: &Callee, sp: rustc_span::Span) {
         let cands: Vec<FuncInfo> = match callee {
             Callee::Free => {
                 if SWIFT_FREE_FUNCTIONS.contains(&base)
@@ -4467,10 +6038,24 @@ impl<'a> Lcx<'a> {
         let want: Vec<Option<&str>> = f.params.iter().map(|p| p.label.as_ref().map(|l| l.name.as_str())).collect();
         let text = |ls: &[Option<&str>]| ls.iter().map(|l| format!("{}:", l.unwrap_or("_"))).collect::<String>();
         let plural = |n: usize, one: &str, many: &str| if n == 1 { one.to_string() } else { many.to_string() };
+        // where Swift reports it: the argument list's `(` and `)` (a call written with them)
+        let call = self.tsp(sp);
+        let text_of = |sp: rustyswift_syntax::Span| self.sess.source_map().span_to_snippet(self.sp(sp)).unwrap_or_default();
+        let open = args.first().and_then(|a| {
+            let before = rustyswift_syntax::Span::new(call.lo, a.span.lo);
+            text_of(before).trim_end().strip_suffix('(').map(|t| rustyswift_syntax::Span::new(call.lo + t.len() as u32, call.lo + t.len() as u32 + 1))
+        });
+        let close = text_of(call).ends_with(')').then(|| rustyswift_syntax::Span::new(call.hi - 1, call.hi));
+        let mut at = span;
         let msg = if !f.params.iter().any(|p| p.variadic) && have.len() == want.len() {
             let diff: Vec<usize> = (0..have.len()).filter(|&i| have[i] != want[i]).collect();
             let picked = |ls: &[Option<&str>]| diff.iter().map(|&i| format!("{}:", ls[i].unwrap_or("_"))).collect::<String>();
+            // (at the `(`; a lone argument that lacks its label, at the argument)
+            at = open.unwrap_or(span);
             if diff.iter().all(|&i| have[i].is_none()) {
+                if let [a] = args {
+                    at = a.span;
+                }
                 format!("missing argument {} '{}' in call", plural(diff.len(), "label", "labels"), picked(&want))
             } else if diff.iter().all(|&i| want[i].is_none()) {
                 format!("extraneous argument {} '{}' in call", plural(diff.len(), "label", "labels"), picked(&have))
@@ -4481,6 +6066,7 @@ impl<'a> Lcx<'a> {
             // match the arguments to the parameters in order, by label
             let mut ai = 0;
             let mut missing = vec![];
+            let mut first_missing_at = None;
             for (pi, p) in f.params.iter().enumerate() {
                 if have.get(ai).is_some_and(|l| *l == want[pi]) {
                     ai += 1;
@@ -4488,12 +6074,18 @@ impl<'a> Lcx<'a> {
                         ai += 1;
                     }
                 } else if p.default.is_none() && !p.variadic {
+                    // (Swift reports it where the first goes: before the next argument, or at the `)`)
+                    if missing.is_empty() {
+                        first_missing_at = args.get(ai).map(|a| a.span).or(close);
+                    }
                     missing.push(want[pi].map_or(format!("#{}", pi + 1), |l| format!("'{l}'")));
                 }
             }
             if ai == have.len() && !missing.is_empty() {
+                at = first_missing_at.unwrap_or(span);
                 format!("missing {} for {} {} in call", plural(missing.len(), "argument", "arguments"), plural(missing.len(), "parameter", "parameters"), missing.join(", "))
             } else if ai < have.len() && missing.is_empty() {
+                at = args[ai].span;
                 match &have[ai..] {
                     [Some(l)] => format!("extra argument '{l}' in call"),
                     [None] => "extra argument in call".to_string(),
@@ -4503,7 +6095,7 @@ impl<'a> Lcx<'a> {
                 format!("no exact matches in call to `{}`", sig(f))
             }
         };
-        self.diags.push(rustyswift_syntax::Diagnostic::error(span, msg).with_note(format!("declared as `{}`", sig(f))));
+        self.diags.push(rustyswift_syntax::Diagnostic::error(at, msg).with_note(format!("declared as `{}`", sig(f))));
     }
 
     /// Does a receiver of crate type `owner` see only its own methods (no standard-library
@@ -4532,7 +6124,17 @@ impl<'a> Lcx<'a> {
     /// those of protocols it conforms to). A builtin receiver only sees crate extensions of
     /// that builtin. An unknown receiver (generic, protocol-typed, not in the environment)
     /// sees every crate method with that name, as before.
-    fn resolve_args(&mut self, base: &str, args: &[Arg], callee: Callee) -> (String, ThinVec<PExpr>, Option<FuncInfo>) {
+    pub(super) fn resolve_args(&mut self, base: &str, args: &[Arg], callee: Callee) -> (String, ThinVec<PExpr>, Option<FuncInfo>) {
+        // `Heap(xs, by: desc ? { $0 > $1 } : { $0 < $1 })`: one closure choosing between the two
+        // bodies (`{ desc ? $0 > $1 : $0 < $1 }`), typed as any closure argument (two closure
+        // literals would be two Rust types, and their parameters the callee's)
+        let merged: Vec<Arg>;
+        let args = if args.iter().any(|a| merge_closure_ternary(&a.value).is_some()) {
+            merged = args.iter().map(|a| merge_closure_ternary(&a.value).map_or_else(|| a.clone(), |value| Arg { value, ..a.clone() })).collect();
+            &merged[..]
+        } else {
+            args
+        };
         let call_labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
         // (every type's method of this name: only the ones the arguments can match are copied,
         // as the loop below takes the first of those; a large program has many same-named
@@ -4599,6 +6201,15 @@ impl<'a> Lcx<'a> {
                 }
             }
             Callee::Method(Recv::Builtin(owner), _) => self.ix.methods_on(owner, base).into_iter().cloned().collect(),
+            // a value of a generic `S: Sequence` (or collection), or an opaque `some Sequence<T>`:
+            // only the program's extensions of those protocols, not another type's method of the
+            // name (`Box.map`)
+            Callee::Method(Recv::Unknown, Some(t)) if self.std_sequence_type(t) => ["Sequence", "Collection", "BidirectionalCollection", "RandomAccessCollection", "MutableCollection", "RangeReplaceableCollection"]
+                .iter()
+                .filter(|o| !self.ix.protocols.contains_key(**o))
+                .flat_map(|o| self.ix.methods_on(o, base))
+                .cloned()
+                .collect(),
             Callee::Method(Recv::Unknown, _) => all(self),
         };
         // a number's `Self` (a parameter of an `extension BinaryInteger` member) is its type,
@@ -4684,9 +6295,18 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 }).collect();
                 let outer_roots = std::mem::replace(&mut self.call_inout_roots, inout_roots);
+                let saved_ptys = std::mem::replace(&mut self.callee_param_types, substituted.iter().map(|p| p.ty.clone()).collect());
                 for ((p, m), orig) in substituted.iter().zip(mapping).zip(&f.params) {
                     let single = if let ArgMap::Arg(i) = m { Some(i) } else { None };
                     let v = match m {
+                        // a generic `C: Collection` (not a Rust sequence) passed for a
+                        // `some Sequence<T>`: an Array of its elements, `ts_collection_array(&c)`
+                        ArgMap::Arg(i) if self.collection_for_some_sequence(&args[i].value, orig) => {
+                            let v = if is_place_like(&args[i].value) { self.place(&args[i].value, false) } else { self.expr(&args[i].value) };
+                            let vsp = v.span;
+                            let r = self.rb.addr_of(false, v, vsp);
+                            self.rb.call_global(&["rustyswift_rt", "ts_collection_array"], thin_vec![r], vsp)
+                        }
                         // a `Self` parameter of an `extension BinaryInteger` member, called on a
                         // generic `T: BinaryInteger`: the argument is a `T` (a literal too)
                         ArgMap::Arg(i)
@@ -4695,6 +6315,16 @@ impl<'a> Lcx<'a> {
                                 && recv_self.as_ref().is_some_and(|t| self.generic_numeric(t).is_some()) =>
                         {
                             self.expr_with(&args[i].value, Some(&p.ty))
+                        }
+                        // a key path literal for a key path parameter: a `KeyPath` value, whose
+                        // root is what the other arguments bind (`sorted(people, by: \.age)`)
+                        ArgMap::Arg(i) if super::key_path::key_path_literal(&args[i].value).is_some() && self.key_path_type(&p.ty).is_some() => {
+                            let mut full = gmap.clone();
+                            for g in &f.generics {
+                                full.entry(g.clone()).or_insert(Type { kind: TypeKind::Infer, span: rustyswift_syntax::Span::DUMMY });
+                            }
+                            let t = super::tyenv::subst(&self.norm_cow(&p.ty), &full, None);
+                            self.expr_with(&args[i].value, Some(&t))
                         }
                         ArgMap::Arg(i) if matches!(args[i].value.kind, ExprKind::Closure(_)) && !gmap.is_empty() && p.mode == ParamMode::Owned => {
                             // type parameters the context does not bind stay for rustc to infer
@@ -4777,20 +6407,33 @@ impl<'a> Lcx<'a> {
                         ArgMap::Arg(i) => self.arg_for_param(&args[i], p),
                         ArgMap::Default => {
                             let d = p.default.as_ref().expect("default");
-                            let closed;
-                            let d = if p.autoclosure {
-                                closed = autoclosure(d);
-                                &closed
+                            // `as type: T.Type = T.self`: the metatype of the callee's own type
+                            // parameter, which the call binds (`ts_metatype::<_>()`)
+                            if let ExprKind::Member(b, n) = &d.kind
+                                && n.name == "self"
+                                && let ExprKind::Ident(t, g) = &b.kind
+                                && g.is_empty()
+                                && f.generics.contains(&t.name)
+                            {
+                                let dsp = self.sp(d.span);
+                                let path = self.rb.global_path(&["rustyswift_rt", "ts_metatype"], dsp);
+                                self.rb.call(self.rb.expr_path(path), ThinVec::new(), dsp)
                             } else {
-                                d
-                            };
-                            let v = self.expr_unboxed(d, Some(&p.ty));
-                            // a `borrowing` parameter's default is a borrow of a temporary
-                            if p.mode == ParamMode::Borrowing {
-                                let dsp = v.span;
-                                self.rb.addr_of(false, v, dsp)
-                            } else {
-                                v
+                                let closed;
+                                let d = if p.autoclosure {
+                                    closed = autoclosure(d);
+                                    &closed
+                                } else {
+                                    d
+                                };
+                                let v = self.expr_unboxed(d, Some(&p.ty));
+                                // a `borrowing` parameter's default is a borrow of a temporary
+                                if p.mode == ParamMode::Borrowing {
+                                    let dsp = v.span;
+                                    self.rb.addr_of(false, v, dsp)
+                                } else {
+                                    v
+                                }
                             }
                         }
                         ArgMap::Variadic(idx) => {
@@ -4824,6 +6467,7 @@ impl<'a> Lcx<'a> {
                 }
                 self.call_inout_roots = outer_roots;
                 self.callee_bounds = saved_bounds;
+                self.callee_param_types = saved_ptys;
                 self.hoist_inout_conflicts(&f.params, args, &mut out);
                 return (f.mangled.clone(), out, Some(f.clone()));
             }
@@ -4841,7 +6485,12 @@ impl<'a> Lcx<'a> {
             // `drop(tx)` with no `func drop(_:)` of the program is Rust's `drop`, which ends a
             // value early (a channel's sender, a lock's guard, #427)
             Callee::Free if base == "drop" && call_labels.iter().all(|l| l.is_none()) => base.to_string(),
-            _ => mangle(base, &call_labels),
+            // `name.clone()` of a value of a Rust type: Rust's method, unless the program
+            // declares one of that name (`index::RESERVED_METHOD_NAMES`)
+            _ => match mangle(base, &call_labels) {
+                m if m != base && call_labels.iter().all(|l| l.is_none()) && !self.ix.methods.contains_key(&m) => base.to_string(),
+                m => m,
+            },
         };
         let lowered = self.foreign_args(base, args, &callee);
         (name, lowered, None)
@@ -5051,6 +6700,17 @@ impl<'a> Lcx<'a> {
                 }
                 continue;
             }
+            // `animals.append(contentsOf: dogs)`, `objects.insert(contentsOf: boxes, at: 0)`: an
+            // Array of a subclass, or of a class into one of a class existential, is upcast
+            if let Callee::Method(_, Some(t)) = callee
+                && matches!(base, "append" | "insert")
+                && a.label.as_ref().is_some_and(|l| l.name == "contentsOf")
+                && matches!(self.norm_ty(t).kind, TypeKind::Array(_))
+                && let Some(v) = self.hier_array_upcast(&a.value, &t.clone(), false, self.sp(a.value.span))
+            {
+                out.push(v);
+                continue;
+            }
             let ctx = match callee {
                 Callee::Free => free_ctx.clone(),
                 // `perms.insert(.write)`, `perms.formUnion([.execute])`: an option set's set
@@ -5059,6 +6719,12 @@ impl<'a> Lcx<'a> {
                 // (not the predicate of `ys.contains { $0 == nil }` over optionals, #217)
                 Callee::Method(recv, _) if element_arg(i) && a.label.as_ref().is_none_or(|l| l.name == "of") && !(matches!(a.value.kind, ExprKind::Closure(_)) && matches!(base, "contains" | "firstIndex" | "lastIndex")) => match (&elem, recv) {
                     (Some(e), _) => Some(e.clone()),
+                    // `word().contains("e")` on a `some Collection<Character>`: its element
+                    (None, _) if let Callee::Method(_, Some(t)) = callee
+                        && let Some(e) = self.opaque_collection_elem(t) =>
+                    {
+                        Some(e)
+                    }
                     (None, Recv::Unknown) if base != "reduce" => Some(infer_ty()),
                     (None, _) => None,
                 },
@@ -5138,7 +6804,7 @@ impl<'a> Lcx<'a> {
             if matches!(base, "rounded" | "round")
                 && let ExprKind::ImplicitMember(rule) = &a.value.kind
                 && ROUNDING_RULES.contains(&rule.name.as_str())
-                && self.ix.cases_by_name.get(&rule.name).is_none()
+                && !self.ix.cases_by_name.contains_key(&rule.name)
             {
                 out.push(self.rb.expr_global(&["rustyswift_rt", "FloatingPointRoundingRule", &rule.name], self.sp(a.value.span)));
                 continue;
@@ -5227,8 +6893,14 @@ impl<'a> Lcx<'a> {
             let recv_elem = match callee {
                 Callee::Method(_, Some(t)) => match self.norm_ty(t).kind {
                     TypeKind::Array(e) => Some(*e),
-                    // `self[k].map { "\($0)" }`: an optional's wrapped value
-                    TypeKind::Optional(e) if matches!(base, "map" | "flatMap") => Some(*e),
+                    // `try T(text: s).map { $0.v }`: an optional of a generic parameter
+                    // (or of a protocol's associated type, in its default members: `parent.map { "\($0)" }`)
+                    TypeKind::Optional(e)
+                        if matches!(base, "map" | "flatMap")
+                            && matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && (self.is_generic_name(&segs[0].name.name) || self.self_assoc_names().contains(&segs[0].name.name))) =>
+                    {
+                        Some(*e)
+                    }
                     // `w.map { $0.isLetter ? $0 : " " }`: a string's elements are `Character`s (#209)
                     _ if self.is_type_named(t, "String") => Some(crate::index::named_type("Character")),
                     // `s.map { "\($0)" }` with `S: Sequence`: `S.Element` (#384)
@@ -5243,11 +6915,13 @@ impl<'a> Lcx<'a> {
                 (!matches!(self.recv_of(e), Recv::Unknown)
                     || matches!(&e.kind, TypeKind::Path(segs) if (1..=2).contains(&segs.len()) && self.is_generic_name(&segs[0].name.name))
                     // an associated type a protocol extension constrains (`where Item: Numeric`)
-                    || matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && self.assoc_bounds.iter().any(|(a, _)| *a == segs[0].name.name))
-                    // or any of the protocol's own (`keys.map { "\($0)" }` in `extension Store`)
-                    || self.protocol_assoc_type(e)
+                    || matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && (self.assoc_bounds.iter().any(|(a, _)| *a == segs[0].name.name) || self.self_assoc_names().contains(&segs[0].name.name)))
                     // stored closures: `fs.map { apply($0, to: 1) }`
-                    || matches!(e.kind, TypeKind::Function { .. }))
+                    || matches!(e.kind, TypeKind::Function { .. })
+                    // metatypes of a class hierarchy: `types.map { $0.init() }` (#553)
+                    || self.metatype_class(e).is_some()
+                    // `Any`s: `bag.filter { $0 is Int }`
+                    || self.is_any_value_type(e))
                     && self.class_of_type(e).is_none()
             });
             // `Dictionary(grouping: accounts, by: { $0.owner })`: the key closure takes an element
@@ -5266,12 +6940,17 @@ impl<'a> Lcx<'a> {
             };
             // `pairs.map { $0 + $1 }` over `(String, String)` pairs: each parameter takes one
             // component's type (a string's `+` borrows its right operand)
+            // (`pairs.filter { $0.1 < .zero }`, one parameter: it is the whole tuple)
             if self.closure_tuple_param
                 && self.closure_param_hint.is_empty()
-                && let Some(TypeKind::Tuple(ts, _)) = recv_elem.as_ref().map(|e| self.norm_ty(e).kind)
+                && let Some(el) = recv_elem.as_ref()
+                && let TypeKind::Tuple(ts, _) = self.norm_ty(el).kind
                 && ts.len() >= 2
             {
-                self.closure_param_hint = ts.into_iter().map(Some).collect();
+                self.closure_param_hint = match &value.kind {
+                    ExprKind::Closure(c) if closure_takes_one(c) => vec![Some(self.norm_ty(el))],
+                    _ => ts.into_iter().map(Some).collect(),
+                };
             }
             // `names.reduce("", +)`: the combining function over the initial value's type
             if base == "reduce"
@@ -5283,6 +6962,18 @@ impl<'a> Lcx<'a> {
                 && self.is_type_named(&t, "String")
             {
                 self.closure_param_hint = vec![Some(t.clone()), recv_elem.clone()];
+            }
+            // `xs.reduce(into: [String: Money]()) { acc, x in acc[k, default: .zero] += … }`: the
+            // accumulator has the initial value's type
+            if base == "reduce"
+                && i == 1
+                && args[0].label.as_ref().is_some_and(|l| l.name == "into")
+                && self.closure_param_hint.first().is_none_or(|h| h.is_none())
+                && matches!(value.kind, ExprKind::Closure(_))
+                && let Some(t) = self.type_of(&args[0].value)
+            {
+                let el = self.closure_param_hint.get(1).cloned().flatten();
+                self.closure_param_hint = vec![Some(self.norm_ty(&t)), el];
             }
             // the combining closure of a `reduce` over stored closures is passed as it is (#163)
             let fn_reduce = base == "reduce" && i == 1 && matches!(value.kind, ExprKind::Closure(_)) && ctx.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Function { .. }));
@@ -5299,7 +6990,16 @@ impl<'a> Lcx<'a> {
                 self.closure_param_hint = vec![Some(crate::index::named_type("Character"))];
             }
             self.closure_ref_param = lent.map(|r| r.param);
+            // a comparator closure (`sorted { … }`): rustc gives it `&T`s
+            self.closure_comparator = matches!(callee, Callee::Method(..))
+                && matches!(base, "sorted" | "sort" | "min" | "max")
+                && (a.label.as_ref().is_some_and(|l| l.name == "by") || (a.label.is_none() && i + 1 == args.len()))
+                && matches!(value.kind, ExprKind::Closure(_));
+            // `xs.forEach { f($0) }`: the closure returns `Void`, whatever `f` returns
+            self.closure_void_ret = matches!(callee, Callee::Method(..)) && base == "forEach" && args.len() == 1 && matches!(value.kind, ExprKind::Closure(_));
             let v = if fn_reduce { self.expr_unboxed(value, ctx.as_ref()) } else { self.expr_with(value, ctx.as_ref()) };
+            self.closure_void_ret = false;
+            self.closure_comparator = false;
             self.closure_ref_param = None;
             self.closure_param_hint = Vec::new();
             let v = if char_pred {
@@ -5360,7 +7060,17 @@ impl<'a> Lcx<'a> {
                     r::ExprKind::MethodCall(m) if m.seg.ident.name.as_str() == "clone" && m.args.is_empty() => m.receiver.clone(),
                     _ => v,
                 };
-                let v = self.lend_arg(a.value.span, v);
+                // a variable may hold a reference already (an element of a Rust collection,
+                // `for k in names.iter()`): that reference is passed on, not one to it
+                let v = if matches!(a.value.kind, ExprKind::Ident(..)) && !self.hoist_args.contains(&a.value.span) {
+                    let sp = v.span;
+                    let r_ = self.rb.addr_of(false, v, sp);
+                    let w = self.rb.call_global(&["rustyswift_rt", "Lent"], thin_vec![r_], sp);
+                    let w = self.rb.addr_of(false, w, sp);
+                    self.rb.method(w, "ts_lent", sp, thin_vec![], sp)
+                } else {
+                    self.lend_arg(a.value.span, v)
+                };
                 out.push(v);
                 self.closure_inout_first = false;
                 self.closure_tuple_param = false;
@@ -5630,7 +7340,41 @@ impl<'a> Lcx<'a> {
         }
     }
 
-    fn arg_for_param(&mut self, a: &Arg, p: &Param) -> PExpr {
+    /// Is `value` a generic `C: Collection` that is not a Rust sequence (or `self` in an
+    /// `extension Collection`), passed for a `some Sequence<T>` (or `S: Sequence`) parameter `p`?
+    fn collection_for_some_sequence(&self, value: &Expr, p: &Param) -> bool {
+        // (`some Sequence<T>` is a type parameter of the callee's by now: `<__Some0: Sequence>`)
+        let seq_param = match &p.ty.kind {
+            TypeKind::Some(ps) => ps.len() == 1 && crate::index::type_head_name(&ps[0]).as_deref() == Some("Sequence"),
+            TypeKind::Path(segs) if segs.len() == 1 => self.callee_bounds.iter().any(|(n, b)| *n == segs[0].name.name && b.iter().any(|q| q == "Sequence")),
+            _ => false,
+        };
+        seq_param
+            && !self.ix.protocols.contains_key("Sequence")
+            && matches!(p.mode, ParamMode::Owned | ParamMode::Consuming)
+            && self.is_generic_collection(value)
+            && !self.type_of(value).is_some_and(|t| self.opaque_collection(&t))
+            && !matches!(self.type_of(value).map(|t| self.norm_ty(&t).kind), Some(TypeKind::Path(segs)) if segs.len() == 1 && self.generic_protocols(&segs[0].name.name).iter().any(|q| q == "Sequence"))
+    }
+
+    pub(super) fn arg_for_param(&mut self, a: &Arg, p: &Param) -> PExpr {
+        // an `any P` opened for a generic parameter, whose static requirements (or initializers)
+        // the callee may call: what they are called on is remembered for the call
+        // (`ts_open_arg`, a temporary of the call's statement)
+        match self.note_opened_existential(&a.value, &p.ty) {
+            Some(key) => {
+                let v = self.arg_for_param_inner(a, p);
+                let sp = self.sp(a.span);
+                let g = self.rb.call_global(&["rustyswift_rt", "TsOpen", "new"], ThinVec::new(), sp);
+                let g = self.rb.addr_of(false, g, sp);
+                let Some(k) = super::assoc_exist::parse_expr_src(self, &key, sp) else { return v };
+                self.rb.call_global(&["rustyswift_rt", "ts_open_arg"], thin_vec![g, v, k], sp)
+            }
+            None => self.arg_for_param_inner(a, p),
+        }
+    }
+
+    fn arg_for_param_inner(&mut self, a: &Arg, p: &Param) -> PExpr {
         let sp = self.sp(a.span);
         let generic = type_is_generic(&p.ty, self);
         let expect = if generic { None } else { Some(&p.ty) };
@@ -5639,6 +7383,22 @@ impl<'a> Lcx<'a> {
             && let Some(call) = self.literal_init(&a.value, &self.norm_cow(t))
         {
             return self.arg_for_param(&Arg { value: call, ..a.clone() }, p);
+        }
+        // a comparator closure's parameter (`sorted { key($0) < key($1) }`: rustc gives it a
+        // `&T`) passed for a parameter of a concrete type: a copy of the value, as Swift passes it
+        if let Some(t) = expect
+            && matches!(p.mode, ParamMode::Owned | ParamMode::Consuming)
+            && let Some(name) = match &a.value.kind {
+                ExprKind::Ident(id, g) if g.is_empty() => Some(id.name.clone()),
+                ExprKind::Dollar(n, _) => Some(format!("__dollar{n}")),
+                _ => None,
+            }
+            && self.fns.last().is_some_and(|f| f.comparator_params.contains(&name))
+            && !is_infer(Some(t))
+            && !matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == rustyswift_syntax::ast::BORROWING_TYPE)
+        {
+            let v = self.expr_with(&a.value, None);
+            return self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![v], sp);
         }
         match p.mode {
             ParamMode::Inout => match &a.value.kind {
@@ -5698,6 +7458,11 @@ impl<'a> Lcx<'a> {
                 // a collection literal is typed by the parameter: `skipping: ["a"]` for a
                 // `borrowing Set<String>` is a Set; so is an implicit member (`to: .zero`, `.at(5)`)
                 ExprKind::Array(_) | ExprKind::Dictionary(_) | ExprKind::ImplicitMember(_) => {
+                    let v = self.expr_with(&a.value, Some(&p.ty));
+                    self.rb.addr_of(false, v, sp)
+                }
+                // a call of functions overloaded by result type: the parameter's type chooses
+                _ if self.chosen_by_result(&a.value, &p.ty) => {
                     let v = self.expr_with(&a.value, Some(&p.ty));
                     self.rb.addr_of(false, v, sp)
                 }
@@ -5801,7 +7566,17 @@ impl<'a> Lcx<'a> {
     }
 
     /// `T(args)`: memberwise init, explicit init, primitive conversion, or std constructor.
-    fn construct(&mut self, t: &TypeRef, args: &[Arg], callee_span: rustyswift_syntax::Span, sp: rustc_span::Span) -> PExpr {
+    pub(super) fn construct(&mut self, t: &TypeRef, args: &[Arg], callee_span: rustyswift_syntax::Span, sp: rustc_span::Span) -> PExpr {
+        let v = self.construct_value(t, args, callee_span, sp);
+        // `await T(slow: n)` for a generic `T: P` with an `async` initializer requirement, and
+        // `try T(text: s)` with a throwing one inside a larger expression
+        let tname = self.type_ref_name(t);
+        let Some(f) = self.generic_init_req(&tname, args) else { return v };
+        let v = if f.is_async { self.awaited(v, true, sp) } else { v };
+        if f.throws && self.in_known_try() { self.apply_try_inner(v, sp) } else { v }
+    }
+
+    fn construct_value(&mut self, t: &TypeRef, args: &[Arg], callee_span: rustyswift_syntax::Span, sp: rustc_span::Span) -> PExpr {
         let csp = self.sp(callee_span);
         let tname = self.type_ref_name(t);
         // `Int(x)`, `Self(x)` from or to a generic integer (`numericCast`)
@@ -5882,6 +7657,13 @@ impl<'a> Lcx<'a> {
                 ("String", [_, ..]) if super::format::is_printf_format_call(args) => return self.printf_format_removed(args, sp),
                 // `String(x, format: ".2")`, `"\(x, format: ".2")"`: Rust's format spec (#427)
                 ("String", [_, _]) if super::format::is_format_spec_call(args) => return self.string_format_spec(args, sp),
+                // `String(word())` of a `some Collection<Character>`: its characters, joined
+                ("String", [a]) if a.label.is_none() && self.type_of(&a.value).is_some_and(|t| self.opaque_collection(&t)) => {
+                    let v = self.expr(&a.value);
+                    let vsp = v.span;
+                    let r = self.rb.addr_of(false, v, vsp);
+                    return self.rb.call_global(&["rustyswift_rt", "ts_string_of_chars"], thin_vec![r], sp);
+                }
                 ("String", [a]) if a.label.is_none() => {
                     // Swift's `String(_:)`: joins a sequence of characters, else describes the
                     // value like `print` → `(&&&::rustyswift_rt::StringInit(&x)).ts_string()`
@@ -5906,7 +7688,7 @@ impl<'a> Lcx<'a> {
                     let ft = Type {
                         kind: TypeKind::Function {
                             params: vec![],
-                            effects: Effects { is_async: false, throws: Some(None), rethrows: false },
+                            effects: Effects { is_async: false, throws: Some(None), rethrows: false, global_actor: None, sendable: false },
                             ret: Box::new(Type { kind: TypeKind::Infer, span: a.value.span }),
                         },
                         span: a.value.span,
@@ -5916,15 +7698,16 @@ impl<'a> Lcx<'a> {
                 }
                 ("UnicodeScalar", [a]) if a.label.is_none() => {
                     // `UnicodeScalar(65 as UInt8)` is a `char`; a wider integer gives
-                    // `Option<char>` (Swift's failable init) → `::rustyswift_rt::ts_unicode_scalar(v)`
-                    let v = self.expr(&a.value);
+                    // `Option<char>` (Swift's failable init) → `::rustyswift_rt::ts_unicode_scalar(v)`;
+                    // an integer literal is a `UInt8` (`Unicode.Scalar(72)`)
+                    let v = if byte_literal(&a.value) { self.expr_expect(&a.value, Some(&crate::index::named_type("UInt8"))) } else { self.expr(&a.value) };
                     return self.rb.call_global(&["rustyswift_rt", "ts_unicode_scalar"], thin_vec![v], sp);
                 }
                 // `Array(s)` with `S: Sequence`: `::rustyswift_rt::ts_sequence_array(&s)` (#305)
                 // (and of an opaque `some Sequence` result)
                 ("Array", [a])
                     if a.label.is_none()
-                        && self.type_of(&a.value).is_some_and(|t| self.opaque_sequence(&t) || matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1
+                        && self.type_of(&a.value).is_some_and(|t| self.opaque_sequence(&t) || self.opaque_collection(&t) || matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1
                             && self.is_generic_name(&segs[0].name.name)
                             && self.generic_protocols(&segs[0].name.name).iter().any(|p| p == "Sequence" || super::is_collection_protocol(p)))) =>
                 {
@@ -6029,6 +7812,22 @@ impl<'a> Lcx<'a> {
             // inits declared only in extensions keep the memberwise initializer (#53)
             let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
             let explicit = self.ix.inits.get(&tname).is_some_and(|fs| fs.iter().any(|f| f.labels == labels));
+            // an initializer of a protocol extension the struct conforms to (`init?(from:)` of
+            // `extension Model`), when the struct has none with these labels: `S::init__from(…)`
+            let memberwise_labels = !info.body_init && info.fields.iter().filter(|(f, _)| !info.let_fields.contains(f) || !info.field_defaults.contains_key(f)).map(|(f, _)| Some(f.clone())).collect::<Vec<_>>() == labels;
+            if !explicit
+                && !memberwise_labels
+                && let Some(o) = self.ix.owners_for(&tname).into_iter().filter(|o| self.ix.protocols.contains_key(o)).find(|o| {
+                    self.ix.inits.get(o).is_some_and(|fs| fs.iter().any(|f| f.labels == labels && f.generics.is_empty() && match_args(&f.params, args).is_some()))
+                })
+            {
+                let (mname, lowered, finfo) = self.resolve_args("init", args, Callee::Static(o));
+                let throws = finfo.as_ref().is_some_and(|f| f.throws) && self.in_known_try();
+                let mut p = self.type_ref_path(t, csp);
+                p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, csp)));
+                let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
+                return if throws { self.apply_try_inner(c, sp) } else { c };
+            }
             if info.inits.is_empty() || (!info.body_init && !explicit) {
                 return self.memberwise(t, &tname, &info, args, csp, sp);
             }
@@ -6044,10 +7843,12 @@ impl<'a> Lcx<'a> {
                     format!("available: {}", available.join(", ")),
                 );
             }
-            let throws = finfo.is_some_and(|f| f.throws) && self.in_known_try();
+            let throws = finfo.as_ref().is_some_and(|f| f.throws) && self.in_known_try();
             let mut p = self.type_ref_path(t, csp);
             p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, csp)));
             let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
+            // an `async` initializer is awaited (#553)
+            let c = if finfo.as_ref().is_some_and(|f| f.is_async) { self.awaited(c, true, sp) } else { c };
             return if throws { self.apply_try_inner(c, sp) } else { c };
         }
         // an enum with a matching `init` (#133)
@@ -6064,6 +7865,20 @@ impl<'a> Lcx<'a> {
         // generic param / unknown / enum: conventional constructors; `C()` with
         // `C: RangeReplaceableCollection` is the protocol's empty collection
         let rrc = self.is_generic_name(&tname) && self.generic_protocols(&tname).iter().any(|p| p == "RangeReplaceableCollection");
+        // `T()` with `T: Counter` and `extension Counter { init() … }`: `T::init()`
+        if args.is_empty()
+            && self.is_generic_name(&tname)
+            && let Some(o) = self.generic_protocols(&tname).into_iter().flat_map(|p| self.ix.owners_for(&p)).find(|o| {
+                self.ix.protocols.contains_key(o) && self.ix.inits.get(o).is_some_and(|fs| fs.iter().any(|f| f.params.is_empty() && f.generics.is_empty()))
+            })
+        {
+            let (mname, lowered, finfo) = self.resolve_args("init", args, Callee::Static(o));
+            let throws = finfo.as_ref().is_some_and(|f| f.throws) && self.in_known_try();
+            let mut p = self.type_ref_path(t, csp);
+            p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, csp)));
+            let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
+            return if throws { self.apply_try_inner(c, sp) } else { c };
+        }
         match args {
             [] => {
                 let mut p = self.type_ref_path(t, csp);
@@ -6074,6 +7889,13 @@ impl<'a> Lcx<'a> {
             [a] if a.label.is_none() && tname == "Optional" => {
                 let v = self.expr(&a.value);
                 self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp)
+            }
+            // `Reverse(x)` after `import std.cmp.Reverse`: std's one-field tuple structs, which
+            // have no `From`, are built by their constructor
+            [a] if a.label.is_none() && matches!(tname.as_str(), "Reverse" | "Wrapping" | "Saturating") && self.ix.imported_items.contains(&tname) => {
+                let v = self.expr(&a.value);
+                let p = self.type_ref_path(t, csp);
+                self.rb.call(self.rb.expr_path(p), thin_vec![v], sp)
             }
             [a] if a.label.is_none() => {
                 let v = self.expr_with(&a.value, Some(&infer_ty()));
@@ -6094,7 +7916,15 @@ impl<'a> Lcx<'a> {
         let mut fields = vec![];
         let mut ai = 0;
         for (fname, fty) in &info.fields {
-            let matches = args.get(ai).is_some_and(|a| a.label.as_ref().is_some_and(|l| &l.name == fname));
+            // a trailing closure is the closure-typed field it is written for
+            // (`Builtin(name: "len") { … }`)
+            let trailing = |a: &Arg| {
+                a.label.is_none()
+                    && ai + 1 == args.len()
+                    && matches!(a.value.kind, ExprKind::Closure(_))
+                    && fty.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Function { .. }))
+            };
+            let matches = args.get(ai).is_some_and(|a| a.label.as_ref().is_some_and(|l| &l.name == fname) || trailing(a));
             if matches {
                 let a = &args[ai];
                 ai += 1;
@@ -6189,7 +8019,7 @@ impl<'a> Lcx<'a> {
         if ai < args.len() {
             self.err(args[ai].span, format!("extra argument in call to `{tname}`"));
         }
-        if let Some(f) = self.phantom_field(&tname, sp) {
+        if let Some(f) = self.phantom_field(tname, sp) {
             fields.push(f);
         }
         let p = self.type_ref_path(t, csp);
@@ -6325,9 +8155,11 @@ impl<'a> Lcx<'a> {
     /// Applied before the `try` (`f().await?`).
     pub fn awaited(&mut self, c: PExpr, is_async: bool, sp: rustc_span::Span) -> PExpr {
         if !is_async {
+            self.async_callees.clear();
             return c;
         }
         // top-level code may always `await` (it then runs on the executor)
+        self.record_async_call(&c);
         let (in_async, depth) = self.fns.last().map_or((false, 0), |f| (f.is_async || f.top_level, f.await_depth));
         if !in_async {
             self.diags.push(
@@ -6343,7 +8175,7 @@ impl<'a> Lcx<'a> {
         self.rb.await_(c, sp)
     }
 
-    fn in_known_try(&self) -> bool {
+    pub(super) fn in_known_try(&self) -> bool {
         self.fns.last().is_some_and(|f| f.known_try > 0)
     }
 
@@ -6355,7 +8187,26 @@ impl<'a> Lcx<'a> {
     }
 
     fn try_expr_inner(&mut self, kind: TryKind, inner: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        if kind == TryKind::Plain {
+            self.note_class_error_calls(inner, sp);
+        }
         let known = contains_known_throwing(inner, self);
+        // `try f()` of a function that does not throw: a warning, as in Swift, and the value
+        if !known && surely_nonthrowing(inner, self) {
+            self.diags.push(rustyswift_syntax::Diagnostic::warning(self.tsp(sp), "no calls to throwing functions occur within 'try' expression"));
+            let v = self.expr_with(inner, if kind == TryKind::Optional { None } else { expected });
+            if kind != TryKind::Optional {
+                return v;
+            }
+            // `try? 3` is an `Int?`; `try? x` of an optional is that optional (SE-0230)
+            if self.type_of(inner).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Optional(_))) {
+                return v;
+            }
+            return self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp);
+        }
+        // `try r.get() + load(k)`: a Result's `get()` beside a known throwing call throws too
+        let with_gets = if known { self.try_on_result_get(inner) } else { None };
+        let inner = with_gets.as_ref().unwrap_or(inner);
         if known && kind == TryKind::Plain {
             self.fcx().known_try += 1;
             let v = self.expr_with(inner, expected);
@@ -6415,10 +8266,24 @@ impl<'a> Lcx<'a> {
                 }
             };
         }
-        let v = self.expr_with(inner, expected);
+        // (`let x: T? = try? f()`: the call is a `T`, which `try?` makes optional)
+        let inner_optional = self.type_of(inner).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Optional(_)));
+        let wrapped = match expected.map(|t| self.norm_ty(t)) {
+            Some(Type { kind: TypeKind::Optional(w), .. }) if kind == TryKind::Optional && !inner_optional => Some(*w),
+            _ => None,
+        };
+        let v = self.expr_with(inner, if wrapped.is_some() { wrapped.as_ref() } else { expected });
         match kind {
             TryKind::Plain => self.apply_try_inner(v, sp),
-            TryKind::Optional => self.rb.method(v, "ok", sp, ThinVec::new(), sp),
+            TryKind::Optional => {
+                let ok = self.rb.method(v, "ok", sp, ThinVec::new(), sp);
+                // `try? f()` of an optional is that optional, not a double one (SE-0230)
+                if self.type_of(inner).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Optional(_))) {
+                    self.rb.method(ok, "flatten", sp, ThinVec::new(), sp)
+                } else {
+                    ok
+                }
+            }
             TryKind::Force => self.rb.method(v, "unwrap", sp, ThinVec::new(), sp),
         }
     }
@@ -6487,10 +8352,10 @@ impl<'a> Lcx<'a> {
                 if ra.is_none() && rb.is_none() {
                     return None;
                 }
-                Some(mk(ExprKind::Binary(op.clone(), Box::new(ra.unwrap_or_else(|| (**a).clone())), Box::new(rb.unwrap_or_else(|| (**b).clone())))))
+                Some(mk(ExprKind::Binary(*op, Box::new(ra.unwrap_or_else(|| (**a).clone())), Box::new(rb.unwrap_or_else(|| (**b).clone())))))
             }
             ExprKind::Paren(a) => Some(mk(ExprKind::Paren(Box::new(sub(a)?)))),
-            ExprKind::Unary(op, a) => Some(mk(ExprKind::Unary(op.clone(), Box::new(sub(a)?)))),
+            ExprKind::Unary(op, a) => Some(mk(ExprKind::Unary(*op, Box::new(sub(a)?)))),
             ExprKind::Member(b, n) => Some(mk(ExprKind::Member(Box::new(sub(b)?), n.clone()))),
             ExprKind::Call(callee, args) => {
                 let rc = match &callee.kind {
@@ -6515,14 +8380,36 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// Is `e` an imported Rust type by its name (`File` after `import std.fs.File`)?
+    pub(super) fn is_imported_rust_type(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Ident(t, g) if g.is_empty()
+            && t.name.starts_with(|c: char| c.is_ascii_uppercase())
+            && self.ix.imported_items.contains(&t.name)
+            && !self.ix.types.contains(&t.name)
+            && !self.ix.external.contains(&t.name)
+            && self.crate_path(e).is_none()
+            && !self.fns.iter().any(|f| f.locals.contains(&t.name))
+            && !self.globals.contains_key(&t.name))
+    }
+
+    /// Is `callee` a Rust function by its path (`fs.File.open`, `std.fs.read_to_string`,
+    /// `File.open` for an imported Rust type)? Its errors are a Rust `Result`'s, whatever
+    /// functions of the program share its name.
+    fn is_rust_path_callee(&self, callee: &Expr) -> bool {
+        self.crate_path(callee).is_some_and(|p| p.len() >= 2) || matches!(&callee.kind, ExprKind::Member(b, _) if self.is_imported_rust_type(b))
+    }
+
     /// `e` with `try` put on the call of a Rust function by path (`std.fs.metadata(p)`,
     /// `fs.read_to_string(p)`, `File.open(p)` for an imported Rust type) that is the receiver of
     /// a method chain, other than `e` itself (#439); `None` when the chain has none.
     fn try_on_rust_call_in_chain(&self, e: &Expr, root: bool) -> Option<Expr> {
         let mk = |kind| Expr { kind, span: e.span };
+        // (`Command.new(p).arg(a).output()`: a Rust constructor does not fail, so the `?` goes
+        // on a later call, by default the whole chain's)
         if !root
             && let ExprKind::Call(callee, _) = &e.kind
-            && let ExprKind::Member(b, _) = &callee.kind
+            && let ExprKind::Member(b, n) = &callee.kind
+            && !matches!(n.name.as_str(), "new" | "default" | "with_capacity" | "now")
             && (self.crate_path(callee).is_some_and(|p| p.len() >= 2)
                 || matches!(&b.kind, ExprKind::Ident(t, g) if g.is_empty() && self.ix.imported_items.contains(&t.name) && !self.ix.types.contains(&t.name) && self.crate_path(b).is_none() && !self.fns.iter().any(|f| f.locals.contains(&t.name))))
         {
@@ -6545,8 +8432,73 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// The calls in `inner` (outside closures) whose error is a class object: a `Result<T, C>`'s
+    /// `get()`, a call of a `throws(C)` function (`class_error_calls`); the `try` itself (`sp`)
+    /// when it is one.
+    fn note_class_error_calls(&mut self, inner: &Expr, sp: rustc_span::Span) {
+        let mut found: Vec<rustyswift_syntax::Span> = vec![];
+        super::class::walk_expr(inner, &mut |x| {
+            if matches!(x.kind, ExprKind::Closure(_)) {
+                return false;
+            }
+            if self.class_error_of_call(x) {
+                found.push(x.span);
+            }
+            true
+        });
+        let mut top = inner;
+        while let ExprKind::Await(b) | ExprKind::Paren(b) = &top.kind {
+            top = b;
+        }
+        if found.contains(&top.span) {
+            self.class_error_calls.insert((sp.lo().0, sp.hi().0));
+        }
+        for s in found {
+            let r = self.sp(s);
+            self.class_error_calls.insert((r.lo().0, r.hi().0));
+        }
+    }
+
+    /// Does the call `e` throw a class object (`Result<T, C>.get()`, a `throws(C)` function)?
+    fn class_error_of_call(&self, e: &Expr) -> bool {
+        let ExprKind::Call(callee, args) = &e.kind else { return false };
+        let err = if args.is_empty()
+            && let ExprKind::Member(b, n) = &callee.kind
+            && n.name == "get"
+            && let Some(t) = self.type_of(b)
+            && let TypeKind::Path(segs) = &self.norm_cow(&t).kind
+            && let [seg] = segs.as_slice()
+            && seg.name.name == "Result"
+            && !self.ix.types.contains("Result")
+            && let [_, f] = seg.generic_args.as_slice()
+        {
+            Some(f.clone())
+        } else {
+            self.callee_throws(callee, args).ok().flatten()
+        };
+        err.is_some_and(|t| self.class_of_type(&t).is_some())
+    }
+
     /// `e?` – or, inside `do`, `match e { Ok(v) => v, Err(e) => break 'do Err(e) }`
     pub fn apply_try_inner(&mut self, e: PExpr, sp: rustc_span::Span) -> PExpr {
+        // a class object thrown on to an untyped catch: a `ClassError` (`class_error_value`)
+        let untyped = match self.fns.last().and_then(|f| f.do_labels.last().cloned()) {
+            Some((_, typed)) => !typed,
+            None => self.fns.last().is_none_or(|f| f.throws_ty.is_none()),
+        };
+        let e = if untyped && self.fns.last().is_none_or(|f| f.try_wrap.is_empty()) && self.class_error_calls.contains(&(sp.lo().0, sp.hi().0)) {
+            let x = self.gensym("x");
+            let param = self.rb.param(self.rb.pat_ident(&x, false, sp), self.rb.ty_infer(sp), sp);
+            let b = self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "ClassObject"], sp), false);
+            let t = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![self.rb.ty_dyn(thin_vec![b], sp)], sp);
+            let c = self.rb.cast(self.rb.expr_ident(&x, sp), t, sp);
+            let wrapped = self.rb.call_global(&["rustyswift_rt", "ClassError"], thin_vec![c], sp);
+            let body = self.rb.block_expr(self.rb.block_of_expr(wrapped), None);
+            let clo = self.rb.closure(thin_vec![param], None, body, false, sp);
+            self.rb.method(e, "map_err", sp, thin_vec![clo], sp)
+        } else {
+            e
+        };
         if let Some(wrap) = self.fns.last().and_then(|f| f.try_wrap.last().cloned()) {
             return match wrap {
                 None => self.rb.method(e, "unwrap", sp, ThinVec::new(), sp),
@@ -6643,6 +8595,11 @@ impl<'a> Lcx<'a> {
         if !self.fns.last().is_some_and(|f| f.any_try > 0) {
             return None;
         }
+        self.try_closure_shape_any(callee, args)
+    }
+
+    /// `try_closure_shape`, inside `try` or not.
+    fn try_closure_shape_any(&self, callee: &Expr, args: &[Arg]) -> Option<(u32, &'static str)> {
         let ExprKind::Member(recv, name) = &callee.kind else { return None };
         let [a] = args else { return None };
         let label = a.label.as_ref().map(|l| l.name.as_str());
@@ -6660,12 +8617,16 @@ impl<'a> Lcx<'a> {
         let shape = match (name.name.as_str(), label) {
             // an Optional's `map`: `Option<Option<U>>`, flattened after the run
             ("map", None) if optional => "ts_try_val_opt",
+            // an Optional's `flatMap`: the closure's optional, `None` after an error
+            ("flatMap", None) if optional => "ts_try_opt",
             _ if optional => return None,
             ("map", None) => "ts_try_val",
             ("compactMap", None) => "ts_try_opt",
             ("forEach", None) => "ts_try_unit",
             ("filter" | "allSatisfy", None) => "ts_try_pred_false",
-            ("contains" | "first" | "firstIndex" | "lastIndex", Some("where")) => "ts_try_pred_true",
+            // (after an error no element is removed)
+            ("removeAll", Some("where") | None) => "ts_try_pred_false",
+            ("contains" | "first" | "firstIndex", Some("where") | None) => "ts_try_pred_true",
             _ => return None,
         };
         let ExprKind::Closure(c) = &a.value.kind else { return None };
@@ -6673,16 +8634,71 @@ impl<'a> Lcx<'a> {
         if self.type_of(recv).is_none() && self.ix.methods_by_base.get(name.name.as_str()).is_some_and(|ms| !ms.is_empty()) {
             return None;
         }
-        let mut throws = c.body.stmts.iter().any(super::stmt::stmt_throws);
-        if !throws {
-            super::class::walk_block(&c.body, &mut |e| {
-                if matches!(e.kind, ExprKind::Try(TryKind::Plain, _)) {
-                    throws = true;
-                }
-                !throws
-            });
+        closure_throws(c).then_some((c.body.span.lo, shape))
+    }
+
+    /// `try xs.sorted(by: { try … })`: a call, inside `try`, of a standard algorithm that has a
+    /// throwing twin (`RETHROWS_TWINS`), whose closure argument throws. The call of the twin
+    /// (`xs.ts_rethrows_sorted(by: …)`) and the start of the closure's body.
+    fn rethrows_twin(&self, callee: &Expr, args: &[Arg]) -> Option<(Expr, Vec<Arg>, Option<u32>)> {
+        if !self.fns.last().is_some_and(|f| f.any_try > 0) {
+            return None;
         }
-        throws.then_some((c.body.span.lo, shape))
+        self.rethrows_twin_any(callee, args)
+    }
+
+    /// `rethrows_twin`, inside `try` or not.
+    fn rethrows_twin_any(&self, callee: &Expr, args: &[Arg]) -> Option<(Expr, Vec<Arg>, Option<u32>)> {
+        let ExprKind::Member(recv, name) = &callee.kind else { return None };
+        let labels: Vec<Option<&str>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.as_str())).collect();
+        let &(_, want, at) = RETHROWS_TWINS.iter().find(|(n, ls, at)| {
+            *n == name.name && ls.len() == labels.len() && ls.iter().zip(&labels).enumerate().all(|(i, (want, got))| want == got || (i == *at && got.is_none()))
+        })?;
+        // the closure: a literal, or a function or a local of a throwing function type
+        // (`sorted(by: less)`)
+        let body_lo = match &args[at].value.kind {
+            ExprKind::Closure(c) if closure_throws(c) => Some(c.body.span.lo),
+            ExprKind::Closure(_) => return None,
+            ExprKind::Ident(id, _) if self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) => {
+                if !matches!(self.var_type(&id.name).map(|t| t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some()) {
+                    return None;
+                }
+                None
+            }
+            ExprKind::Ident(id, _) if !self.ix.candidates(&id.name, false).is_empty() && self.ix.candidates(&id.name, false).iter().all(|f| f.throws) => None,
+            _ => return None,
+        };
+        // a method the program declares, on the receiver's type or (when it is not known) on
+        // any type, is a normal call; and an Optional has none of these algorithms
+        let recv_ty = self.type_of(recv).map(|t| self.norm_ty(&t));
+        match &recv_ty {
+            Some(t) if matches!(t.kind, TypeKind::Optional(_)) => return None,
+            Some(t) => match self.recv_of(t) {
+                Recv::Crate(n) | Recv::Builtin(n) if !self.ix.methods_on(&n, &name.name).is_empty() => return None,
+                _ => {}
+            },
+            None if self.ix.methods_by_base.get(name.name.as_str()).is_some_and(|ms| !ms.is_empty()) => return None,
+            None => {}
+        }
+        // a String's pieces are Strings: its own twins (`ts_rethrows_string_split`); the forms
+        // of `split` with more arguments, and a Substring's, have none
+        let text = |n: &str| matches!(&recv_ty, Some(Type { kind: TypeKind::Path(segs), .. }) if segs.len() == 1 && segs[0].name.name == n);
+        let twin = if text("String") && (matches!(name.name.as_str(), "prefix" | "drop") || name.name == "split" && args.len() == 1) {
+            format!("ts_rethrows_string_{}", name.name)
+        } else if (text("String") || text("Substring")) && matches!(name.name.as_str(), "prefix" | "drop" | "split") {
+            return None;
+        } else {
+            format!("ts_rethrows_{}", name.name)
+        };
+        let twin = Ident { name: twin, span: name.span };
+        // a trailing closure gets its parameter's label (`sorted { … }` is `sorted(by:)`)
+        let mut args = args.to_vec();
+        if args[at].label.is_none()
+            && let Some(l) = want[at]
+        {
+            args[at].label = Some(Ident { name: l.to_string(), span: args[at].value.span.shrink_to_lo() });
+        }
+        Some((Expr { kind: ExprKind::Member(recv.clone(), twin), span: callee.span }, args, body_lo))
     }
 
     pub fn closure(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
@@ -6697,6 +8713,10 @@ impl<'a> Lcx<'a> {
         let Some(shape) = self.try_closures.remove(&c.body.span.lo) else {
             return self.closure_inner(c, expected, boxed, sp);
         };
+        if shape == RETHROWS_SHAPE {
+            self.closure_force_throws = true;
+            return self.closure_inner(c, expected, boxed, sp);
+        }
         self.closure_force_throws = true;
         let f = self.closure_inner(c, expected, boxed, sp);
         // `|a| ts_try_val(&mut *__ts_try, a, f)`: `f`'s `Result` adapted to what the method
@@ -6731,6 +8751,15 @@ impl<'a> Lcx<'a> {
                 .collect(),
             _ => vec![],
         };
+        // a comparator's parameters are `&T`s (`expr_with` copies one passed as a `T`)
+        let comparator_params: crate::fx::HashSet<String> = if std::mem::take(&mut self.closure_comparator) {
+            match &c.params {
+                Some(ps) => ps.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect(),
+                None => (0..2).map(|i| format!("__dollar{i}")).collect(),
+            }
+        } else {
+            Default::default()
+        };
         if std::mem::take(&mut self.closure_inout_first) && !inout_positions.contains(&0) {
             inout_positions.push(0);
         }
@@ -6738,8 +8767,13 @@ impl<'a> Lcx<'a> {
         let escaping_async = std::mem::take(&mut self.closure_async);
         // a closure for an `async` function parameter: an `async` closure (`AsyncFnMut`)
         let async_expected = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { effects, .. }) if effects.is_async);
-        let is_async = escaping_async || std::mem::take(&mut self.closure_scoped_async) || async_expected;
+        let scoped_async = std::mem::take(&mut self.closure_scoped_async);
+        // an unannotated closure that awaits (`let f = { await work() }`): an `async` closure,
+        // as Swift infers
+        let inferred_async = !escaping_async && !scoped_async && expected.is_none_or(|t| matches!(t.kind, TypeKind::Infer)) && super::task::closure_is_async(c);
+        let is_async = escaping_async || scoped_async || async_expected || inferred_async;
         let force_throws = std::mem::take(&mut self.closure_force_throws);
+        let void_ret = std::mem::take(&mut self.closure_void_ret);
         // a closure for a throwing function type throws (`try apply { x in throw E.bad }`)
         let closure_throws = force_throws
             || c.effects.throws.is_some()
@@ -6821,11 +8855,67 @@ impl<'a> Lcx<'a> {
         // captures from the enclosing closure, so that one can run again (#163)
         // (but one the stored closure changes lives in its own cell, below:
         // `{ var n = 0; return { n += 1; return n } }`)
-        let changed_caps = if boxed && !is_async { super::lifted::changed_outer(&c.body.stmts, &crate::fx::HashSet::default(), self) } else { Default::default() };
+        let changed_caps = if boxed { super::lifted::changed_outer(&c.body.stmts, &crate::fx::HashSet::default(), self) } else { Default::default() };
         let mut nested_caps = if boxed && self.fns.last().is_some_and(|f| f.boxed_ret) { self.nested_captures(c, &locals) } else { vec![] };
+        // the boxed variables the closure uses (`boxes.rs`): it shares their boxes
+        let parent_boxed = self.fns.last().map(|f| f.boxed_vars.clone()).unwrap_or_default();
+        let own_names: crate::fx::HashSet<String> =
+            c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).chain(c.captures.iter().map(|k| k.name.name.clone())).collect();
+        let mut inner_boxed = parent_boxed.clone();
+        inner_boxed.retain(|n, _| !own_names.contains(n));
+        let mut shared_boxes = if inner_boxed.is_empty() { vec![] } else { self.nested_captures(c, &inner_boxed.keys().cloned().collect()) };
+        // (and those of the lifted functions it calls, which take the boxes as arguments; the
+        // values those borrow, it gets copies of when it owns its captures)
+        let mut lifted_copies: Vec<String> = vec![];
+        if !inner_boxed.is_empty() {
+            let lifted: crate::fx::HashSet<String> = self.fns.iter().flat_map(|f| f.lifted_fns.keys().cloned()).filter(|n| !own_names.contains(n)).collect();
+            let named: crate::fx::HashSet<String> = self.nested_captures(c, &locals).into_iter().collect();
+            for n in self.nested_captures(c, &lifted) {
+                let caps = self.fns.iter().rev().find_map(|f| f.lifted_fns.get(&n)).map(|l| l.caps.clone()).unwrap_or_default();
+                if !caps.iter().any(|(cap, m)| *m == ParamMode::Owned && inner_boxed.contains_key(cap)) {
+                    continue;
+                }
+                for (cap, m) in caps {
+                    if m == ParamMode::Owned && inner_boxed.contains_key(&cap) && !shared_boxes.contains(&cap) {
+                        shared_boxes.push(cap);
+                    } else if m == ParamMode::Borrowing && !named.contains(&cap) && !own_names.contains(&cap) && !lifted_copies.contains(&cap) {
+                        lifted_copies.push(cap);
+                    }
+                }
+            }
+        }
+        // (and the local closures that share them: copies)
+        let mut box_fns = self.fns.last().map(|f| f.box_fns.clone()).unwrap_or_default();
+        box_fns.retain(|n| !own_names.contains(n));
+        let shared_fns = if box_fns.is_empty() { vec![] } else { self.nested_captures(c, &box_fns) };
+        nested_caps.retain(|n| !parent_boxed.contains_key(n));
         nested_caps.retain(|n| !changed_caps.contains(n) || self.fns.last().is_some_and(|f| f.vars.get(n).is_some_and(|t| self.class_of_type(t).is_some())));
         // capture lists, and `self` in a class (`class.rs`)
-        let (mut capture_pre, class_self, refs) = self.closure_captures(c, boxed || escapes, sp);
+        self.capture_precopied.extend(nested_caps.iter().cloned());
+        let shares_escaping = self.box_escaping.contains(&c.body.span);
+        let (mut capture_pre, class_self, refs) = self.closure_captures(c, boxed || escapes || shares_escaping, sp);
+        self.capture_precopied.clear();
+        // (a closure that borrows its captures borrows the boxes too: only one that owns its
+        // captures, or escapes as the analysis found, gets its own references)
+        let owns = boxed || escapes || !c.captures.is_empty() || !capture_pre.is_empty() || shares_escaping;
+        let (shared_boxes, shared_fns, lifted_copies) = if owns { (shared_boxes, shared_fns, lifted_copies) } else { (vec![], vec![], vec![]) };
+        for n in &lifted_copies {
+            let v = self.ident_expr(&Ident { name: n.clone(), span: c.body.span }, &[], sp);
+            let cl = self.rb.method(v, "clone", sp, ThinVec::new(), sp);
+            capture_pre.push(self.rb.local(self.rb.pat_ident(n, false, sp), None, Some(cl), None, sp));
+            parent_deref.remove(n);
+        }
+        for n in &shared_boxes {
+            let r = self.rb.addr_of(false, self.rb.expr_ident(n, sp), sp);
+            let cl = self.rb.call_global(&["std", "rc", "Rc", "clone"], thin_vec![r], sp);
+            capture_pre.push(self.rb.local(self.rb.pat_ident(n, false, sp), None, Some(cl), None, sp));
+        }
+        for n in &shared_fns {
+            let r = self.rb.addr_of(false, self.rb.expr_ident(n, sp), sp);
+            let cl = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp);
+            capture_pre.push(self.rb.local(self.rb.pat_ident(n, true, sp), None, Some(cl), None, sp));
+        }
+        let shares = !shared_boxes.is_empty() || !shared_fns.is_empty();
         let in_class = class_self.is_some();
         for n in &nested_caps {
             let v = self.ident_expr(&Ident { name: n.clone(), span: c.body.span }, &[], sp);
@@ -6835,8 +8925,27 @@ impl<'a> Lcx<'a> {
         }
         // `copy x` in a closure that owns its captures: the closure gets its own copy, made when
         // it is created, and the enclosing scope keeps `x` (a task body does this itself)
+        let copies_all = std::mem::take(&mut self.closure_copies_all);
         if (boxed || escapes) && !escaping_async {
-            let copied = self.copied_captures(c, false);
+            let mut copied = self.copied_captures(c, false);
+            if copies_all {
+                // every local the body uses that it does not share through a box
+                let own: Vec<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
+                let mut own = own;
+                super::task::declared_names(&c.body, &mut own);
+                super::class::walk_block(&c.body, &mut |e| {
+                    if let ExprKind::Ident(id, g) = &e.kind
+                        && g.is_empty()
+                        && locals.contains(&id.name)
+                        && !own.contains(&id.name)
+                        && !parent_boxed.contains_key(&id.name)
+                        && !copied.iter().any(|c| c.name == id.name)
+                    {
+                        copied.push(id.clone());
+                    }
+                    true
+                });
+            }
             let pre = self.clone_captures(&copied);
             for (i, st) in pre.into_iter().enumerate() {
                 capture_pre.insert(i, st);
@@ -6861,9 +8970,8 @@ impl<'a> Lcx<'a> {
         // a stored closure (`Rc<dyn Fn>`) that changes a variable it captures
         // (`fs.append { total += i; return total }`): the variable lives in a `RefCell` the
         // closure owns, and the body reaches it through a borrow, `*total`
-        let mut parent_deref = parent_deref;
         let mut cell_caps: Vec<String> = vec![];
-        if boxed && !is_async {
+        if boxed {
             let own: crate::fx::HashSet<&str> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).chain(c.captures.iter().map(|k| k.name.name.as_str())).collect();
             // the captures the body changes: a `var rx` the body declares (at any depth) hides
             // the capture for the rest of its scope (`{ if c { var rx = 0; rx += 1 } }`)
@@ -6874,7 +8982,7 @@ impl<'a> Lcx<'a> {
                 .filter(|n| n != "self" && !own.contains(n.as_str()))
                 .filter(|n| parent.is_some_and(|f| f.locals.contains(n) && !f.deref_names.contains(n) && !f.fn_params.contains(n)))
                 .filter(|n| !self.fns.last().and_then(|f| f.vars.get(n)).is_some_and(|t| self.class_of_type(t).is_some()))
-                .filter(|n| !nested_caps.contains(n))
+                .filter(|n| !nested_caps.contains(n) && !parent_boxed.contains_key(n))
                 .collect();
             names.sort();
             for n in names {
@@ -6887,7 +8995,27 @@ impl<'a> Lcx<'a> {
                 cell_caps.push(n);
             }
         }
+        let mut isolation = self.closure_isolation(c);
+        // (`let f: @MainActor () -> Int = { mainOnly() }`)
+        if isolation == super::isolation::Isolation::Inherit
+            && let Some(TypeKind::Function { effects, .. }) = expected.map(|t| &t.kind)
+            && let Some(a) = &effects.global_actor
+            && self.isolations.actors.contains(a)
+        {
+            isolation = super::isolation::Isolation::Actor(a.clone());
+        }
+        // a `@Sendable` closure is not isolated to the actor `self` is (`actor.rs`)
+        let sendable_closure = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { effects, .. }) if effects.sendable);
+        // (an async one's captures are checked here; rustc checks a synchronous one's)
+        if sendable_closure && is_async {
+            self.check_sendable_async_captures(c);
+        }
+        let actor_turn = self.closure_actor_turn.take().or(if sendable_closure { Some(false) } else { None });
+        let own_isolation = isolation.clone();
         self.fns.push(FnCtx {
+            isolation,
+            actor_turn,
+            sendable_closure,
             init,
             init_value,
             self_ref,
@@ -6896,11 +9024,14 @@ impl<'a> Lcx<'a> {
             throws: closure_throws,
             ret: ret_swift.clone(),
             deref_names: parent_deref,
+            comparator_params,
             locals,
             vars,
             is_static: parent_static,
             boxed_ret: !is_async,
             clone_caps: nested_caps.iter().filter(|n| !vars_fn.contains(*n)).cloned().collect(),
+            boxed_vars: inner_boxed,
+            box_fns,
             is_async,
             shared_async_fns,
             named_params: c.params.is_some(),
@@ -6911,7 +9042,14 @@ impl<'a> Lcx<'a> {
         {
             let rt = ret_swift.as_ref().filter(|t| !is_void(Some(t)));
             let fn_ret = rt.is_some_and(|t| matches!(t.kind, TypeKind::Function { .. }));
-            let v = if c.ret.is_none() && !fn_ret { self.expr_unboxed(e, rt) } else { self.expr_expect(e, rt) };
+            let v = if c.ret.is_none() && !fn_ret && !rt.is_some_and(|t| self.is_async_fn_type(t)) { self.expr_unboxed(e, rt) } else { self.expr_expect(e, rt) };
+            // a call whose result is discarded where the closure returns `Void`
+            // (`hub.start(onReading: { continuation.yield($0) })`)
+            // (or where the closure's type comes from the standard library: `xs.forEach { continuation.yield($0) }`)
+            let discard = (ret_swift.as_ref().is_some_and(|t| is_void(Some(t))) || ret_swift.is_none() && void_ret)
+                && matches!(e.kind, ExprKind::Call(..))
+                && self.type_of(e).is_some_and(|t| !is_void(Some(&t)) && !matches!(t.kind, TypeKind::Infer));
+            let v = if discard { self.rb.block_expr(self.rb.block(thin_vec![self.rb.semi(v)], sp), None) } else { v };
             if closure_throws { self.ok(v) } else { v }
         } else {
             let b = self.fn_body(&c.body, ret_swift.as_ref(), closure_throws);
@@ -6919,6 +9057,8 @@ impl<'a> Lcx<'a> {
         };
         let dollar = self.fns.last().and_then(|f| f.dollar_max);
         self.fns.pop();
+        // threaded mode: an `async` closure isolated to a global actor runs on its queue
+        let body = if is_async { self.isolate_async_closure(&own_isolation, body, sp) } else { body };
         // `let mut __g_total = __cell_total.borrow_mut(); let total = &mut *__g_total;`
         let body = if cell_caps.is_empty() {
             body
@@ -7028,8 +9168,9 @@ impl<'a> Lcx<'a> {
                 capture_pre.push(self.rb.local(self.rb.pat_ident(SELF_COPY, false, sp), None, Some(cl), None, sp));
             }
         }
+        self.closure_shares_boxes = shares;
         let mut clo = self.rb.closure(params, ret, body, boxed || escapes || !c.captures.is_empty() || !capture_pre.is_empty(), sp);
-        if async_expected && let r::ExprKind::Closure(cl) = &mut clo.kind {
+        if (async_expected || inferred_async) && let r::ExprKind::Closure(cl) = &mut clo.kind {
             cl.coroutine_marker = Some(r::CoroutineMarker::new(r::CoroutineKind::Async, sp));
         }
         if capture_pre.is_empty() {
@@ -7043,6 +9184,9 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── if / switch
 
     pub fn conditions(&mut self, conds: &[Condition], sp: rustc_span::Span) -> PExpr {
+        // (the casts inside a `case` pattern, as conditions after it)
+        let expanded = self.expand_cast_conditions(conds);
+        let conds = expanded.as_deref().unwrap_or(conds);
         let mut acc: Option<PExpr> = None;
         // names bound by earlier conditions of this chain (`if let p = …, let a = p.address`)
         let mut chain_bound: Vec<String> = vec![];
@@ -7052,6 +9196,7 @@ impl<'a> Lcx<'a> {
                 Condition::OptionalBinding { is_let, pattern, ty, init, span } => {
                     let csp = self.sp(*span);
                     let bound_ty = self.optional_binding_type(pattern, ty.as_ref(), init.as_ref());
+                    let cond_init = init.as_ref();
                     let init = match init {
                         // a part of an earlier binding is copied, as Swift's binding is a copy: moving it
                         // out would leave the earlier binding partly moved for the body (#212)
@@ -7069,12 +9214,27 @@ impl<'a> Lcx<'a> {
                         }
                         Some(i) => self.expr(i),
                         None => match &pattern.kind {
-                            PatternKind::Ident(id) => self.ident_expr(id, &[], self.sp(id.span)),
+                            // (copied when used later, as `if let p = p` is; a `[weak p]` capture
+                            // reads to an owned value already)
+                            PatternKind::Ident(id) if self.fns.last().is_some_and(|f| f.ref_captures.contains_key(&id.name)) => self.ident_expr(id, &[], self.sp(id.span)),
+                            PatternKind::Ident(id) => self.expr(&Expr { kind: ExprKind::Ident(id.clone(), vec![]), span: id.span }),
                             _ => {
                                 self.err(pattern.span, "shorthand `if let` needs a simple name");
                                 self.rb.err_expr(csp)
                             }
                         },
+                    };
+                    // `if let x: Int = r.get("x")`: the annotation binds a generic callee's
+                    // result type (`{ let v: Option<i64> = …; v }`)
+                    let init = match (ty, cond_init) {
+                        (Some(t), Some(Expr { kind: ExprKind::Call(..), .. })) => {
+                            let ot = self.ty(&Type { kind: TypeKind::Optional(Box::new(t.clone())), span: t.span }, TyPos::Other);
+                            let n = self.gensym("__b");
+                            let l = self.rb.local(self.rb.pat_ident(&n, false, csp), Some(ot), Some(init), None, csp);
+                            let tail = self.rb.tail(self.rb.expr_ident(&n, csp));
+                            self.rb.block_expr(self.rb.block(thin_vec![l, tail], csp), None)
+                        }
+                        _ => init,
                     };
                     let inner = self.pat_irrefutable(pattern, !*is_let);
                     chain_bound.extend(bound_idents_mut(pattern, false).into_iter().map(|(id, _)| id.name.clone()));
@@ -7082,6 +9242,10 @@ impl<'a> Lcx<'a> {
                     self.bind_pattern(pattern, bound_ty.as_ref());
                     let p = self.rb.pat_some(inner, csp);
                     self.rb.let_expr(p, init, csp)
+                }
+                // `if case is Kid = x`: the dynamic test `x is Kid`
+                Condition::Case { pattern: Pattern { kind: PatternKind::Is(t), .. }, init, span } => {
+                    self.expr(&Expr { kind: ExprKind::Cast(Box::new(init.clone()), CastKind::Is, t.clone()), span: *span })
                 }
                 Condition::Case { pattern, init, span } => {
                     let csp = self.sp(*span);
@@ -7409,6 +9573,14 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+        // a stream's enums are not frozen (`#[non_exhaustive]` in the runtime): a switch that
+        // covers their cases without `@unknown default` gets an arm for the unknown ones
+        if !s.cases.iter().any(|c| c.items.is_empty())
+            && self.expect_enum(subject_ty, "").is_some_and(|e| e.starts_with('$'))
+        {
+            let trap = self.rb.call_global(&["std", "process", "abort"], ThinVec::new(), sp);
+            arms.push(self.rb.arm(self.rb.pat_wild(sp), None, trap, sp));
+        }
         self.fcx().breakables.pop();
         let m = self.rb.match_(subject, arms, sp);
         let blk = self.rb.block(thin_vec![self.rb.tail(m)], sp);
@@ -7473,16 +9645,7 @@ impl Lcx<'_> {
     }
 
     fn nested_cast_cases(&mut self, s: &SwitchExpr) -> Option<SwitchExpr> {
-        fn has_nested(p: &Pattern, top: bool) -> bool {
-            match &p.kind {
-                PatternKind::Cast(i, _) => !top || has_nested(i, false),
-                PatternKind::Is(_) => !top,
-                PatternKind::Binding { inner, .. } | PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) => has_nested(inner, top),
-                PatternKind::Tuple(ps) => ps.iter().any(|p| has_nested(p, false)),
-                PatternKind::EnumCase { payload: Some(ps), .. } => ps.iter().any(|a| has_nested(&a.pattern, false)),
-                _ => false,
-            }
-        }
+        use super::dyn_cast::has_nested_cast as has_nested;
         if !s.cases.iter().flat_map(|c| &c.items).any(|i| has_nested(&i.pattern, true)) {
             return None;
         }
@@ -7530,11 +9693,31 @@ impl Lcx<'_> {
             for it in &c.items {
                 let (mut conds, mut pre) = (vec![], vec![]);
                 let pattern = rewrite(self, &it.pattern, true, &mut conds, &mut pre);
-                if !conds.is_empty() && it.where_clause.is_some() {
-                    self.err(it.pattern.span, "a `case` with a cast inside its pattern cannot also have a `where` clause yet");
+                // (a `where` clause runs after the casts' tests; one that reads a name an `as`
+                // binds is a closure that binds them first: `{ let s = __cast as! String;
+                // return s.count > 3 }()`)
+                let mut where_clause = it.where_clause.clone();
+                if let Some(wc) = &where_clause
+                    && !pre.is_empty()
+                {
+                    let wsp = wc.span;
+                    let mut stmts = pre.clone();
+                    stmts.push(Stmt { kind: StmtKind::Return(Some(wc.clone())), span: wsp });
+                    let clo = Closure {
+                        captures: vec![],
+                        params: Some(vec![]),
+                        effects: Effects::default(),
+                        ret: Some(crate::index::named_type("Bool")),
+                        body: Block { stmts, span: wsp },
+                        key_path: None,
+                        global_actor: None,
+                        sendable: false,
+                    };
+                    let callee = Expr { kind: ExprKind::Closure(Box::new(clo)), span: wsp };
+                    where_clause = Some(Expr { kind: ExprKind::Call(Box::new(callee), vec![]), span: wsp });
                 }
-                let mut w = it.where_clause.clone();
-                for cnd in conds {
+                let mut w: Option<Expr> = None;
+                for cnd in conds.into_iter().chain(where_clause) {
                     w = Some(match w {
                         None => cnd,
                         Some(a) => Expr { span: a.span, kind: ExprKind::Binary(BinOp::And, Box::new(a), Box::new(cnd)) },
@@ -7764,6 +9947,7 @@ fn trailing_closure_label(base: &str, labels: &[Option<String>]) -> Option<&'sta
         ("first" | "last" | "firstIndex" | "lastIndex" | "contains" | "removeAll" | "count", []) => "where",
         ("prefix" | "drop", []) => "while",
         ("split", []) => "whereSeparator",
+        ("elementsEqual" | "lexicographicallyPrecedes", [None]) | ("starts", [Some("with")]) => "by",
         ("merge" | "merging", [None]) => "uniquingKeysWith",
         ("init", [None]) => "uniquingKeysWith",
         ("init", [Some("grouping")]) => "by",
@@ -7961,19 +10145,127 @@ fn init_refs_as_closures(callee: &Expr, args: &[Arg]) -> Option<Vec<Arg>> {
     let arg = Arg { label: None, value: Expr { kind: ExprKind::Dollar(0, sp), span: sp }, span: sp };
     let call = Expr { kind: ExprKind::Call(ty.clone(), vec![arg]), span: sp };
     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp };
-    let closure = Closure { captures: vec![], params: None, effects: Default::default(), ret: None, body };
+    let closure = Closure { key_path: None, global_actor: None, sendable: false, captures: vec![], params: None, effects: Default::default(), ret: None, body };
     Some(vec![Arg { label: None, value: Expr { kind: ExprKind::Closure(Box::new(closure)), span: sp }, span: sp }])
 }
 
+/// `e` has no call that can throw: each call in it is of a function, method or initializer of the
+/// program known not to throw (`try f()` with a plain `func f() -> Int`), so a `try` on it is
+/// only a warning, as in Swift. `false` when unsure (a closure, a Rust call, a call through a
+/// value of function type, a subscript).
+fn surely_nonthrowing(e: &Expr, cx: &Lcx<'_>) -> bool {
+    let args_ok = |args: &[Arg]| args.iter().all(|a| surely_nonthrowing(&a.value, cx));
+    let op_throws = |op: BinOp| cx.ix.candidates(binop_text(op), true).iter().chain(cx.ix.candidates(binop_text(op), false).iter()).any(|f| f.throws || f.rethrows);
+    let local = |n: &str| cx.fns.last().is_some_and(|f| f.locals.contains(n) || f.async_lets.contains_key(n));
+    // a value of a type that is not known, or a `Result` (`try entry` of a Rust iterator's
+    // `io::Result` item): the `try` may be what unwraps it
+    let result_like = |t: &Type| matches!(&cx.norm_ty(t).kind, TypeKind::Path(segs) if segs.last().is_some_and(|s| s.name.name == "Result") && !cx.ix.types.contains("Result"));
+    if !matches!(e.kind, ExprKind::Closure(_) | ExprKind::OperatorRef(_)) && cx.type_of(e).is_none_or(|t| result_like(&t) || matches!(t.kind, TypeKind::Infer)) {
+        return false;
+    }
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Char(_) | ExprKind::Bool(_) | ExprKind::Nil | ExprKind::SelfValue => true,
+        ExprKind::Str(parts) => parts.iter().all(|p| match p {
+            StrPart::Interp(x) => surely_nonthrowing(x, cx),
+            _ => true,
+        }),
+        // a variable, not a throwing `async let`
+        ExprKind::Ident(id, _) => local(&id.name) && cx.fns.last().is_some_and(|f| f.async_lets.get(&id.name) != Some(&true)),
+        ExprKind::Paren(x) | ExprKind::Await(x) | ExprKind::ForceUnwrap(x) | ExprKind::Cast(x, _, _) => surely_nonthrowing(x, cx),
+        ExprKind::Unary(_, x) => surely_nonthrowing(x, cx),
+        // a stored or computed property of a value of the program's own type
+        ExprKind::Member(b, n) => {
+            surely_nonthrowing(b, cx)
+                && n.name != "value"
+                && matches!(cx.type_of(b).map(|t| cx.recv_of(&t)), Some(Recv::Crate(_)))
+        }
+        // an operator with no throwing implementation in the program
+        ExprKind::Binary(op, a, b) => {
+            !op_throws(*op) && surely_nonthrowing(a, cx)
+                && surely_nonthrowing(b, cx)
+        }
+        ExprKind::Tuple(args) => args_ok(args),
+        ExprKind::Array(es) => es.iter().all(|x| surely_nonthrowing(x, cx)),
+        // a reduction over an async sequence whose iterator does not throw (`try await s.reduce(0, +)`)
+        ExprKind::Call(callee, args) if cx.async_reduction(callee, args) == Some(false) => {
+            args.iter().all(|a| match &a.value.kind {
+                ExprKind::Closure(c) => !closure_throws(c),
+                ExprKind::OperatorRef(op) => !op_throws(*op),
+                _ => surely_nonthrowing(&a.value, cx),
+            })
+        }
+        ExprKind::Call(callee, args) => {
+            // a closure argument that does not throw, for a `rethrows` method (`xs.map { $0 * 2 }`)
+            let closures_ok = args.iter().all(|a| match &a.value.kind {
+                ExprKind::Closure(c) => !closure_throws(c),
+                ExprKind::OperatorRef(op) => !op_throws(*op),
+                _ => !matches!(cx.type_of(&a.value).map(|t| t.kind), Some(TypeKind::Function { .. }) | None),
+            });
+            let fn_arg = |a: &Arg| matches!(a.value.kind, ExprKind::Closure(_) | ExprKind::OperatorRef(_));
+            let has_closure = args.iter().any(fn_arg);
+            if !args.iter().all(|a| fn_arg(a) || surely_nonthrowing(&a.value, cx)) {
+                return false;
+            }
+            if has_closure {
+                return match &callee.kind {
+                    ExprKind::Member(b, n) if closures_ok && cx.type_ref_of(b).is_none() && surely_nonthrowing(b, cx) => match cx.type_of(b).map(|t| cx.recv_of(&t)) {
+                        Some(Recv::Crate(o)) => cx.method_on(&o, &n.name, args).is_some_and(|f| !f.throws),
+                        // a `rethrows` algorithm of a standard collection (not a Rust method)
+                        Some(Recv::Builtin(o)) => {
+                            matches!(o.as_str(), "Array" | "Dictionary" | "Set" | "String" | "Substring")
+                                && cx.ix.methods_on(&o, &n.name).is_empty()
+                                && (RETHROWS_TWINS.iter().any(|(m, _, _)| *m == n.name)
+                                    || matches!(n.name.as_str(), "map" | "filter" | "compactMap" | "forEach" | "contains" | "first" | "firstIndex" | "allSatisfy" | "mapValues"))
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                };
+            }
+            match &callee.kind {
+                ExprKind::Ident(id, _) if local(&id.name) => false,
+                ExprKind::Ident(id, _) if cx.implicit_member_of(id).is_some() => false,
+                ExprKind::Ident(id, _) if cx.ix.inits.contains_key(&id.name) => {
+                    let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+                    let inits = &cx.ix.inits[&id.name];
+                    inits.iter().any(|f| f.labels == labels) && inits.iter().all(|f| f.labels != labels || !f.throws)
+                }
+                // a struct's memberwise initializer
+                ExprKind::Ident(id, _) if cx.ix.structs.contains_key(&id.name) => true,
+                ExprKind::Ident(id, _) => {
+                    let fs = cx.ix.candidates(&id.name, false);
+                    !fs.is_empty() && fs.iter().all(|f| !f.throws && !f.rethrows)
+                }
+                ExprKind::Member(b, n) if cx.type_ref_of(b).is_none() && surely_nonthrowing(b, cx) => {
+                    match cx.type_of(b).map(|t| cx.recv_of(&t)) {
+                        Some(Recv::Crate(o)) => cx.method_on(&o, &n.name, args).is_some_and(|f| !f.throws && !f.rethrows),
+                        _ => false,
+                    }
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
+    // `t.init(text: s)` on a metatype value: `T(text: s)`
+    if let Some(r) = cx.metatype_value_member(e) {
+        return contains_known_throwing(&r, cx);
+    }
     if let ExprKind::Call(callee, args) = &e.kind
-        && let Some(Ok(call)) = cx.resolve_overload(callee, args, e.span)
+        && let Some(Ok(call)) = cx.resolve_overload(callee, args, e.span, None)
     {
         return contains_known_throwing(&call, cx);
     }
     let here = match &e.kind {
+        // `fs.File.open(p)` beside a throwing `open` of the program: a Rust call, not that one
+        ExprKind::Call(c, _) if cx.is_rust_path_callee(c) => false,
         // `xs.map { try f($0) }` (`try_closure_shape`)
         ExprKind::Call(c, args) if cx.try_closure_shape(c, args).is_some() => true,
+        // `xs.sorted { try k($0) < k($1) }`: the call goes to the throwing twin (`rethrows_twin`)
+        ExprKind::Call(c, args) if cx.rethrows_twin(c, args).is_some() => true,
         // `Task.sleep`, `Task.checkCancellation()`, a throwing task's `value`, a throwing `async let`
         ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(&b.kind, ExprKind::Ident(t, _) if t.name == "Task") && matches!(n.name.as_str(), "sleep" | "checkCancellation")) && !cx.ix.types.contains("Task") => true,
         ExprKind::Member(b, n) if n.name == "value" && cx.task_handle_throws(b) == Some(true) => true,
@@ -7994,6 +10286,8 @@ fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
                     None => cx.ix.candidates(&id.name, true).iter().any(|f| f.throws),
                 }
             }
+            // a generic `T`'s throwing initializer requirement: `try T(text: s)`
+            ExprKind::Ident(id, _) if cx.generic_init_req(&id.name, args).is_some() => cx.generic_init_req(&id.name, args).is_some_and(|f| f.throws),
             // a throwing initializer: `try! Name(parsing: s).text` (#192)
             ExprKind::Ident(id, _) if cx.ix.inits.contains_key(&id.name) => {
                 let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
@@ -8187,6 +10481,21 @@ fn place_root_name(e: &Expr) -> Option<String> {
     }
 }
 
+/// A named type as the expression that names it (`G<Int>.E` → `G<Int>.E`), to call its
+/// initializer.
+pub(super) fn type_as_expr(t: &Type, span: rustyswift_syntax::Span) -> Option<Expr> {
+    let TypeKind::Path(segs) = &t.kind else { return None };
+    let (first, rest) = segs.split_first()?;
+    let mut e = Expr { kind: ExprKind::Ident(Ident { name: first.name.name.clone(), span }, first.generic_args.clone()), span };
+    for s in rest {
+        if !s.generic_args.is_empty() {
+            return None;
+        }
+        e = Expr { kind: ExprKind::Member(Box::new(e), Ident { name: s.name.name.clone(), span }), span };
+    }
+    Some(e)
+}
+
 pub(super) fn type_is_generic(t: &Type, cx: &Lcx<'_>) -> bool {
     match &t.kind {
         TypeKind::Path(segs) if segs.len() == 1 => cx.is_generic_name(&segs[0].name.name),
@@ -8198,6 +10507,11 @@ pub(super) fn type_is_generic(t: &Type, cx: &Lcx<'_>) -> bool {
 
 pub fn rename_method(name: &str) -> &str {
     METHOD_RENAMES.iter().find(|(s, _)| *s == name).map_or(name, |(_, r)| r)
+}
+
+/// The Swift name of a method `rename_method` named `name`.
+pub fn swift_method_name(name: &str) -> &str {
+    METHOD_RENAMES.iter().find(|(_, r)| *r == name).map_or(name, |(s, _)| s)
 }
 
 fn builtin_constant(ty: &str, member: &str) -> Option<&'static [&'static str]> {
@@ -8285,6 +10599,9 @@ fn operator_closure(op: BinOp, span: rustyswift_syntax::Span) -> Expr {
     let d = |i: u32| Box::new(Expr { kind: ExprKind::Dollar(i, span), span });
     let body = Expr { kind: ExprKind::Binary(op, d(0), d(1)), span };
     let c = Closure {
+        key_path: None,
+        global_actor: None,
+        sendable: false,
         captures: vec![],
         params: None,
         effects: Effects::default(),
@@ -8377,6 +10694,30 @@ impl<'a> Lcx<'a> {
     /// fits directly: pass `{ square($0, …) }` instead, which calls it (#66).
     fn fn_value_wrapper(&self, e: &Expr, expected: Option<&Type>) -> Option<Expr> {
         let own = self.type_of(e);
+        // an unapplied method of `self` (`xs.map(encode)`, `xs.forEach(self.visit)`): the one
+        // whose parameters are all unlabeled, called by `{ encode($0) }`
+        let method = match &e.kind {
+            ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id) == Some(crate::index::MemberKind::Method) => Some(id.name.as_str()),
+            ExprKind::Member(b, n) if matches!(b.kind, ExprKind::SelfValue) => Some(n.name.as_str()),
+            _ => None,
+        };
+        if let Some(m) = method
+            && !matches!(own.as_ref().map(|t| self.norm_ty(t).kind), Some(TypeKind::Function { .. }))
+            && let Some(ty) = self.self_types.last()
+        {
+            let mut fs: Vec<usize> = self.ix.methods_on(ty, m).iter().filter(|f| !f.is_static && f.params.iter().all(|p| p.label.is_none())).map(|f| f.params.len()).collect();
+            fs.sort_unstable();
+            fs.dedup();
+            let n = match expected.map(|t| &t.kind) {
+                Some(TypeKind::Function { params, .. }) => Some(params.len()),
+                _ => None,
+            };
+            match (fs.as_slice(), n) {
+                (_, Some(n)) if fs.contains(&n) => return Some(call_wrapper(e, n)),
+                ([k], None) => return Some(call_wrapper(e, *k)),
+                _ => {}
+            }
+        }
         let params = match (expected.map(|t| &t.kind), own.as_ref().map(|t| &t.kind)) {
             (Some(TypeKind::Function { params, .. }), _) => params.len(),
             // a standard-library method's closure argument (`xs.map(square)`)
@@ -8406,10 +10747,15 @@ impl<'a> Lcx<'a> {
             ExprKind::Member(..) | ExprKind::Subscript(..) | ExprKind::Dollar(..) => true,
             _ => false,
         };
-        if !named || !matches!(own.map(|t| t.kind), Some(TypeKind::Function { .. })) {
+        let own = own.map(|t| self.norm_ty(&t).kind);
+        if !named || !matches!(own, Some(TypeKind::Function { .. })) {
             return None;
         }
-        Some(call_wrapper(e, params))
+        // a stored async closure passed for an async parameter: `{ try await f($0) }`
+        match own {
+            Some(TypeKind::Function { effects, .. }) if effects.is_async => Some(effects_wrapper(call_wrapper(e, params), &effects)),
+            _ => Some(call_wrapper(e, params)),
+        }
     }
 }
 
@@ -8560,7 +10906,8 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Call(callee, _) => {
                 let returns_fn = |fs: Option<&Vec<crate::index::FuncInfo>>| {
-                    fs.is_some_and(|fs| !fs.is_empty() && fs.iter().all(|f| f.ret.as_ref().is_some_and(|r| matches!(self.norm_cow(r).kind, TypeKind::Function { .. }))))
+                    // (a returned async closure is a stored one, `ty.rs`)
+                    fs.is_some_and(|fs| !fs.is_empty() && fs.iter().all(|f| f.ret.as_ref().is_some_and(|r| matches!(&self.norm_cow(r).kind, TypeKind::Function { effects, .. } if !effects.is_async))))
                 };
                 match &callee.kind {
                     ExprKind::Ident(id, _) => !local(&id.name) && returns_fn(self.ix.funcs_by_base.get(&id.name)),
@@ -8589,7 +10936,25 @@ fn call_wrapper(e: &Expr, params: usize) -> Expr {
     let call = Expr { kind: ExprKind::Call(Box::new(e.clone()), args), span: sp };
     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp };
     let ps = named.then(|| (0..params).map(|i| ClosureParam { name: Some(name(i)), mode: ParamMode::Owned, ty: None, span: sp }).collect());
-    Expr { kind: ExprKind::Closure(Box::new(Closure { captures: vec![], params: ps, effects: Default::default(), ret: None, body })), span: sp }
+    Expr { kind: ExprKind::Closure(Box::new(Closure { key_path: None, global_actor: None, sendable: false, captures: vec![], params: ps, effects: Default::default(), ret: None, body })), span: sp }
+}
+
+/// `{ f($0) }` (`call_wrapper`) for an `async` (and maybe throwing) `f`: `{ try await f($0) }`,
+/// an async closure with the same effects.
+fn effects_wrapper(mut w: Expr, effects: &Effects) -> Expr {
+    if let ExprKind::Closure(c) = &mut w.kind
+        && let Some(Stmt { kind: StmtKind::Expr(call), .. }) = c.body.stmts.first_mut()
+    {
+        let sp = call.span;
+        let inner = std::mem::replace(call, Expr { kind: ExprKind::Error, span: sp });
+        let mut v = Expr { kind: ExprKind::Await(Box::new(inner)), span: sp };
+        if effects.throws.is_some() {
+            v = Expr { kind: ExprKind::Try(TryKind::Plain, Box::new(v)), span: sp };
+        }
+        *call = v;
+        c.effects = effects.clone();
+    }
+    w
 }
 
 /// Is there an `a?` on the postfix spine of `e` (`a?.b`, `a?.f().c`, `a?[0]`)?
@@ -8621,6 +10986,17 @@ impl<'a> Lcx<'a> {
             || matches!(&e.kind, ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(_, n)
                 if MUTATING_BUILTINS.contains(&n.name.as_str())
                     || self.ix.methods_by_base.get(&n.name).is_some_and(|v| v.iter().any(|(_, f)| f.mutating))));
+        // `obj.p?.x = v`: the chain changes a class's (or a global's, or a shared variable's)
+        // property: the whole chain is one `modify` access, so the change is to the property
+        // (when the property is reached before the chain's `?`: `head?.prev = n` changes the
+        // object's `prev`, which the assignment itself reaches)
+        if assign
+            && let Some(root) = self.class_place_root(top)
+            && root.prop.kind == crate::index::PropKind::Var
+            && super::class::walk_expr(&root.base, &mut |x| !matches!(x.kind, ExprKind::OptionalChain(_)))
+        {
+            return self.class_access(&root.base, &root.class, &root.prop, &root.name, "modify", sp, |this| this.optional_chain(e, sp));
+        }
         self.chain_labels.push((label.clone(), mutable));
         // every step of the spine belongs to this chain (`a?.b.f()`: `a?.b` is not a chain of its own)
         let mark = self.chain_tops.len();
@@ -8842,6 +11218,7 @@ impl Lcx<'_> {
                 match (segs[0].name.name.as_str(), name, ga.as_slice()) {
                     ("String" | "Substring", "Element", []) => return Some(named("Character", vec![])),
                     ("String" | "Substring" | "ArraySlice", "Index", _) => return Some(named("Int", vec![])),
+                    ("String" | "Substring", "UnicodeScalarView", []) => return Some(Type { kind: TypeKind::Array(Box::new(named("UnicodeScalar", vec![]))), span: t.span }),
                     ("Set" | "ArraySlice" | "Range" | "ClosedRange", "Element", [e]) => return Some(e.clone()),
                     ("Range", "Index", [e]) => return Some(e.clone()),
                     _ => {}
@@ -9052,6 +11429,57 @@ const STD_INT_PARAM_FNS: &[&str] = &[
 ];
 
 /// `4`, `-1`, `(4)`: an integer literal, possibly negated or parenthesized.
+/// `c ? { body1 } : { body2 }` → `{ c ? body1 : body2 }`, for two closures with the same
+/// parameters and one expression each, and a condition that only reads values (so evaluating
+/// it at each call, from the closure's copies, is evaluating it once).
+fn merge_closure_ternary(e: &Expr) -> Option<Expr> {
+    fn unparen(e: &Expr) -> &Expr {
+        match &e.kind {
+            ExprKind::Paren(i) => unparen(i),
+            _ => e,
+        }
+    }
+    fn pure(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Ident(_, g) => g.is_empty(),
+            ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Nil => !matches!(&e.kind, ExprKind::Str(ps) if ps.iter().any(|p| matches!(p, StrPart::Interp(_)))),
+            ExprKind::Paren(i) | ExprKind::Unary(UnOp::Not, i) => pure(i),
+            ExprKind::Binary(op, a, b) => matches!(op, BinOp::And | BinOp::Or | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) && pure(a) && pure(b),
+            _ => false,
+        }
+    }
+    fn single(c: &Closure) -> Option<&Expr> {
+        let plain = c.captures.is_empty() && c.key_path.is_none() && c.global_actor.is_none() && c.ret.is_none() && !c.effects.is_async && c.effects.throws.is_none();
+        match c.body.stmts.as_slice() {
+            [Stmt { kind: StmtKind::Expr(x) | StmtKind::Return(Some(x)), .. }] if plain => Some(x),
+            _ => None,
+        }
+    }
+    let ExprKind::Ternary(c, x, y) = &unparen(e).kind else { return None };
+    let (ExprKind::Closure(cx), ExprKind::Closure(cy)) = (&unparen(x).kind, &unparen(y).kind) else { return None };
+    // (the same parameters: both `$n`, or the same names and types)
+    let same = match (&cx.params, &cy.params) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.name.as_ref().map(|n| &n.name) == q.name.as_ref().map(|n| &n.name) && format!("{:?}", p.ty.as_ref().map(|t| &t.kind)) == format!("{:?}", q.ty.as_ref().map(|t| &t.kind))),
+        _ => false,
+    };
+    if !same || !pure(c) {
+        return None;
+    }
+    let (bx, by) = (single(cx)?, single(cy)?);
+    let t = Expr { kind: ExprKind::Ternary(c.clone(), Box::new(bx.clone()), Box::new(by.clone())), span: e.span };
+    let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(t), span: e.span }], span: e.span };
+    Some(Expr { kind: ExprKind::Closure(Box::new(Closure { body, ..(**cx).clone() })), span: e.span })
+}
+
+/// An integer literal that fits a `UInt8` (`72`, `0x41`).
+pub(super) fn byte_literal(e: &Expr) -> bool {
+    let ExprKind::Int(t) = &e.kind else { return false };
+    let t = t.replace('_', "");
+    let v = if let Some(h) = t.strip_prefix("0x") { u64::from_str_radix(h, 16).ok() } else { t.parse::<u64>().ok() };
+    v.is_some_and(|v| v <= 255)
+}
+
 fn is_int_literal(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Int(_) => true,
@@ -9106,7 +11534,7 @@ fn autoclosure(e: &Expr) -> Expr {
         e.clone()
     };
     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(value), span: e.span }], span: e.span };
-    Expr { kind: ExprKind::Closure(Box::new(Closure { captures: vec![], params: None, effects: Effects::default(), ret: None, body })), span: e.span }
+    Expr { kind: ExprKind::Closure(Box::new(Closure { key_path: None, global_actor: None, sendable: false, captures: vec![], params: None, effects: Effects::default(), ret: None, body })), span: e.span }
 }
 
 const SELF_COPY: &str = "__self_copy";
@@ -9131,5 +11559,60 @@ impl rustc_ast::mut_visit::MutVisitor for SelfCopy {
             return;
         }
         rustc_ast::mut_visit::walk_expr(self, e)
+    }
+}
+
+/// Does the closure's body throw (a `throw`, or a `try` that is not `try?`/`try!`)?
+fn closure_throws(c: &Closure) -> bool {
+    if c.effects.throws.is_some() || c.body.stmts.iter().any(super::stmt::stmt_throws) {
+        return true;
+    }
+    // a `try` of its own: not one in a closure inside it (`{ s in Result { try parse(s) } }`),
+    // nor one in a `do` with a catch-all clause
+    let mut throws = false;
+    let mut inner: Vec<rustyswift_syntax::Span> = vec![];
+    for st in &c.body.stmts {
+        let st = match &st.kind {
+            StmtKind::Do { body, catches } if catches.iter().any(|k| k.where_clause.is_none() && (k.patterns.is_empty() || k.patterns.iter().all(super::stmt::is_catch_all))) => {
+                if catches.iter().any(|k| !super::class::walk_block(&k.body, &mut |e| !matches!(e.kind, ExprKind::Try(TryKind::Plain, _)))) {
+                    return true;
+                }
+                let _ = body;
+                continue;
+            }
+            _ => st,
+        };
+        super::class::walk_stmt(st, &mut |e| {
+            match &e.kind {
+                ExprKind::Closure(k) => inner.push(k.body.span),
+                ExprKind::Try(TryKind::Plain, _) if !inner.iter().any(|sp| sp.lo <= e.span.lo && e.span.hi <= sp.hi) => throws = true,
+                _ => {}
+            }
+            !throws
+        });
+        if throws {
+            return true;
+        }
+    }
+    false
+}
+
+/// `a..<b`, `a...b`, `a...`, `..<b` or `...b`.
+pub fn is_range_expr(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Paren(x) => is_range_expr(x),
+        ExprKind::Range(..) | ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..) => true,
+        _ => false,
+    }
+}
+
+/// The wrapped type of an Optional written as a type expression: `Int?` (`Int` chained with
+/// `?`) or `Optional<Int>`, the standard one (not a program type of that name).
+pub fn optional_type_expr(ix: &crate::index::Index, e: &Expr) -> Option<Type> {
+    match &e.kind {
+        ExprKind::OptionalChain(inner) => type_of_type_expr(inner),
+        ExprKind::Ident(id, g) if id.name == "Optional" && g.len() == 1 && !ix.types.contains("Optional") => Some(g[0].clone()),
+        ExprKind::Paren(i) => optional_type_expr(ix, i),
+        _ => None,
     }
 }

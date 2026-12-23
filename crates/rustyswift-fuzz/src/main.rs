@@ -10,6 +10,14 @@
 //! rustyswift-fuzz ice --rustyswiftc PATH [--time SECS] [--seed N] [--corpus DIR]... [--out DIR] [--minimize]
 //!     Runs rustyswiftc on generated and mutated programs and reports internal compiler errors
 //!     (rustc ICE, rustyswiftc panic, death by signal, hang).
+//! rustyswift-fuzz mutate --rustyswiftc PATH [--seed N] [--execs N] [--jobs N] [--time SECS] [--corpus DIR]... [--out DIR] [--oracle SWIFTC] [--examples N]
+//!     Mutation driver (`drive.rs`): structured edits of real programs (tokens, statements,
+//!     types, identifiers, literals), each compiled with rustyswiftc; reports ICEs, rustc errors
+//!     that name generated code (`ts_`, `__`, `rustyswift_rt::`) and hangs (`--time` is the
+//!     per-program limit). tests/robustness/mutate.sh runs it with a fixed seed. With
+//!     `--oracle SWIFTC`, every mutant is also type-checked by swiftc (`-swift-version 6`) and
+//!     the verdicts and first errors compared (tests/robustness/oracle.sh). `--examples N`
+//!     writes up to N mutants of each signature (default 1).
 //! rustyswift-fuzz check FILE...        lex + parse each file in-process (used for minimization)
 //! rustyswift-fuzz minimize FILE [--rustyswiftc PATH]   shrink a crashing input, keeping its signature
 //! rustyswift-fuzz gen --count N --out DIR [--seed N] [--corpus DIR]...
@@ -22,6 +30,7 @@
 //! Overflow, slow and hang findings carry no location, so they are told apart by the input's
 //! most repeated unit, e.g. `stack overflow (repeats "\"\\(")`.
 
+mod drive;
 mod grammar;
 mod mutate;
 mod rng;
@@ -68,6 +77,11 @@ struct Opts {
     known: Vec<String>,
     count: u64,
     files: Vec<PathBuf>,
+    jobs: usize,
+    /// `mutate --oracle SWIFTC`: compare with swiftc's verdict and first error (`drive.rs`)
+    oracle: Option<PathBuf>,
+    /// `mutate --examples N`: mutants written per signature (default 1)
+    examples: usize,
 }
 
 fn parse_opts(args: &[String]) -> Opts {
@@ -84,6 +98,9 @@ fn parse_opts(args: &[String]) -> Opts {
         known: vec![],
         count: 50,
         files: vec![],
+        jobs: std::thread::available_parallelism().map_or(1, |n| n.get()),
+        oracle: None,
+        examples: 1,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -97,6 +114,9 @@ fn parse_opts(args: &[String]) -> Opts {
             "--rustyswiftc" => o.rustyswiftc = Some(val().into()),
             "--start" => o.start = val().parse().unwrap_or_else(|_| die("bad --start")),
             "--execs" => o.execs = Some(val().parse().unwrap_or_else(|_| die("bad --execs"))),
+            "--oracle" => o.oracle = Some(val().into()),
+            "--examples" => o.examples = val().parse().unwrap_or_else(|_| die("bad --examples")),
+            "--jobs" => o.jobs = val().parse().unwrap_or_else(|_| die("bad --jobs")),
             "--count" => o.count = val().parse().unwrap_or_else(|_| die("bad --count")),
             "--known" => {
                 let f = val();
@@ -138,6 +158,7 @@ fn main() -> ExitCode {
         "ice" => ice(&o),
         "minimize" => minimize_cmd(&o),
         "gen" => gen_cmd(&o),
+        "mutate" => drive::mutate_cmd(&o),
         _ => die(&format!("unknown command {cmd}")),
     }
 }
@@ -463,18 +484,6 @@ fn repeated_unit(src: &str) -> String {
         hi += 1;
     }
     src[lo..hi].to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn repeated_unit() {
-        assert_eq!(super::repeated_unit("let v = \"\\(\"\\(\"\\(\"\\(1"), "\"\\(");
-        assert_eq!(super::repeated_unit("let v = x ? x ? x ? x ? x ? 1"), " x ?");
-        assert_eq!(super::repeated_unit("f()))))))))))"), ")");
-        assert_eq!(super::repeated_unit(""), "");
-        assert_eq!(super::repeated_unit("é"), "é");
-    }
 }
 
 fn hash(s: &str) -> String {
@@ -859,4 +868,16 @@ fn gen_cmd(o: &Opts) -> ExitCode {
     }
     eprintln!("wrote {written} programs to {}", o.out.display());
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn repeated_unit() {
+        assert_eq!(super::repeated_unit("let v = \"\\(\"\\(\"\\(\"\\(1"), "\"\\(");
+        assert_eq!(super::repeated_unit("let v = x ? x ? x ? x ? x ? 1"), " x ?");
+        assert_eq!(super::repeated_unit("f()))))))))))"), ")");
+        assert_eq!(super::repeated_unit(""), "");
+        assert_eq!(super::repeated_unit("é"), "é");
+    }
 }

@@ -1,0 +1,18 @@
+pick b
+b true - b
+sub.me
+pick s
+s true s s
+l true - l
+b sub l
+sub.me
+sub false true
+b -
+sub.me
+s s
+l -
+sub.me
+pick s
+s true s s
+sub
+[2, 1] [6, 5]

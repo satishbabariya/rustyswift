@@ -1,0 +1,28 @@
+== tree ==
+ 23.4 KiB  root/ (10 files)
+ 16.6 KiB    docs/ (2 files)
+ 11.7 KiB      img/ (1 files)
+  4.8 KiB      guide.md
+  3.5 KiB    build/ (3 files)
+  2.0 KiB      out.bin
+  1.5 KiB      cache/ (2 files)
+  3.0 KiB    src/ (3 files)
+  1.7 KiB      main.swift
+  1.2 KiB      util/ (2 files)
+    300 B    README.md
+      0 B    empty/ (1 files)
+      0 B      .keep
+== largest files ==
+ 12000  root/docs/img/logo.png
+  5000  root/docs/guide.md
+  2048  root/build/out.bin
+== by extension ==
+png     1 files  11.7 KiB
+md      2 files   5.1 KiB
+swift   3 files   3.0 KiB
+bin     1 files   2.0 KiB
+o       2 files   1.5 KiB
+keep    1 files       0 B
+== errors ==
+root/missing: entity not found
+removed: true

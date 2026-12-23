@@ -1,0 +1,22 @@
+true true 1 false
+3 true 1
+true true
+true
+true
+deinit token 1
+["closed a", "closed plain", "closed b"] ["a", "plain", "b"]
+true b false
+a
+4
+caught Failure -3
+as? -1 true
+failure -7
+true 7 8
+deinit token 7
+true true
+deinit token 8
+typed -2
+result -4
+switch -5
+3
+done

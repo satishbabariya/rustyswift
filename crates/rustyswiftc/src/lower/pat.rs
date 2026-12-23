@@ -166,7 +166,7 @@ impl<'a> Lcx<'a> {
                 self.rb.pat_wild(sp)
             }
             PatternKind::Is(_) => {
-                self.err(p.span, "`is` patterns need dynamic casts, which rustyswift does not have");
+                self.err(p.span, "an `is` pattern here is not supported in rustyswift: use it as a whole `switch` case, in `if case is T = x`, or test `x is T`");
                 self.rb.pat_wild(sp)
             }
         }
@@ -244,7 +244,7 @@ impl<'a> Lcx<'a> {
                     "some" => optional_inner(self, expected),
                     "success" => result_part(self, expected, 0),
                     "failure" => result_part(self, expected, 1),
-                    _ => None,
+                    _ => expected.and_then(|t| self.stream_case_payload(t, &case.name)),
                 };
                 match (payload, has_payload) {
                     (Some(args), true) => {
@@ -383,11 +383,10 @@ impl<'a> Lcx<'a> {
         let rounding_ty = |n: &str| n == "FloatingPointRoundingRule" && !self.ix.types.contains(n);
         if let Some(segs) = ty {
             let tname = segs.last().map(|s| s.name.name.as_str()).unwrap_or("");
-            if tname == "Optional" || tname == "Result" || (tname == "FloatingPointSign" && !self.ix.types.contains(tname)) {
-                if let Some(t) = builtin(&case.name) {
+            if (tname == "Optional" || tname == "Result" || (tname == "FloatingPointSign" && !self.ix.types.contains(tname)))
+                && let Some(t) = builtin(&case.name) {
                     return Some(t);
                 }
-            }
             if rounding_ty(tname)
                 && let Some(t) = rounding(&case.name)
             {
@@ -403,6 +402,9 @@ impl<'a> Lcx<'a> {
             };
         }
         if let Some(e) = expected_enum {
+            if let Some((path, payload)) = super::stream::stream_case(e, &case.name) {
+                return Some(CaseTarget::Builtin(path, payload));
+            }
             if matches!(e, "Optional" | "Result")
                 && let Some(t) = builtin(&case.name)
             {
@@ -428,7 +430,11 @@ impl<'a> Lcx<'a> {
                 let list = owners.iter().map(|o| format!("`{o}.{}`", case.name)).collect::<Vec<_>>().join(", ");
                 self.err_with_note(case.span, format!("ambiguous enum case `.{}`", case.name), format!("write one of {list}"));
             }
-            _ => self.err(case.span, format!("cannot find enum case `.{}` in this crate", case.name)),
+            // (Swift's words: the member is looked up in the type the context names)
+            _ => match expected_enum {
+                Some(e) => self.err(case.span, format!("type `{e}` has no member `{}`", case.name)),
+                None => self.err(case.span, format!("cannot infer contextual base in reference to member `{}`", case.name)),
+            },
         }
         None
     }

@@ -1,0 +1,1 @@
+set name=Ada set lang=Swift set city=London get name incr visits incr visits del city get city list

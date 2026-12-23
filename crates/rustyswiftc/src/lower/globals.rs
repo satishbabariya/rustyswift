@@ -20,6 +20,9 @@ use super::{FnCtx, Lcx};
 /// `__tsG_<crate>`, so a library's (#241) and its client's do not collide.
 pub const CELLS: &str = "__tsG_";
 
+/// The program's `rustyswift_rt::task::local::Cell` (when it declares a task-local value).
+pub const TASK_LOCALS: &str = "__TsTaskLocals";
+
 /// Is `e` the marker base of a global cell (`__tsG_app` in `__tsG_app.x`)?
 pub fn is_cell_marker(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Ident(id, g) if g.is_empty() && id.name.starts_with(CELLS))
@@ -67,7 +70,9 @@ pub fn type_source(t: &Type) -> String {
                 Some(None) => " throws".into(),
                 None => String::new(),
             };
-            format!("({}){}{throws} -> {}", list(params, ", "), if effects.is_async { " async" } else { "" }, type_source(ret))
+            let actor = effects.global_actor.as_ref().map_or(String::new(), |a| format!("@{a} "));
+            let sendable = if effects.sendable { "@Sendable " } else { "" };
+            format!("{actor}{sendable}({}){}{throws} -> {}", list(params, ", "), if effects.is_async { " async" } else { "" }, type_source(ret))
         }
         TypeKind::Some(ts) => format!("some {}", list(ts, " & ")),
         TypeKind::Any(ts) => format!("any {}", list(ts, " & ")),
@@ -142,6 +147,7 @@ impl Lcx<'_> {
             }
         }
         let statics = self.static_cell_specs(file);
+        self.reject_global_task_locals(file);
         self.register_extern_cells();
         if cands.is_empty() {
             out.extend(self.global_cells_items(statics, file));
@@ -157,7 +163,13 @@ impl Lcx<'_> {
         // (as the source spells them: a file's private global is renamed `limit__file1`)
         // (its words are looked up, so the scan is linear in the source whatever the number of
         // globals)
-        let cand_texts: HashSet<&str> = cands.iter().map(|(id, _)| crate::file_private::source_name(&id.name)).collect();
+        // (a wrapped global's storage `_x` is used where the source says `x` or `$x`: `wrappers.rs`)
+        let cand_texts: HashSet<&str> = cands
+            .iter()
+            .map(|(id, _)| crate::file_private::source_name(&id.name))
+            .flat_map(|n| [Some(n), n.strip_prefix('_')])
+            .flatten()
+            .collect();
         // (a name with other characters is searched for as is)
         let odd_cands: Vec<&str> = cand_texts.iter().copied().filter(|c| !c.chars().all(is_word_char)).collect();
         let source_map = self.sess.source_map();
@@ -209,6 +221,7 @@ impl Lcx<'_> {
         let mut wanted: HashSet<String> = cands.iter().filter(|(id, _)| used(&id.name) || public.contains(&id.name)).map(|(id, _)| id.name.clone()).collect();
         let vars: HashSet<&str> = cands.iter().filter(|(_, v)| !v.is_let).map(|(id, _)| id.name.as_str()).collect();
         wanted.extend(self.stored_closure_uses(file, &vars));
+        wanted.extend(early_uses(file, &cand_names));
         if wanted.is_empty() {
             out.extend(self.global_cells_items(statics, file));
             return out;
@@ -444,7 +457,9 @@ impl Lcx<'_> {
                 inits.push_str(&format!("r#{}: ::rustyswift_rt::Global::new(), ", c.field));
             } else {
                 let f = format!("__gi_{}", c.field);
-                inits.push_str(&format!("r#{}: ::rustyswift_rt::Global::lazy({f}), ", c.field));
+                // threaded mode: a constant (`Global::lazy_let`, the same as `lazy` since stage 4)
+                let ctor = if self.threads.is_some() && c.decl.is_let { "lazy_let" } else { "lazy" };
+                inits.push_str(&format!("r#{}: ::rustyswift_rt::Global::{ctor}({f}), ", c.field));
                 self.fns.push(FnCtx { top_level: c.owner.is_none(), is_static: c.owner.is_some(), ..FnCtx::default() });
                 if let Some(o) = &c.owner {
                     self.self_types.push(o.clone());
@@ -463,12 +478,39 @@ impl Lcx<'_> {
         }
         let Some(sp) = sp0 else { return out };
         let vis = if any_public { "pub" } else { "pub(crate)" };
+        // the bindings of the task-local values in effect, and `__TsTaskLocals` to reach them
+        // (`rustyswift_rt::task::local`), only in a program that declares one
+        let mut locals_cell = String::new();
+        // threaded mode (`--threads N`): the cells are one plain `static`, shared by every worker
+        // (`rustyswift_rt::global`, docs/design/proposals/multithreaded-concurrency.md stage 4);
+        // the task-local bindings stay per thread, in a thread-local of their own
+        let threaded = self.threads.is_some();
+        let mut extra = 0;
+        if !self.task_locals.is_empty() {
+            const L: &str = "::std::cell::RefCell<::rustyswift_rt::task::local::TaskLocals>";
+            const EMPTY: &str = "::std::cell::RefCell::new(::rustyswift_rt::task::local::TaskLocals::EMPTY)";
+            let cell = if threaded {
+                extra = 1;
+                let tl = format!("__tsL_{}", self.module_name());
+                locals_cell.push_str(&format!("#[doc(hidden)] #[thread_local] pub(crate) static {tl}: {L} = {EMPTY};\n"));
+                tl
+            } else {
+                fields.push_str(&format!("pub(crate) __task_locals: {L}, "));
+                inits.push_str(&format!("__task_locals: {EMPTY}, "));
+                format!("{own}.__task_locals")
+            };
+            locals_cell.push_str(&format!(
+                "#[doc(hidden)] #[derive(Clone, Copy)] pub(crate) struct {TASK_LOCALS};\n\
+                 impl ::rustyswift_rt::task::local::Cell for {TASK_LOCALS} {{ #[inline] fn with<R>(self, f: impl FnOnce(&{L}) -> R) -> R {{ f(&{cell}) }} }}\n"
+            ));
+        }
+        let tl = if threaded { "" } else { "#[thread_local] " };
         let src = format!(
             "#[doc(hidden)] {vis} struct __TsGlobals {{ {fields} }}\n\
-             #[doc(hidden)] #[thread_local] {vis} static {own}: __TsGlobals = __TsGlobals {{ {inits} }};\n"
+             #[doc(hidden)] {tl}{vis} static {own}: __TsGlobals = __TsGlobals {{ {inits} }};\n{locals_cell}"
         );
         let items = crate::tokens::parse_items(&self.sess.psess, &src, sp);
-        if items.len() != 2 {
+        if items.len() != extra + if locals_cell.is_empty() { 2 } else { 4 } {
             self.err(file.span, "internal error: could not build the storage of the global variables");
         }
         self.own_cells = true;
@@ -570,7 +612,11 @@ impl Lcx<'_> {
             };
             for m in members {
                 let ItemKind::Var(v) = &m.kind else { continue };
-                if !m.mods.is_static || (v.is_let && !self.shared_static_let(&owner, v)) || v.getter.is_some() {
+                let task_local = super::task_local::is_task_local(m);
+                if task_local && (!m.mods.is_static || v.is_let || v.getter.is_some()) {
+                    self.task_local_misuse(m);
+                }
+                if !m.mods.is_static || (v.is_let && !self.static_let_object(v)) || v.getter.is_some() {
                     continue;
                 }
                 let Some(id) = simple_binding(&v.pattern) else { continue };
@@ -584,10 +630,38 @@ impl Lcx<'_> {
                 }
                 let field = static_field(&owner, &id.name);
                 self.static_cells.insert((owner.clone(), id.name.clone()), field.clone());
+                if task_local {
+                    match v.ty.as_ref().or(match &v.pattern.kind {
+                        PatternKind::Typed(_, t) => Some(t),
+                        _ => None,
+                    }) {
+                        Some(t) => {
+                            self.task_locals.insert(field.clone(), t.clone());
+                        }
+                        None => self.err(id.span, "a task-local value needs a type annotation: `@TaskLocal static var name: Type = …`"),
+                    }
+                    // a client of the library would not know it as a task-local
+                    if exported && type_public && m.vis == Visibility::Public {
+                        self.err_with_note(
+                            id.span,
+                            "a public '@TaskLocal' of a library is not supported yet",
+                            "its clients would read only its default value; make it internal, and give the library public functions that read it and bind it",
+                        );
+                    }
+                }
                 out.push(CellSpec { field, span: id.span, decl: v, owner: Some(owner.clone()), public: exported && type_public && m.vis == Visibility::Public });
             }
         }
         out
+    }
+
+    /// A `static let` that makes an object: `static let shared = Ledger()`, where `Ledger` is a
+    /// class or an actor of the module. It is a lazy global cell, like a `static var`, so that
+    /// every access reaches the one instance (a global actor's `shared`, a singleton).
+    pub fn static_let_object(&self, v: &VarDecl) -> bool {
+        v.is_let
+            && v.getter.is_none()
+            && matches!(v.init.as_ref().map(|e| &e.kind), Some(ExprKind::Call(c, _)) if matches!(&c.kind, ExprKind::Ident(t, g) if g.is_empty() && self.ix.classes.get(&t.name).is_some_and(|k| k.generic_params.is_empty())))
     }
 
     /// The public globals and `static var`s of the imported rustyswift libraries (#241): cells in
@@ -651,7 +725,7 @@ impl Lcx<'_> {
                     for m in members {
                         if let ItemKind::Var(v) = &m.kind
                             && m.mods.is_static
-                            && (!v.is_let || self.shared_static_let(&tname, v))
+                            && (!v.is_let || self.static_let_object(v))
                             && v.getter.is_none()
                             && m.vis == Visibility::Public
                             && let Some(id) = simple_binding(&v.pattern)
@@ -667,28 +741,6 @@ impl Lcx<'_> {
         }
         self.extern_items = items;
         self.extern_crates = crates;
-    }
-
-    /// Is `v` a `static let` holding a class instance (`static let shared = Bus()`)? Swift
-    /// initializes it once, so every access sees one object: it is a lazy cell like a `static
-    /// var`, not a function evaluated on each access.
-    fn shared_static_let(&self, owner: &str, v: &VarDecl) -> bool {
-        let annot = v.ty.as_ref().or(match &v.pattern.kind {
-            PatternKind::Typed(_, t) => Some(t),
-            _ => None,
-        });
-        if let Some(t) = annot {
-            return self.class_of_type(t).is_some();
-        }
-        match v.init.as_ref().map(|e| &e.kind) {
-            Some(ExprKind::Call(c, _)) => match &c.kind {
-                ExprKind::Ident(id, _) if id.name == "Self" => self.is_class(owner),
-                ExprKind::Ident(id, _) => self.is_class(&id.name),
-                ExprKind::SelfType => self.is_class(owner),
-                _ => false,
-            },
-            _ => false,
-        }
     }
 
     /// `Type.name` / `Self.name` / an implicit `name` in `Type`'s members, when it is a
@@ -759,7 +811,7 @@ impl Lcx<'_> {
         let params: HashSet<&str> = f.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).collect();
         // (a call of a lifted function passes its captures: `lifted.rs`)
         let captures = fcx.locals.iter().chain(fcx.deref_names.iter()).any(|l| !params.contains(l.as_str()) && uses(l))
-            || self.fns.iter().flat_map(|f| f.lifted_fns.iter()).any(|(n, l)| !l.caps.is_empty() && uses(n));
+            || self.fns.iter().flat_map(|f| f.lifted_fns.iter()).any(|(n, l)| (!l.caps.is_empty() || l.with_self) && uses(n));
         if !captures {
             return None;
         }
@@ -768,7 +820,7 @@ impl Lcx<'_> {
             .iter()
             .map(|p| ClosureParam { name: p.name.clone(), mode: p.mode, ty: Some(p.ty.clone()), span: p.ty.span })
             .collect();
-        let closure = Closure { captures: vec![], params: Some(cparams), effects: f.effects.clone(), ret: f.ret.clone(), body: body.clone() };
+        let closure = Closure { key_path: None, global_actor: None, sendable: false, captures: vec![], params: Some(cparams), effects: f.effects.clone(), ret: f.ret.clone(), body: body.clone() };
         let init = Expr { kind: ExprKind::Closure(Box::new(closure)), span };
         let v = VarDecl {
             is_let: true,
@@ -797,6 +849,33 @@ fn escaped(n: &str) -> String {
 
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+/// The top-level variables (`cands`) that top-level code uses before their declaration:
+/// Swift accepts it, as they are globals. They are lowered as the variables functions use are:
+/// a `let` with a constant initializer is a function of its value, any other a global cell,
+/// whose read before the declaration has run stops the program (Swift reads uninitialized
+/// memory).
+fn early_uses(file: &File, cands: &HashSet<&str>) -> HashSet<String> {
+    let mut out = HashSet::default();
+    // the top-level code so far: its dumps and the identifiers each mentions
+    let mut before: Vec<(String, HashSet<String>)> = vec![];
+    for item in &file.items {
+        if !matches!(item.kind, ItemKind::Stmt(_) | ItemKind::Var(_)) {
+            continue;
+        }
+        if let ItemKind::Var(v) = &item.kind
+            && let Some(id) = simple_binding(&v.pattern)
+            && cands.contains(id.name.as_str())
+            && before.iter().any(|(d, m)| m.contains(&escaped(&id.name)) && used_before_bound(d, &id.name))
+        {
+            out.insert(id.name.clone());
+        }
+        let d = format!("{item:?}");
+        let m = dump_idents(&d).into_iter().map(str::to_string).collect();
+        before.push((d, m));
+    }
+    out
 }
 
 /// The names a debug dump mentions as identifiers (`Ident(Ident { name: "x", …`).

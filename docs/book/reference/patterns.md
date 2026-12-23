@@ -169,6 +169,35 @@ default: print("not negative")
 negative
 ```
 
+## Type-casting patterns
+
+`is T` matches a value of type `T`, and `let x as T` binds it as a `T`, as the `is` and `as?`
+operators test (see [Expressions](expressions.md#casts)). They work wherever a pattern matches
+(`switch`, `if case`, `guard case`, `while case`, `for case`, `catch`), as the whole pattern or
+inside a tuple, an optional or an enum payload, and a `where` clause can use the names they bind.
+
+```swift
+let pairs: [(Any, Int)] = [(1, 2), ("a", 3), (2.5, 1)]
+for p in pairs {
+    switch p {
+    case (is Int, 2): print("an Int, and 2")
+    case (let s as String, let n) where n > 2: print("a String", s, n)
+    default: print("something else")
+    }
+}
+let maybe: Any? = "x"
+if case .some(let s as String) = maybe { print("a String", s) }
+for case (let d as Double, _) in pairs { print("a Double", d) }
+```
+
+```output
+an Int, and 2
+a String a 3
+something else
+a String x
+a Double 2.5
+```
+
 ## `where` clauses
 
 A `where` clause after a pattern adds a condition (a Rust match guard). It can use the names the
@@ -215,8 +244,4 @@ always a plain value. See [Values and ownership](ownership.md#pattern-bindings-b
 
 ## Not supported
 
-- `is T` and `as T` patterns, except in `catch` clauses (see [Errors](errors.md)), in a
-  `switch` over a class value (see [Classes](classes.md#casts)), and on an error or class value
-  inside a `switch` case's payload (`case .failure(let e as Timeout):`, `case .pet(is Cat):`,
-  without a `where` on that case); other values carry no runtime type information.
 - Expression patterns with non-literal values (`case someVariable:`); use `where`.

@@ -1,0 +1,6 @@
+# A key-value store persisted to a file over Rust std: a BTreeMap of entries saved as escaped
+# `key=value` lines (written to a temporary file with std.io.BufWriter, then renamed), a HashMap of
+# operation counts, commands from std.env.args(), and the file under std.env.temp_dir().
+[package]
+name = "kvfile"
+type = "bin"

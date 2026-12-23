@@ -179,6 +179,20 @@ print(try f(-1))
 Fatal error: Error raised at top level: bad
 ```
 
+A `try` on an expression that calls no throwing function is only a warning, as in Swift ("no
+calls to throwing functions occur within 'try' expression"), and the value is used as it is.
+`try?` of it is an optional, and `try!` of it is the value:
+
+```swift
+func double(_ x: Int) -> Int { x * 2 }
+let a = try double(2)
+print(a, try? double(3) as Any, try! double(4))
+```
+
+```output
+4 Optional(6) 8
+```
+
 Inside a function that does not throw, a `try` outside `do`/`catch` is an error:
 
 ```swift,fail
@@ -544,6 +558,33 @@ case .failure(let e):
 timeout 7
 ```
 
+A `Result` whose failure is a class (`Result<Int, Failure>`), like a `throws(Failure)` function,
+passes its error on to an untyped `catch` with `try r.get()`, where `as?` gets the object back:
+
+```swift
+class Failure: Error {
+    let code: Int
+    init(code: Int) { self.code = code }
+}
+
+func check(_ n: Int) -> Result<Int, Failure> { n > 0 ? .success(n) : .failure(Failure(code: n)) }
+
+func total() throws -> Int { try check(2).get() + 1 }
+func broken() throws -> Int { try check(-4).get() }
+
+do {
+    print(try total())
+    print(try broken())
+} catch {
+    print("failed:", (error as? Failure)?.code ?? 0)
+}
+```
+
+```output
+3
+failed: -4
+```
+
 ## Throwing closures and `rethrows`
 
 A closure passed for a throwing function type may throw. A function declared `rethrows` throws only
@@ -578,10 +619,14 @@ do {
 too big: 5
 ```
 
-The collection algorithms `map`, `compactMap`, `filter`, `forEach`, `allSatisfy`,
-`contains(where:)`, `first(where:)`, `firstIndex(where:)` and `lastIndex(where:)` rethrow too: their
-closure may throw when the call is marked `try`. The first error stops the calls and is the
-call's error.
+The standard library's algorithms that take a closure rethrow too: `map`, `compactMap`,
+`flatMap`, `filter`, `forEach`, `reduce`, `reduce(into:)`, `sorted(by:)`, `sort(by:)`, `min(by:)`,
+`max(by:)`, `allSatisfy`, `contains(where:)`, `first(where:)`, `firstIndex(where:)`,
+`last(where:)`, `lastIndex(where:)`, `count(where:)`, `prefix(while:)`, `drop(while:)`,
+`split(whereSeparator:)` (and its `maxSplits:` and `omittingEmptySubsequences:` forms),
+`elementsEqual(_:by:)`, `starts(with:by:)`, `lexicographicallyPrecedes(_:by:)`, `removeAll(where:)`
+and `partition(by:)`. Their closure may throw when the call is marked `try`. The first error stops
+the algorithm, and the call throws it. The closure is not called again after that.
 
 ```swift
 enum E: Error { case negative(Int) }
@@ -592,6 +637,8 @@ func check(_ x: Int) throws -> Int {
 
 do {
     print(try [1, 2].map { try check($0) })
+    print(try [3, 1, 2].sorted { try check($0) < check($1) })
+    print(try [1, 2, 3].reduce(0) { try $0 + check($1) })
     print(try [3, -4, 5].filter { try check($0) > 0 })
 } catch E.negative(let n) {
     print("negative:", n)
@@ -600,11 +647,33 @@ do {
 
 ```output
 [10, 20]
+[1, 2, 3]
+60
 negative: -4
 ```
 
-Other standard-library methods (`sorted(by:)`, `reduce`) do not rethrow yet: a closure passed to them
-cannot throw.
+A call whose closure throws needs `try`, as in Swift:
+
+```swift,fail
+enum E: Error { case negative(Int) }
+func check(_ x: Int) throws -> Int {
+    if x < 0 { throw E.negative(x) }
+    return x
+}
+
+func ordered(_ xs: [Int]) throws -> [Int] {
+    xs.sorted { try check($0) < check($1) }
+}
+```
+
+```error
+call can throw but is not marked with 'try'
+```
+
+A closure that does not throw runs the algorithm as it did before: the throwing form is a separate
+copy of the algorithm, chosen at compile time, so the plain calls cost nothing more. After an error,
+`sort(by:)` leaves the array as it was. `partition(by:)` and `removeAll(where:)` leave it partly
+done, as Swift does, though the order of the elements may differ from Swift's.
 
 ## Errors from Rust std
 

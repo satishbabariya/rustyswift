@@ -1,0 +1,10 @@
+shape shape/s
+run 1 shape
+tri shape tri shape/s
+tri run
+run 2 tri shape
+right tri shape right tri shape/s
+tri run
+run 2 right tri shape
+right tri shape tri shape/s
+right tri shape

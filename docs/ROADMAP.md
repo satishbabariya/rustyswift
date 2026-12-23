@@ -18,7 +18,7 @@ RustySwift is a Rust dialect with Swift syntax ("Rust core"). It is production r
 - [x] Protocols with associated types, `where` extensions, conditional conformances, `some P`, `any P` values and arrays, protocol subscripts, statically dispatched extension members.
 - [x] Top-level variables usable from functions, as Swift script globals (#220); `static var`; a library's public globals (#241).
 - [x] async/await on a runtime-agnostic Future mapping: a deterministic single-threaded executor, `Task`, `async let`, task groups, actors, async protocol requirements (#245, #248, #250, #253, #254); see [Concurrency](book/reference/concurrency.md).
-- [ ] Concurrency v1.1: `AsyncSequence`, `AsyncStream`, continuations; later a multi-threaded backend with `Sendable` checking and `Sendable` classes (`Arc`).
+- [ ] Concurrency v1.1: `AsyncSequence`, `AsyncStream`, continuations; later a multi-threaded backend with `Sendable` checking and `Sendable` classes (`Arc`). Sendable classes and `@Sendable` closures, and an opt-in threaded executor (`--threads N`, `[async] threads`), are done; actors on their own queues remain ([proposal](design/proposals/multithreaded-concurrency.md) §8).
 - [x] Generic and subscript gaps (#233, #234, #235).
 
 ## 3. Usable
@@ -34,12 +34,14 @@ RustySwift is a Rust dialect with Swift syntax ("Rust core"). It is production r
 ## 4. Robust
 - [ ] CI on every PR: unit, end-to-end and conformance tests. The workflow exists (`.github/workflows/ci.yml`) but cannot run until the account's Actions billing is fixed; until then every merge is gated locally on the same suites.
 - [x] Parser fuzzing (`fuzz/`) and an ICE sweep: `tests/robustness/ice.sh` compiles a 450-program corpus with 0 internal compiler errors.
+- [x] Mutation sweep: `tests/robustness/mutate.sh` (`rustyswift-fuzz mutate`, fixed seed) compiles 6000 edited copies of the test programs (tokens, statements, types, identifiers and literals deleted or swapped) with no ICE, no hang and no rustc error that names generated code (`ts_…`, `__…`, `rustyswift_rt::…`).
 - [x] Toolchain bump procedure documented and tested; rustc API use kept inside the driver, `rb.rs`, `lower/` and `diagnostics/` ([docs/maintainers/toolchain-bump.md](maintainers/toolchain-bump.md), checked by `scripts/check-rustc-api.sh`).
 
 ## 5. Scale: projects of millions of lines with many dependencies
 Measured with `tests/bench/scale.sh` (synthetic modules of ~310 lines per file).
 - [x] Compile time and memory grow linearly with a module's size: a 93k-line, 300-file module went from 82 s / 6.8 GB to 36 s / 1.9 GB (file imports and overload linking were quadratic).
 - [x] A package's independent dependencies compile in parallel (`RUSTYSWIFT_JOBS`), and debug builds are incremental (rustc's `-C incremental`): a one-line change in a 31k-line module rebuilds in ~3 s instead of ~8 s.
+- [x] A compile-time benchmark: `scripts/compile-bench.sh` builds the apps of `tests/apps` (from scratch, then after an edit) and the benchmark programs, and splits each build's time into our parse, our lowering, rustc's analysis and code generation, with the peak memory. Code generation is most of it; a debug build uses 32 codegen units (a clean 31k-line module builds ~10% faster, an edit rebuilds as fast) and a trial lowering of `--implicit-copies` that copied nothing is kept rather than lowered again (lowering a 31k-line module: 0.70 s to 0.40 s).
 - [x] Module qualifiers pick between libraries that declare the same name (`Metric.convert`, `Imperial.Length`, a library's globals).
 - [ ] Frontend lowering throughput (~16 µs per line today, from ~35) and per-module memory (~20 KB per line): profile and cut. Most of a build is now rustc's own type checking and code generation of the lowered crate.
 - [x] Large modules (from 256 KB of source) use rustc's parallel front end (`-Z threads`, up to 8; `RUSTYSWIFT_THREADS` overrides, `1` turns it off): a 31k-line module builds in ~4.2 s instead of ~5.3 s on 4 cores.

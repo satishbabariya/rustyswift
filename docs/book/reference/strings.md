@@ -398,6 +398,24 @@ h|é|l|l|o|
 h o héo ["H", "É", "L", "L", "O"]
 ```
 
+A string is compared, Character by Character, with any other sequence of Characters (a `String`, a
+`Substring`, an `Array` of `Character`s) by `elementsEqual(_:)`, `starts(with:)` and
+`lexicographicallyPrecedes(_:)`, and their `by:` forms:
+
+```swift
+let word = "héllo"
+let letters: [Character] = ["h", "é"]
+print(word.elementsEqual("he\u{301}llo"), word.starts(with: letters), letters.starts(with: "hé"))
+print("apple".lexicographicallyPrecedes("apricot"), word.dropFirst().elementsEqual("éllo"))
+print(word.elementsEqual("HÉLLO", by: { $0.lowercased() == $1.lowercased() }))
+```
+
+```output
+true true true
+true true
+true
+```
+
 ## Indices
 
 Swift's `String.Index` API works: `startIndex`, `endIndex`, `index(after:)`, `index(before:)`,

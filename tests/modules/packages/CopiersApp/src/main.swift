@@ -6,13 +6,20 @@ final class Note: Memo {
     func pin() -> String { "pinned " + title }
 }
 
-// a client's overrides of a library's `open` `async` method, in a hierarchy of its own
+// a client's overrides of a library's `open` `async` method, in a hierarchy of its own, and of
+// its `open` generic methods (#423)
 class Letter: Memo {
     override func render() async -> String { "letter " + (await super.render()) }
+    override func stamp<T: CustomStringConvertible>(_ t: T) -> String { "letter(\(t)) " + super.stamp(t) }
 }
 
 final class Postcard: Letter {
     override func render() async -> String { "postcard(" + (await super.render()) + ")" }
+    override func tag<L: Labeled>(_ l: L, times: Int) -> String { "postcard:" + super.tag(l, times: times + 1) }
+}
+
+struct Name: Labeled {
+    let label: String
 }
 
 final class Envelope: Letter {}
@@ -47,3 +54,7 @@ print(await rendered(docs))
 print(await renderOne(Postcard(title: "q")), await renderOne(Memo(title: "r")))
 let asDoc: Doc = Envelope(title: "s")
 print(await renderOne(asDoc))
+
+// the library's own calls reach the client's overrides of its generic methods
+print(stamps(docs))
+print(Postcard(title: "t").tag(Name(label: "n"), times: 1), letter.stamp(2.5))

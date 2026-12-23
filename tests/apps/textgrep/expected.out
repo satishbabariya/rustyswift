@@ -1,0 +1,13 @@
+data/fox.txt:1: The quick brown fox
+data/fox.txt:4: A second paragraph mentions the Fox again,
+   5   20   109   2 data/fox.txt
+data/greek.txt:3:   indented line with fox
+   4   13    82   1 data/greek.txt
+(stdin):2: another fox from stdin
+   4    9    47   1 (stdin)
+  13   42   238   4 total
+error: data/missing.txt: entity not found
+rejected: unknown flag -x
+rejected: usage: textgrep [-i] [-n] [-c] [-v] pattern [file|-]...
+parsed: pattern=a invert=true numbers=true inputs=["data/greek.txt"]
+  1 of 4 lines lack 'a': [3]

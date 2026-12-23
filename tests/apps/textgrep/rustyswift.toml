@@ -1,0 +1,5 @@
+# A grep/wc-like CLI over Rust std: options and files from std.env.args(), files and stdin read
+# line by line with std.io BufRead, io errors caught with `try`/`catch`.
+[package]
+name = "textgrep"
+type = "bin"

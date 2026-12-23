@@ -237,6 +237,7 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn parse_binary(&mut self, min: Prec) -> Expr {
+        let outer = self.take_height();
         let mut lhs = self.parse_prefixed(min);
         let mut last_nonassoc: Option<(Prec, Span)> = None;
         let mut links = 0;
@@ -279,6 +280,7 @@ impl<'a> Parser<'a> {
             };
             lhs = self.chain_link(&mut links, lhs);
         }
+        self.hang_below(outer, 0);
         lhs
     }
 
@@ -470,9 +472,18 @@ impl<'a> Parser<'a> {
         mk(kind, span)
     }
 
-    /// `\.name.count` or `\Person.name`: a key path, used as a function (SE-0249): it is the
-    /// closure `{ $0.name.count }` (with a root type, `{ (r: Person) in r.name }`).
+    /// `\.name.count`, `\Person.address?.city`, `\[Int].[0]`: a key path. Its closure is the
+    /// function a key path is where a function is expected (SE-0249): `{ $0.name.count }` (with a
+    /// root type, `{ (r: Person) in r.address?.city }`); `key_path` keeps the components for a
+    /// key path used as a value (`KeyPath<Root, Value>`, `lower/key_path.rs`).
     fn parse_key_path(&mut self) -> Expr {
+        let outer = self.take_height();
+        let e = self.parse_key_path_chain();
+        self.hang_below(outer, 0);
+        e
+    }
+
+    fn parse_key_path_chain(&mut self) -> Expr {
         let lo = self.span();
         self.bump(); // `\`
         let root_ty = match &self.tok().kind {
@@ -482,6 +493,15 @@ impl<'a> Parser<'a> {
                 let span = name.span;
                 Some(Type { kind: TypeKind::Path(vec![PathSegment { name, generic_args: vec![] }]), span })
             }
+            // `\Box<Int>.value`
+            TokenKind::Ident { .. } if matches!(self.nth(1).kind, TokenKind::Op(Op::Lt, _)) => {
+                let name = self.bump_name();
+                let generic_args = self.try_parse_expr_generic_args().unwrap_or_default();
+                let span = name.span.to(self.prev_span);
+                Some(Type { kind: TypeKind::Path(vec![PathSegment { name, generic_args }]), span })
+            }
+            // `\[Int].[0]`, `\(Int, String).0`
+            TokenKind::LBracket | TokenKind::LParen => Some(self.parse_type()),
             _ => None,
         };
         let root = Ident { name: "__key_path_root".into(), span: lo };
@@ -489,29 +509,63 @@ impl<'a> Parser<'a> {
             Some(_) => mk(ExprKind::Ident(root.clone(), vec![]), lo),
             None => mk(ExprKind::Dollar(0, lo), lo),
         };
-        let mut any = false;
+        let mut components = vec![];
         let mut links = 0;
-        while matches!(self.tok().kind, TokenKind::Period) {
-            self.bump();
-            if !self.at_name_like() {
-                self.expect_thing("member name");
-                self.error_expected();
-                return mk(ExprKind::Error, lo);
+        loop {
+            let tok = self.tok().clone();
+            match &tok.kind {
+                TokenKind::Period => {
+                    self.bump();
+                    if let TokenKind::Int(text) = &self.tok().kind {
+                        let name = Ident { name: text.clone(), span: self.span() };
+                        self.bump();
+                        components.push(KeyPathComponent::Member(name.clone()));
+                        e = mk(ExprKind::Member(Box::new(e), name), lo.to(self.prev_span));
+                    } else if matches!(self.tok().kind, TokenKind::LBracket) && components.is_empty() {
+                        // `\.[0]`: the `[` is handled on the next turn
+                        continue;
+                    } else if !self.at_name_like() {
+                        self.expect_thing("member name");
+                        self.error_expected();
+                        return mk(ExprKind::Error, lo);
+                    } else if matches!(self.tok().kind, TokenKind::Keyword(Keyword::SelfValue)) {
+                        components.push(KeyPathComponent::SelfRef(self.bump().span));
+                    } else {
+                        let name = self.bump_name();
+                        components.push(KeyPathComponent::Member(name.clone()));
+                        e = mk(ExprKind::Member(Box::new(e), name), lo.to(self.prev_span));
+                    }
+                }
+                TokenKind::LBracket if !tok.at_line_start => {
+                    let open = self.bump().span;
+                    let args = self.parse_arg_list(TokenKind::RBracket, open);
+                    components.push(KeyPathComponent::Subscript(args.clone(), open.to(self.prev_span)));
+                    e = mk(ExprKind::Subscript(Box::new(e), args), lo.to(self.prev_span));
+                }
+                TokenKind::Op(Op::Question, Fixity::Postfix) if !components.is_empty() => {
+                    self.bump();
+                    components.push(KeyPathComponent::Optional(tok.span));
+                    e = mk(ExprKind::OptionalChain(Box::new(e)), lo.to(self.prev_span));
+                }
+                TokenKind::Op(Op::Bang, Fixity::Postfix) if !components.is_empty() => {
+                    self.bump();
+                    components.push(KeyPathComponent::Force(tok.span));
+                    e = mk(ExprKind::ForceUnwrap(Box::new(e)), lo.to(self.prev_span));
+                }
+                _ => break,
             }
-            let name = self.bump_name();
-            e = mk(ExprKind::Member(Box::new(e), name), lo.to(self.prev_span));
             e = self.chain_link(&mut links, e);
-            any = true;
         }
-        if !any {
+        if components.is_empty() {
             let d = Diagnostic::error(lo.to(self.prev_span), "a key path needs a property: `\\.name` or `\\Type.name`");
             self.emit(d);
             return mk(ExprKind::Error, lo);
         }
         let span = lo.to(self.prev_span);
+        let key_path = Some(Box::new(KeyPathExpr { root: root_ty.clone(), components, call_arg: false, span }));
         let params = root_ty.map(|t| vec![ClosureParam { name: Some(root), mode: ParamMode::Owned, ty: Some(t), span: lo }]);
         let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(e), span }], span };
-        let closure = Closure { captures: vec![], params, effects: Default::default(), ret: None, body };
+        let closure = Closure { key_path, global_actor: None, sendable: false, captures: vec![], params, effects: Default::default(), ret: None, body };
         mk(ExprKind::Closure(Box::new(closure)), span)
     }
 
@@ -529,11 +583,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_postfix(&mut self) -> Expr {
+        let outer = self.take_height();
         let e = self.parse_primary();
-        if matches!(e.kind, ExprKind::If(_) | ExprKind::Switch(_)) {
-            return e;
-        }
-        self.parse_postfix_suffixes(e)
+        self.parse_postfix_rest(e, outer)
+    }
+
+    /// The rest of `parse_postfix`, which is on the parser's recursion (keeping its frame small).
+    #[inline(never)]
+    fn parse_postfix_rest(&mut self, e: Expr, outer: u32) -> Expr {
+        let e = if matches!(e.kind, ExprKind::If(_) | ExprKind::Switch(_)) { e } else { self.parse_postfix_suffixes(e) };
+        self.hang_below(outer, 0);
+        e
     }
 
     #[inline(never)]
@@ -547,6 +607,13 @@ impl<'a> Parser<'a> {
                     self.bump();
                     match &self.tok().kind {
                         TokenKind::Ident { .. } | TokenKind::Keyword(_) => {
+                            // `w. count`: Swift's error (whitespace goes before the `.`)
+                            if self.span().lo > tok.span.hi {
+                                let msg = if self.tok().at_line_start { "expected member name following `.`" } else { "extraneous whitespace after `.` is not permitted" };
+                                let d = Diagnostic::error(tok.span, msg)
+                                    .with_suggestion(Span::new(tok.span.hi, self.span().lo), "", "remove the whitespace");
+                                self.emit(d);
+                            }
                             let name = self.bump_name();
                             e = mk(ExprKind::Member(Box::new(e), name), lo.to(self.prev_span));
                             // `std.collections.BTreeMap<String, Int>()`, `mpsc.channel<Int>()` (#442)
@@ -562,8 +629,7 @@ impl<'a> Parser<'a> {
                             e = mk(ExprKind::Member(Box::new(e), name), lo.to(self.prev_span));
                         }
                         _ => {
-                            self.expect_thing("member name");
-                            self.error_expected();
+                            self.error_member_name(tok.span);
                             return mk(ExprKind::Error, lo.to(self.prev_span));
                         }
                     }
@@ -587,11 +653,12 @@ impl<'a> Parser<'a> {
                     let span = lo.to(self.prev_span);
                     let call = mk(ExprKind::Call(Box::new(init_callee(e)), args), span);
                     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span }], span };
-                    let closure = Closure { captures: vec![], params: None, effects: Effects::default(), ret: None, body };
+                    let closure = Closure { key_path: None, global_actor: None, sendable: false, captures: vec![], params: None, effects: Effects::default(), ret: None, body };
                     e = mk(ExprKind::Closure(Box::new(closure)), span);
                 }
                 TokenKind::LParen if !tok.at_line_start => {
                     let mut args = self.parse_call_args();
+                    mark_key_path_args(&e, &mut args);
                     let had_closure = self.trailing_closure_allowed();
                     if had_closure {
                         self.parse_trailing_closures(&mut args);
@@ -763,6 +830,9 @@ impl<'a> Parser<'a> {
             let d = |i: u32| mk(ExprKind::Dollar(i, sp), sp);
             let body = operator_call(&name, Fixity::Binary, sp, vec![d(0), d(1)], sp);
             let c = Closure {
+                key_path: None,
+                global_actor: None,
+                sendable: false,
                 captures: vec![],
                 params: None,
                 effects: Effects::default(),
@@ -877,8 +947,7 @@ impl<'a> Parser<'a> {
                     self.bump();
                     mk(ExprKind::Float(format!("0.{text}")), sp)
                 } else {
-                    self.expect_thing("member name");
-                    self.error_expected();
+                    self.error_member_name(lo);
                     mk(ExprKind::Error, lo)
                 }
             }
@@ -1175,8 +1244,29 @@ impl<'a> Parser<'a> {
     /// `{ [captures] (params) throws -> R in stmts }`
     pub(crate) fn parse_closure(&mut self) -> Expr {
         let open = self.bump().span;
-        let mut closure = Closure { captures: vec![], params: None, effects: Effects::default(), ret: None, body: Block { stmts: vec![], span: open } };
-        if self.closure_signature_ahead() {
+        let mut closure = Closure { key_path: None, global_actor: None, sendable: false, captures: vec![], params: None, effects: Effects::default(), ret: None, body: Block { stmts: vec![], span: open } };
+        // `{ @MainActor in … }`, `{ @Sendable (x: Int) -> Int in … }`: attributes before the
+        // signature (a global actor isolates the closure; `@Sendable` changes nothing here)
+        let mut attrs = 0;
+        while self.nth(2 * attrs).kind == TokenKind::At && matches!(self.nth(2 * attrs + 1).kind, TokenKind::Ident { .. }) {
+            attrs += 1;
+        }
+        if attrs > 0 && self.closure_signature_ahead_from(2 * attrs) {
+            for _ in 0..attrs {
+                self.bump();
+                let t = self.bump();
+                let TokenKind::Ident { name, .. } = t.kind else { unreachable!() };
+                closure.sendable |= name == "Sendable";
+                if name != "Sendable" && closure.global_actor.is_none() {
+                    closure.global_actor = Some(Ident { name, span: t.span });
+                }
+            }
+            if self.at_kw(Keyword::In) {
+                self.bump();
+            } else {
+                self.parse_closure_signature(&mut closure);
+            }
+        } else if self.closure_signature_ahead() {
             self.parse_closure_signature(&mut closure);
         }
         let stmts = self.with_ntc(false, |p| p.parse_stmt_list(super::stmt::ListEnd::Brace));
@@ -1207,7 +1297,13 @@ impl<'a> Parser<'a> {
 
     /// Bounded lookahead: does a closure signature (ending in `in`) follow the `{`?
     fn closure_signature_ahead(&self) -> bool {
-        let mut i = 0;
+        self.closure_signature_ahead_from(0)
+    }
+
+    /// `closure_signature_ahead` after `start` tokens of attributes (`@MainActor`); then a
+    /// bare `in` is a signature too.
+    fn closure_signature_ahead_from(&self, start: usize) -> bool {
+        let mut i = start;
         let skip_group = |i: &mut usize| -> bool {
             let mut depth = 0i32;
             loop {
@@ -1394,20 +1490,32 @@ impl<'a> Parser<'a> {
         let mut mode = ParamMode::Owned;
         let mut ty = None;
         if self.eat(TokenKind::Colon) {
-            mode = self.parse_param_mode();
-            ty = Some(self.parse_type());
+            let sendable;
+            (mode, sendable) = self.parse_param_mode_sendable();
+            let mut t = self.parse_type();
+            if sendable {
+                super::ty::mark_sendable(&mut t);
+            }
+            ty = Some(t);
         }
         Some(ClosureParam { name, mode, ty, span: lo.to(self.prev_span) })
     }
 
     /// `inout` / `borrowing` / `consuming` before a parameter type.
-    pub(crate) fn parse_param_mode(&mut self) -> ParamMode {
-        // `@escaping` / `@Sendable` change nothing here: every stored closure is boxed and `move`
+    /// Also says whether `@Sendable` was written before it (it belongs to the parameter's
+    /// function type: `f: @escaping @Sendable () -> Void`).
+    pub(crate) fn parse_param_mode_sendable(&mut self) -> (ParamMode, bool) {
+        // `@escaping` changes nothing here: every stored closure is boxed and `move`
         // (`@autoclosure` is recorded by the parameter parser)
+        let mut sendable = false;
         while self.at(&TokenKind::At) && (self.nth(1).is_contextual("escaping") || self.nth(1).is_contextual("Sendable") || self.nth(1).is_contextual("autoclosure")) {
             self.bump();
-            self.bump();
+            sendable |= self.bump().is_contextual("Sendable");
         }
+        (self.parse_param_mode_rest(), sendable)
+    }
+
+    fn parse_param_mode_rest(&mut self) -> ParamMode {
         if self.eat_kw(Keyword::Inout) {
             return ParamMode::Inout;
         }
@@ -1505,3 +1613,19 @@ pub const SWIFT_POUND_FORMS: &[&str] = &[
     "selector", "keyPath", "colorLiteral", "imageLiteral", "fileLiteral", "Preview", "externalMacro", "isolation",
     "sourceLocation", "expect", "require",
 ];
+
+/// `f(\.name)`: a key path written as a call's argument is the function SE-0249 makes of it,
+/// unless the parameter is a key path type (the lowering knows that). `print` takes `Any`: a
+/// key path there is a value.
+fn mark_key_path_args(callee: &Expr, args: &mut [Arg]) {
+    if matches!(&callee.kind, ExprKind::Ident(id, _) if matches!(id.name.as_str(), "print" | "debugPrint")) {
+        return;
+    }
+    for a in args {
+        if let ExprKind::Closure(c) = &mut a.value.kind
+            && let Some(kp) = &mut c.key_path
+        {
+            kp.call_arg = true;
+        }
+    }
+}

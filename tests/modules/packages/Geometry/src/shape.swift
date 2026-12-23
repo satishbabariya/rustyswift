@@ -41,6 +41,13 @@ public func describe(_ p: Point, precise: Bool = false) -> String { precise ? "p
 public func describe<T: Measurable>(_ m: T) -> String { "measurable \(m.measure())" }
 public func sum(_ xs: Int...) -> Int { xs.reduce(0, +) }
 public func sum(_ xs: Shape...) -> Int { xs.reduce(0) { $0 + $1.area } }
+// Public overloads by result type: named by their signatures and results.
+public func defaultUnit() -> String { "unit" }
+public func defaultUnit() -> Int { 1 }
+extension Point {
+    public func norm() -> Int { abs(x) + abs(y) }
+    public func norm() -> Double { Double(x * x + y * y).squareRoot() }
+}
 
 extension Shape {
     public func scaled(by k: Int) -> Shape {

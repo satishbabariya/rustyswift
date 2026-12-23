@@ -59,8 +59,8 @@ pub trait Collection {
             if i >= end {
                 return None;
             }
-            let e = self.ts_subscript(i.clone());
-            i = self.index__after(i.clone());
+            let e = self.ts_subscript(i);
+            i = self.index__after(i);
             Some(e)
         })
     }
@@ -81,14 +81,14 @@ pub trait Collection {
         let (mut i, end) = (self.startIndex(), self.endIndex());
         let mut out = Vec::new();
         while i < end {
-            out.push(i.clone());
+            out.push(i);
             i = self.index__after(i);
         }
         out
     }
     /// Swift `formIndex(after:)`.
     fn formIndex__after(&self, i: &mut Self::Index) {
-        *i = self.index__after(i.clone());
+        *i = self.index__after(*i);
     }
     /// Swift `index(_:offsetBy:)`. A negative offset needs a `BidirectionalCollection`.
     #[track_caller]
@@ -124,7 +124,7 @@ pub trait Collection {
     }
     /// Swift `distance(from:to:)`.
     fn distance__from_to(&self, from: Self::Index, to: Self::Index) -> i64 {
-        let (mut i, mut n) = (from.clone(), 0i64);
+        let (mut i, mut n) = (from, 0i64);
         if from <= to {
             while i < to {
                 i = self.index__after(i);
@@ -214,7 +214,7 @@ pub trait Collection {
     fn firstIndex__where<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Option<Self::Index> {
         let (mut i, end) = (self.startIndex(), self.endIndex());
         while i < end {
-            if f(self.ts_subscript(i.clone())) {
+            if f(self.ts_subscript(i)) {
                 return Some(i);
             }
             i = self.index__after(i);
@@ -281,7 +281,7 @@ pub trait Collection {
     /// Swift `reversed()`.
     fn reversed(&self) -> Vec<Self::Element> {
         let mut v: Vec<_> = self.ts_elems().collect();
-        v.reverse();
+        <[_]>::reverse(&mut v); // the slice method: `v.reverse()` finds the Swift-named one, this method's twin
         v
     }
     /// Swift `prefix(_:)`.
@@ -365,7 +365,7 @@ pub trait BidirectionalCollection: Collection {
     fn index__before(&self, i: Self::Index) -> Self::Index;
     /// Swift `formIndex(before:)`.
     fn formIndex__before(&self, i: &mut Self::Index) {
-        *i = self.index__before(i.clone());
+        *i = self.index__before(*i);
     }
     /// Swift `last`.
     fn ts_last(&self) -> Option<Self::Element> {
@@ -376,7 +376,7 @@ pub trait BidirectionalCollection: Collection {
         let (start, mut i) = (self.startIndex(), self.endIndex());
         while i > start {
             i = self.index__before(i);
-            if f(self.ts_subscript(i.clone())) {
+            if f(self.ts_subscript(i)) {
                 return Some(i);
             }
         }
@@ -401,9 +401,39 @@ pub trait MutableCollection: Collection {
     fn ts_subscript_set(&mut self, i: Self::Index, value: Self::Element);
     /// Swift `swapAt(_:_:)`.
     fn swapAt(&mut self, i: Self::Index, j: Self::Index) {
-        let (a, b) = (self.ts_subscript(i.clone()), self.ts_subscript(j.clone()));
+        let (a, b) = (self.ts_subscript(i), self.ts_subscript(j));
         self.ts_subscript_set(i, b);
         self.ts_subscript_set(j, a);
+    }
+    /// The elements, in order, written back to the collection's positions.
+    #[doc(hidden)]
+    fn ts_write_back(&mut self, xs: Vec<Self::Element>) {
+        let mut i = self.startIndex();
+        for x in xs {
+            self.ts_subscript_set(i, x);
+            i = self.index__after(i);
+        }
+    }
+    /// Swift `sort()`.
+    fn ts_sort(&mut self)
+    where
+        Self::Element: PartialOrd,
+    {
+        let xs = self.sorted();
+        self.ts_write_back(xs);
+    }
+    /// Swift `sort(by:)`.
+    fn sort__by<F: FnMut(&Self::Element, &Self::Element) -> bool>(&mut self, f: F) {
+        let xs = self.sorted__by(f);
+        self.ts_write_back(xs);
+    }
+    /// Swift `reverse()` (a `BidirectionalCollection`'s).
+    fn reverse(&mut self)
+    where
+        Self: BidirectionalCollection,
+    {
+        let xs = self.reversed();
+        self.ts_write_back(xs);
     }
 }
 
@@ -521,10 +551,187 @@ impl<C: Collection> Iterator for IndexingIterator<C> {
         if self.i >= self.end {
             return None;
         }
-        let e = self.c.ts_subscript(self.i.clone());
-        self.i = self.c.index__after(self.i.clone());
+        let e = self.c.ts_subscript(self.i);
+        self.i = self.c.index__after(self.i);
         Some(e)
     }
+}
+
+/// Swift `Slice<Base>`: what a range subscript of a program's own collection gives
+/// (`ring[a..<b]`) and a collection extension's `SubSequence`. It keeps the base's indices, as in
+/// Swift, so `slice.startIndex` is the position the range started at. The elements are copied
+/// when the slice is made (a Swift slice is a value too: changing the base later does not change it).
+pub struct Slice<C: Collection + ?Sized> {
+    idx: Vec<C::Index>,
+    elems: Vec<C::Element>,
+    end: C::Index,
+}
+
+impl<C: Collection + ?Sized> Clone for Slice<C> {
+    fn clone(&self) -> Self {
+        Slice { idx: self.idx.clone(), elems: self.elems.clone(), end: self.end }
+    }
+}
+
+impl<C: Collection + ?Sized> Slice<C> {
+    /// The positions `start..<end` of `c`.
+    #[track_caller]
+    pub fn new(c: &C, start: C::Index, end: C::Index) -> Self {
+        if start < c.startIndex() || end > c.endIndex() || end < start {
+            panic!("Fatal error: Range out of bounds");
+        }
+        let (mut idx, mut elems, mut i) = (vec![], vec![], start);
+        while i < end {
+            idx.push(i);
+            elems.push(c.ts_subscript(i));
+            i = c.index__after(i);
+        }
+        Slice { idx, elems, end }
+    }
+    /// `slice[r]`: the slice's positions in `r`, a slice of the same base (as in Swift, where a
+    /// `Slice`'s `SubSequence` is itself).
+    #[track_caller]
+    pub fn ts_sub<R: SliceBounds<C::Index>>(&self, r: R) -> Self {
+        let (start, end) = r.ts_slice_bounds(self);
+        let (a, b) = (self.pos(start), self.pos(end));
+        if b < a {
+            panic!("Fatal error: Range out of bounds");
+        }
+        Slice { idx: self.idx[a..b].to_vec(), elems: self.elems[a..b].to_vec(), end }
+    }
+    #[track_caller]
+    fn pos(&self, i: C::Index) -> usize {
+        match self.idx.binary_search_by(|x| x.partial_cmp(&i).unwrap_or(std::cmp::Ordering::Less)) {
+            Ok(p) => p,
+            Err(p) if i == self.end => p,
+            Err(_) => panic!("Fatal error: Index out of bounds"),
+        }
+    }
+}
+
+impl<C: Collection + ?Sized> Collection for Slice<C> {
+    type Element = C::Element;
+    type Index = C::Index;
+    fn startIndex(&self) -> C::Index {
+        self.idx.first().copied().unwrap_or(self.end)
+    }
+    fn endIndex(&self) -> C::Index {
+        self.end
+    }
+    #[track_caller]
+    fn index__after(&self, i: C::Index) -> C::Index {
+        let p = self.pos(i) + 1;
+        if p > self.idx.len() {
+            panic!("Fatal error: Can't advance past endIndex");
+        }
+        self.idx.get(p).copied().unwrap_or(self.end)
+    }
+    #[track_caller]
+    fn ts_subscript(&self, i: C::Index) -> C::Element {
+        match self.elems.get(self.pos(i)) {
+            Some(e) => e.clone(),
+            None => panic!("Fatal error: Index out of bounds"),
+        }
+    }
+    fn ts_elems(&self) -> impl Iterator<Item = C::Element> + '_ {
+        self.elems.iter().cloned()
+    }
+    fn ts_count(&self) -> i64 {
+        self.elems.len() as i64
+    }
+}
+
+impl<C: Collection + ?Sized> BidirectionalCollection for Slice<C> {
+    #[track_caller]
+    fn index__before(&self, i: C::Index) -> C::Index {
+        match self.pos(i).checked_sub(1) {
+            Some(p) => self.idx[p],
+            None => panic!("Fatal error: Can't move before startIndex"),
+        }
+    }
+}
+
+impl<C: Collection + ?Sized> RandomAccessCollection for Slice<C> {}
+
+impl<C: Collection + ?Sized> IntoIterator for Slice<C> {
+    type Item = C::Element;
+    type IntoIter = std::vec::IntoIter<C::Element>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.elems.into_iter()
+    }
+}
+
+impl<'a, C: Collection + ?Sized> IntoIterator for &'a Slice<C> {
+    type Item = C::Element;
+    type IntoIter = std::iter::Cloned<std::slice::Iter<'a, C::Element>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.elems.iter().cloned()
+    }
+}
+
+impl<C: Collection + ?Sized> crate::sequence::ToSwiftArray for Slice<C> {
+    type Element = C::Element;
+    fn ts_to_array(&self) -> Vec<C::Element> {
+        self.elems.clone()
+    }
+}
+
+impl<C: Collection + ?Sized> PartialEq for Slice<C>
+where
+    C::Element: PartialEq,
+{
+    fn eq(&self, other: &Self) -> bool {
+        self.elems == other.elems
+    }
+}
+
+impl<C: Collection + ?Sized> std::fmt::Debug for Slice<C>
+where
+    C::Element: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(&self.elems).finish()
+    }
+}
+
+/// The ranges a collection's range subscript takes: `a..<b`, `a...b`, `a...`, `..<b` and `...b`
+/// of its indices.
+pub trait SliceBounds<I> {
+    /// The half-open positions the range covers in `c`.
+    fn ts_slice_bounds<C: Collection<Index = I> + ?Sized>(self, c: &C) -> (I, I);
+}
+
+impl<I> SliceBounds<I> for std::ops::Range<I> {
+    fn ts_slice_bounds<C: Collection<Index = I> + ?Sized>(self, _: &C) -> (I, I) {
+        (self.start, self.end)
+    }
+}
+impl<I: Copy> SliceBounds<I> for std::ops::RangeInclusive<I> {
+    fn ts_slice_bounds<C: Collection<Index = I> + ?Sized>(self, c: &C) -> (I, I) {
+        (*self.start(), c.index__after(*self.end()))
+    }
+}
+impl<I> SliceBounds<I> for std::ops::RangeFrom<I> {
+    fn ts_slice_bounds<C: Collection<Index = I> + ?Sized>(self, c: &C) -> (I, I) {
+        (self.start, c.endIndex())
+    }
+}
+impl<I> SliceBounds<I> for std::ops::RangeTo<I> {
+    fn ts_slice_bounds<C: Collection<Index = I> + ?Sized>(self, c: &C) -> (I, I) {
+        (c.startIndex(), self.end)
+    }
+}
+impl<I> SliceBounds<I> for std::ops::RangeToInclusive<I> {
+    fn ts_slice_bounds<C: Collection<Index = I> + ?Sized>(self, c: &C) -> (I, I) {
+        (c.startIndex(), c.index__after(self.end))
+    }
+}
+
+/// `c[r]` with a range of `c`'s indices: a [`Slice`] of a collection.
+#[track_caller]
+pub fn ts_slice<C: Collection + ?Sized, R: SliceBounds<C::Index>>(c: &C, r: R) -> Slice<C> {
+    let (start, end) = r.ts_slice_bounds(c);
+    Slice::new(c, start, end)
 }
 
 /// Swift `IndexingIterator<C>` as a type, which is what `makeIterator()` returns for an Array, a
@@ -906,6 +1113,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::reversed_empty_ranges)] // the empty range is the point
     fn indices_and_searches() {
         let v = vec![3, 1, 3];
         assert_eq!(Collection::indices(&v), vec![0, 1, 2]);
@@ -916,4 +1124,14 @@ mod tests {
         let it: Vec<i64> = IndexingIterator::new(vec![1, 2]).collect();
         assert_eq!(it, vec![1, 2]);
     }
+}
+
+/// Swift `String(c)` of a collection of `Character`s that is not a Rust sequence (an opaque
+/// `some Collection<Character>`, which may be a `String`): its characters, joined.
+pub fn ts_string_of_chars<C: Collection<Element = crate::character::Character> + ?Sized>(c: &C) -> String {
+    let mut s = String::new();
+    for ch in c.ts_elems() {
+        s.push_str(ch.as_str());
+    }
+    s
 }

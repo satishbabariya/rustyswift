@@ -1,0 +1,5 @@
+# A library with main-actor-isolated declarations: its clients are checked against them
+# (`lower/isolation.rs`), as with their own.
+[package]
+name = "Studio"
+type = "lib"

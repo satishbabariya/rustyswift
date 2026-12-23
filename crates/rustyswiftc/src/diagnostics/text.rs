@@ -9,6 +9,19 @@
 /// Rewrite a whole diagnostic message: code spans (`` `…` ``) get [`rewrite_code`],
 /// then Rust-specific prose is rephrased.
 pub fn rewrite_message(msg: &str) -> String {
+    // "the trait `P` is not implemented for `T`\n  but trait `Q` is implemented for it": each line
+    if let Some((first, more)) = msg.split_once('\n')
+        && first.starts_with("the trait `")
+        && first.contains("` is not implemented for ")
+        // (an operator's two lines are said together, `rewrite_operator_traits`)
+        && !first.contains("`__TsOp_")
+    {
+        let more = match more.trim_start().strip_prefix("but trait `").and_then(|r| r.strip_suffix("` is implemented for it")) {
+            Some(q) => format!("but it conforms to protocol `{q}`"),
+            None => more.to_string(),
+        };
+        return format!("{}\n{}", rewrite_message(first), rewrite_message(&more));
+    }
     // "cannot find macro `nosuch` in this scope": called as `#nosuch(…)` (#427)
     if let Some(rest) = msg.strip_prefix("cannot find macro `")
         && let Some((name, tail)) = rest.split_once('`')
@@ -67,7 +80,130 @@ pub fn rewrite_message(msg: &str) -> String {
         }
     }
     out.push_str(rest);
-    rewrite_prose(&out)
+    rewrite_conformance(&rewrite_extension_traits(&rewrite_operator_traits(&rewrite_prose(&out))))
+}
+
+/// A conformance's errors in Swift's words, once operator traits were named
+/// (`rewrite_operator_traits`): "conflicting implementations of trait `P` for type `T`" (E0119)
+/// is "redundant conformance of `T` to protocol `P`"; "cannot find trait `P` in this scope"
+/// (E0405) is Swift's "cannot find type `P` in scope".
+fn rewrite_conformance(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix("conflicting implementations of trait `")
+        && let Some((p, rest)) = rest.split_once('`')
+        && let Some(t) = rest.strip_prefix(" for type `").and_then(|r| r.strip_suffix('`'))
+    {
+        return format!("redundant conformance of `{t}` to protocol `{p}`");
+    }
+    if let Some(t) = s.strip_prefix("conflicting implementation for `").and_then(|r| r.strip_suffix('`')) {
+        return format!("redundant conformance of `{t}`");
+    }
+    if let Some(rest) = s.strip_prefix("cannot find trait `")
+        && let Some(p) = rest.strip_suffix("` in this scope")
+    {
+        return format!("cannot find type `{p}` in scope");
+    }
+    if s == "type in trait" {
+        return "the type the protocol requires".to_string();
+    }
+    s.to_string()
+}
+
+/// An extension's members are a trait `__Ext_String_1` (`__CoreExt_Array_3` in the core
+/// library): "candidate #1 is defined in an impl of the trait `__Ext_String_1` for the type
+/// `String`" is "candidate #1 is defined in an extension of `String`".
+fn rewrite_extension_traits(s: &str) -> String {
+    const MARK: &str = " is defined in an impl of the trait `";
+    let Some(at) = s.find(MARK) else { return s.to_string() };
+    let rest = &s[at + MARK.len()..];
+    let Some((tr, rest)) = rest.split_once('`') else { return s.to_string() };
+    let Some(ty) = rest.strip_prefix(" for the type `").and_then(|r| r.split('`').next()) else { return s.to_string() };
+    let tail = &rest[" for the type `".len() + ty.len() + 1..];
+    // (a protocol's: "is declared in the conformance of `Sq` to protocol `Shape`")
+    if !(tr.starts_with("__Ext_") || tr.starts_with("__CoreExt_")) {
+        return format!("{} is declared in the conformance of `{ty}` to protocol `{tr}`{tail}", &s[..at]);
+    }
+    format!("{} is defined in an extension of `{ty}`{tail}", &s[..at])
+}
+
+/// The operator a runtime operator trait's method stands for: `add` → `+`, `add_assign` → `+=`
+/// (`lower/item.rs`, `operator_trait`).
+fn operator_of_method(m: &str) -> Option<String> {
+    let (base, assign) = match m.strip_suffix("_assign") {
+        Some(b) => (b, true),
+        None => (m, false),
+    };
+    let op = match base {
+        "add" => "+",
+        "sub" | "neg" => "-",
+        "mul" => "*",
+        "div" => "/",
+        "rem" => "%",
+        "bitand" => "&",
+        "bitor" => "|",
+        "bitxor" => "^",
+        "shl" => "<<",
+        "shr" => ">>",
+        "not" => "!",
+        "eq" => "==",
+        "lt" | "partial_cmp" => "<",
+        _ => return None,
+    };
+    Some(if assign { format!("{op}=") } else { op.to_string() })
+}
+
+/// A class operator is a crate-local trait `__TsOp_add` (`lower/class.rs`): rustc's
+/// "type `A` does not conform to protocol `__TsOp_add<B>`" is Swift's "binary operator '+'
+/// cannot be applied to operands of type 'A' and 'B'".
+fn rewrite_operator_traits(s: &str) -> String {
+    const MARK: &str = "`__TsOp_";
+    let Some(at) = s.find(MARK) else { return s.to_string() };
+    let rest = &s[at + MARK.len()..];
+    let Some(close) = rest.find('`') else { return s.to_string() };
+    let inner = &rest[..close];
+    let (method, arg) = match inner.split_once('<') {
+        Some((m, a)) => (m, a.strip_suffix('>').unwrap_or(a)),
+        None => (inner, "_"),
+    };
+    let Some(op) = operator_of_method(method) else { return s.to_string() };
+    let tail = rewrite_operator_traits(&rest[close + 1..]);
+    let head = &s[..at];
+    // "type `A` does not conform to protocol `__TsOp_add<B>`"
+    if let Some(h) = head.strip_suffix(" does not conform to protocol ")
+        && let Some(t) = h.rfind("type `")
+        && let Some(lhs) = h[t + 6..].strip_suffix('`')
+    {
+        let what = if arg == "_" || arg.is_empty() {
+            format!("an operand of type `{lhs}`")
+        } else {
+            format!("operands of type `{lhs}` and `{arg}`")
+        };
+        let kind = if op.ends_with('=') && !matches!(op.as_str(), "==" | "<=" | ">=") { "operator" } else { "binary operator" };
+        return format!("{}{kind} `{op}` cannot be applied to {what}{tail}", &h[..t]);
+    }
+    // "conflicting implementations of trait `__TsOp_add_assign<Money>` for type `Money`"
+    if let Some(h) = head.strip_suffix("conflicting implementations of trait ") {
+        return format!("{h}invalid redeclaration of operator `{op}`{tail}");
+    }
+    format!("{head}operator `{op}`{tail}")
+}
+
+/// Text that still names something the lowering generated: a runtime path
+/// (`rustyswift_rt::Character`), an extension or operator trait (`__CoreExt_Array_92`,
+/// `__TsOp_add`) or a generated local (`__p6`). Notes and suggestions that do are Rust
+/// detail; an error says it in Swift terms instead.
+pub fn has_generated_name(s: &str) -> bool {
+    if s.contains("rustyswift_rt::") || s.contains("rustyswift_core::") {
+        return true;
+    }
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    // (a name the diagnostics demangle, `ts_count` or `__dollar0`, reads as its source name)
+    s.split(|c: char| !is_ident(c)).any(|w| {
+        let generated = w.strip_prefix("__").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphanumeric())) || w.strip_prefix("ts_").is_some_and(|r| !r.is_empty());
+        generated && {
+            let d = demangle(w);
+            d.starts_with("__") || d.starts_with("ts_")
+        }
+    })
 }
 
 /// The two types of "expected `A`, found `B`".
@@ -101,11 +237,44 @@ fn rewrite_prose(s: &str) -> String {
         ("required by a bound introduced by this call", "required by this call"),
         ("private field", "inaccessible property"),
         ("this trait has no implementations, consider adding one", "no type conforms to this protocol yet"),
+        // a conformance's requirements (E0046, E0053, E0119, E0404, E0405): protocols, not traits
+        ("not all trait items implemented, missing: ", "type does not conform to protocol: missing "),
+        ("` from trait", "` is required by the protocol"),
+        (" in implementation", " in the conformance"),
+        ("has an incompatible type for trait", "does not match the protocol's requirement"),
+        ("change the output type to match the trait", "change the result type to match the protocol's requirement"),
+        ("change the parameter type to match the trait", "change the parameter type to match the protocol's requirement"),
+        ("change the self-receiver type to match the trait", "match the protocol's requirement (`mutating` or not)"),
+        ("first implementation here", "conformance declared here"),
+        ("expected a type, found a trait", "expected a type, found a protocol"),
+        ("expected trait, found ", "expected a protocol, found "),
+        ("not a trait", "not a protocol"),
+        ("must be defined only once in the value namespace of this trait", "must be declared only once in this protocol"),
+        ("must be defined only once in the type namespace of this trait", "must be declared only once in this protocol"),
+        ("the following trait bounds were not satisfied:", "the following protocol requirements are not met:"),
+        ("but its trait bounds were not satisfied", "but its protocol requirements are not met"),
+        ("a trait with a similar name exists", "a protocol with a similar name exists"),
+        ("similarly named trait `", "similarly named protocol `"),
+        // E0599's notes on a member that only a protocol declares
+        ("the following trait defines an item ", "the following protocol declares "),
+        ("the following traits define an item ", "the following protocols declare "),
+        (", perhaps you need to implement it:", "; perhaps the type should conform to it:"),
+        (", perhaps you need to implement one of them:", "; perhaps the type should conform to one of them:"),
+        (", perhaps you need to restrict type parameter `", "; perhaps constrain generic parameter `"),
+        ("consider further restricting type parameter `", "consider adding a requirement to generic parameter `"),
+        ("` with unstable trait `", "` for protocol `"),
+        ("` with trait `", "` for protocol `"),
+        ("the type in the corresponding trait method signature", "the type in the protocol requirement's signature"),
+        ("` to implement `", "` to conform to `"),
         // class references are `Rc`s (docs/book/reference/classes.md)
         ("the type `Rc` does not implement `Copyable`", "a class reference is not `Copyable`: assigning or passing it moves it"),
         ("this move could be avoided by cloning the original `Rc`, which is inexpensive", "use `copy` to share the object"),
         ("consider using `Rc.clone`", "`copy` makes a second reference to the same object"),
         ("clone the value to increment its reference count", "share the object with `copy`"),
+        // a `Sendable` class and a `@Sendable` closure are `Arc`s
+        ("the type `Arc` does not implement `Copyable`", "a class reference is not `Copyable`: assigning or passing it moves it"),
+        ("this move could be avoided by cloning the original `Arc`, which is inexpensive", "use `copy` to share the object"),
+        ("consider using `Arc.clone`", "`copy` makes a second reference to the same object"),
     ];
     for (from, to) in REPLACE {
         if s.contains(from) {
@@ -192,12 +361,50 @@ fn rewrite_prose(s: &str) -> String {
     {
         return format!("type `{ty}` does not conform to protocol `{proto}`");
     }
-    // "the trait `P` is not implemented for `T`" → "`T` does not conform to `P`"
+    // "the trait bound `T: P` is not satisfied in `W`" (an auto trait through a field)
+    if let Some(rest) = s.strip_prefix("the trait bound `")
+        && let Some((bound, within)) = rest.split_once("` is not satisfied in `")
+        && let Some((ty, proto)) = bound.split_once(": ")
+    {
+        return format!("type `{ty}` does not conform to protocol `{proto}` (within `{}`)", within.trim_end_matches('`'));
+    }
+    // "trait bound `T: P` was not satisfied" (a note under an unmet member requirement)
+    if let Some(bound) = s.strip_prefix("trait bound `").and_then(|r| r.strip_suffix("` was not satisfied")) {
+        return format!("requirement `{bound}` is not met");
+    }
+    // "the trait `P` is not implemented for `T`" → "`T` does not conform to `P`" (also for a
+    // closure, and "within `W`, …")
+    let (within, rest) = match s.strip_prefix("within `").and_then(|r| r.split_once("`, ")) {
+        Some((w, rest)) => (Some(w), rest),
+        None => (None, s.as_str()),
+    };
+    if let Some(rest) = rest.strip_prefix("the trait `")
+        && let Some((proto, rest)) = rest.split_once("` is not implemented for ")
+        && let Some(ty) = rest.strip_prefix("closure `").or_else(|| rest.strip_prefix('`')).and_then(|t| t.strip_suffix('`'))
+    {
+        let what = if rest.starts_with("closure ") { "the closure" } else { "type" };
+        let what = if what == "type" { format!("type `{ty}`") } else { what.to_string() };
+        // (a function type is no protocol: `(Character) -> Void`)
+        let does = if proto.contains("->") { format!("is not of type `{proto}`") } else { format!("does not conform to protocol `{proto}`") };
+        return match within {
+            Some(w) => format!("within `{w}`, {what} {does}"),
+            None => format!("{what} {does}"),
+        };
+    }
+    // "the trait `P` is implemented for `T`" (a help listing the conforming types)
     if let Some(rest) = s.strip_prefix("the trait `")
-        && let Some((proto, rest)) = rest.split_once("` is not implemented for `")
+        && let Some((proto, rest)) = rest.split_once("` is implemented for `")
         && let Some(ty) = rest.strip_suffix('`')
     {
-        return format!("type `{ty}` does not conform to protocol `{proto}`");
+        return format!("type `{ty}` conforms to protocol `{proto}`");
+    }
+    // "the trait `P` is not dyn compatible" (E0038)
+    if let Some(proto) = s.strip_prefix("the trait `").and_then(|r| r.strip_suffix("` is not dyn compatible")) {
+        return format!("protocol `{proto}` cannot be used as a type (`any {proto}`) here");
+    }
+    // "the candidate is defined in the trait `P`"
+    if let Some(proto) = s.strip_prefix("the candidate is defined in the trait `").and_then(|r| r.strip_suffix('`')) {
+        return format!("the candidate is declared in protocol `{proto}`");
     }
     s = drop_kind_words(&s);
     s
@@ -725,7 +932,7 @@ fn print_list(v: &[Ty]) -> String {
 fn needs_parens_for_postfix(t: &Ty) -> bool {
     match t {
         Ty::Func { .. } | Ty::Ref { .. } | Ty::Impl(_) | Ty::Dyn(_) => true,
-        Ty::Path { segs, args } if segs.last().map(String::as_str).is_some_and(|s| s == "Box" || s == "Rc") => args.first().is_some_and(needs_parens_for_postfix),
+        Ty::Path { segs, args } if segs.last().map(String::as_str).is_some_and(|s| s == "Box" || s == "Rc" || s == "Arc") => args.first().is_some_and(needs_parens_for_postfix),
         _ => false,
     }
 }
@@ -733,7 +940,7 @@ fn needs_parens_for_postfix(t: &Ty) -> bool {
 fn is_marker_bound(t: &Ty) -> bool {
     match t {
         Ty::Lifetime => true,
-        Ty::Path { segs, .. } => matches!(segs.last().map(String::as_str), Some("Send" | "Sync" | "Sized" | "Unpin")),
+        Ty::Path { segs, .. } => matches!(segs.last().map(String::as_str), Some("Send" | "Sync" | "SwiftSendable" | "Sized" | "Unpin")),
         _ => false,
     }
 }
@@ -838,16 +1045,16 @@ fn print_path_at(segs: &[String], args: &[Ty], depth: usize) -> String {
             }
             ("HashMap", [k, v]) => return format!("[{}: {}]", print_ty(k), print_ty(v)),
             ("HashSet", [t]) => return format!("Set<{}>", print_ty(t)),
-            ("Box" | "Rc", [d @ Ty::Dyn(_)]) => return print_ty(d),
+            ("Box" | "Rc" | "Arc", [d @ Ty::Dyn(_)]) => return print_ty(d),
             // `Box<(dyn Error + 'static)>` (#317)
-            ("Box" | "Rc", [Ty::Paren(d)]) if matches!(**d, Ty::Dyn(_)) => return print_ty(d),
-            // a class type `C` is `Rc<C>` (docs/design/classes.md)
-            ("Rc", [t]) => return print_ty(t),
-            ("Field" | "Unowned", [t]) => return print_ty(t),
+            ("Box" | "Rc" | "Arc", [Ty::Paren(d)]) if matches!(**d, Ty::Dyn(_)) => return print_ty(d),
+            // a class type `C` is `Rc<C>` (docs/design/classes.md), a `Sendable` class `Arc<C>`
+            ("Rc" | "Arc", [t]) => return print_ty(t),
+            ("Field" | "Unowned", [t]) | ("Unowned", [t, _]) => return print_ty(t),
             // the runtime's wrappers of a value passed as a sequence (#359, #384)
             ("ClassSeq" | "ClassIter", [t]) => return print_ty(t),
             ("StrSeq", []) => return "String".into(),
-            ("WeakRef", [t]) => {
+            ("WeakRef", [t] | [t, _]) => {
                 let inner = print_ty(t);
                 return if needs_parens_for_postfix(t) || matches!(t, Ty::Dyn(_)) { format!("({inner})?") } else { format!("{inner}?") };
             }
@@ -935,6 +1142,34 @@ pub fn demangle(id: &str) -> String {
     {
         return format!("{}.{}", demangle(class), demangle(member));
     }
+    // `__op_lt_gt`, `__opp_plus_slash_minus`: a custom operator's function is the operator
+    if id.starts_with("__op")
+        && let Some((op, _)) = rustyswift_syntax::token::operator_of_fn_name(id)
+    {
+        return op;
+    }
+    // `__ts_s_named`: the glue of a protocol's static requirement (`lower/exist_meta.rs`);
+    // `__ts_rc_init__slow`, `__ts_obj_make`, `__ts_any_m`: a `Self`-returning requirement's
+    // forms (`lower/self_reqs.rs`); `__ts_set_ref_balance`: a settable property's setter
+    for prefix in ["__ts_s_", "__ts_rc_", "__ts_arc_", "__ts_obj_", "__ts_any_", "__ts_set_ref_"] {
+        if let Some(m) = id.strip_prefix(prefix)
+            && !m.is_empty()
+        {
+            return demangle(m);
+        }
+    }
+    // `__TsClone_Named`: the copy helper of a protocol's existential (`lower/self_reqs.rs`)
+    if let Some(p) = id.strip_prefix("__TsClone_")
+        && !p.is_empty()
+    {
+        return demangle(p);
+    }
+    // `__TsMeta_Shape`: the metatype of an existential (`any Shape.Type`)
+    if let Some(p) = id.strip_prefix("__TsMeta_")
+        && !p.is_empty()
+    {
+        return format!("{}.Type", demangle(p));
+    }
     if let Some(n) = id.strip_prefix("__dollar")
         && !n.is_empty()
         && n.bytes().all(|b| b.is_ascii_digit())
@@ -952,6 +1187,13 @@ pub fn demangle(id: &str) -> String {
         && !member.is_empty()
     {
         return demangle(member);
+    }
+    // `ts_rethrows_sorted__by`, `ts_rethrows_string_split__whereSeparator`: the throwing twin
+    // of a `rethrows` algorithm (`stdlib/Rethrows.swift`) is the algorithm
+    if let Some(rest) = id.strip_prefix("ts_rethrows_")
+        && !rest.is_empty()
+    {
+        return demangle(rest.strip_prefix("string_").unwrap_or(rest));
     }
     if let Some(rest) = id.strip_prefix("ts_")
         && !rest.is_empty()
@@ -990,6 +1232,54 @@ mod tests {
     #[track_caller]
     fn code(from: &str, to: &str) {
         assert_eq!(rewrite_code(from), to, "rewriting `{from}`");
+    }
+
+    #[test]
+    fn generated_names() {
+        assert_eq!(demangle("__op_lt_gt"), "<>");
+        assert_eq!(demangle("__opp_plus_slash_minus"), "+/-");
+        assert_eq!(demangle("__ts_s_named"), "named");
+        assert_eq!(demangle("__ts_rc_init__slow"), "init(slow:)");
+        assert_eq!(demangle("__ts_set_ref_balance"), "balance");
+        assert_eq!(demangle("__TsMeta_Shape"), "Shape.Type");
+        assert_eq!(demangle("__TsClone_Named"), "Named");
+        assert_eq!(
+            rewrite_message("the trait bound `Hub: __TsOp_add<Money>` is not satisfied"),
+            "binary operator `+` cannot be applied to operands of type `Hub` and `Money`"
+        );
+        assert_eq!(
+            rewrite_message("conflicting implementations of trait `__TsOp_add_assign<Money>` for type `Money`"),
+            "invalid redeclaration of operator `+=` for type `Money`"
+        );
+        assert_eq!(
+            rewrite_message("candidate #1 is defined in an impl of the trait `__Ext_String_1` for the type `String`"),
+            "candidate #1 is defined in an extension of `String`"
+        );
+        assert!(has_generated_name("std::convert::From<&rustyswift_rt::Character>"));
+        assert!(has_generated_name("which is required by `Bool: __CoreExt_Array_92<_, _>`"));
+        assert!(has_generated_name("consider returning the local binding `__p6`"));
+        assert!(!has_generated_name("there is a method `ts_count` with a similar name"));
+        assert!(!has_generated_name("use `$0` (`__dollar0`)"));
+    }
+
+    #[test]
+    fn protocol_notes() {
+        assert_eq!(rewrite_message("trait bound `Box: Shape` was not satisfied"), "requirement `Box: Shape` is not met");
+        assert_eq!(rewrite_message("the trait `Hashable` is implemented for `Point`"), "type `Point` conforms to protocol `Hashable`");
+        assert_eq!(rewrite_message("the trait `Shape` is not dyn compatible"), "protocol `Shape` cannot be used as a type (`any Shape`) here");
+        assert_eq!(rewrite_message("candidate #1 is defined in an impl of the trait `Shape` for the type `Sq`"), "candidate #1 is declared in the conformance of `Sq` to protocol `Shape`");
+        assert_eq!(
+            rewrite_message("the following trait defines an item `area`, perhaps you need to implement it:"),
+            "the following protocol declares `area`; perhaps the type should conform to it:"
+        );
+    }
+
+    #[test]
+    fn conformances() {
+        assert_eq!(rewrite_message("conflicting implementations of trait `Shape` for type `Circle`"), "redundant conformance of `Circle` to protocol `Shape`");
+        assert_eq!(rewrite_message("cannot find trait `Shap` in this scope"), "cannot find type `Shap` in scope");
+        assert_eq!(rewrite_message("method `area` has an incompatible type for trait"), "method `area` does not match the protocol's requirement");
+        assert_eq!(rewrite_message("`area` from trait"), "`area` is required by the protocol");
     }
 
     #[test]
@@ -1109,6 +1399,8 @@ mod tests {
         assert_eq!(rewrite_message("field `tag` of struct `Point` is private"), "property `tag` of `Point` is inaccessible due to its protection level");
         assert_eq!(rewrite_message("function `secret` exists but is inaccessible"), "`secret` exists but is inaccessible due to its protection level");
         code("ts_count", "count");
+        code("ts_rethrows_sorted__by", "sorted(by:)");
+        code("ts_rethrows_string_split__whereSeparator", "split(whereSeparator:)");
         code("xs.ts_count()", "xs.count()");
         code("ts_removeFirst_1", "removeFirst");
         code("ts_ext__Pet__intro", "intro");
@@ -1155,6 +1447,10 @@ mod tests {
         assert_eq!(rewrite_message("no method named `ts_foo` found for struct `Vec<i64>` in the current scope"), "no method named `foo` found for type `[Int]` in the current scope");
         assert_eq!(rewrite_message("the trait `std::fmt::Display` is not implemented for `P`"), "type `P` does not conform to protocol `CustomStringConvertible`");
         assert_eq!(
+            rewrite_message("the trait `PartialEq<i64>` is not implemented for `Day`\n      but trait `PartialEq<Day>` is implemented for it"),
+            "type `Day` does not conform to protocol `PartialEq<Int>`\nbut it conforms to protocol `PartialEq<Day>`"
+        );
+        assert_eq!(
             rewrite_message("consider changing this parameter type in function `sum` to borrow instead if owning the value isn't necessary"),
             "if function `sum` only reads it, consider declaring this parameter `borrowing`"
         );
@@ -1170,7 +1466,7 @@ mod tests {
         assert_eq!(rewrite_message("the trait bound `std::rc::Rc<Pl>: std::cmp::Eq` is not satisfied"), "type `Pl` does not conform to protocol `Hashable`");
         assert_eq!(rewrite_message("the trait bound `Eq: std::cmp::Eq` is not satisfied"), "type `Eq` does not conform to protocol `Hashable`");
         assert_eq!(rewrite_message("the trait `std::cmp::Eq` is not implemented for `Eq`"), "type `Eq` does not conform to protocol `Hashable`");
-        assert_eq!(rewrite_message("required for `crate::fx::HashSet<std::rc::Rc<Eq>>` to implement `std::convert::From<[std::rc::Rc<Eq>; 1]>`"), "required for `Set<Eq>` to implement `From<[Eq]>`");
+        assert_eq!(rewrite_message("required for `crate::fx::HashSet<std::rc::Rc<Eq>>` to implement `std::convert::From<[std::rc::Rc<Eq>; 1]>`"), "required for `Set<Eq>` to conform to `From<[Eq]>`");
         assert_eq!(rewrite_message("an implementation of `PartialEq` might be missing for `P`"), "`P` might need to conform to `Equatable`");
     }
 

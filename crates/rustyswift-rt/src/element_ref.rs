@@ -68,7 +68,7 @@ mod tests {
 
     #[test]
     fn borrowing_forms_visit_in_order_and_copy_only_results() {
-        let xs = vec!["a".to_string(), "bb".into(), "ccc".into()];
+        let xs = ["a".to_string(), "bb".into(), "ccc".into()];
         let mut seen = Vec::new();
         let kept = xs.ts_filter_ref(|s| {
             seen.push(s.len());

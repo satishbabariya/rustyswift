@@ -5,9 +5,14 @@
 //! the client goes through [`Out`], so other threads can send notifications too.
 
 mod check;
+mod complete;
+mod format;
 pub mod json;
 mod nav;
+mod refs;
 pub mod rpc;
+mod semtok;
+mod stdapi;
 mod symbols;
 pub mod text;
 
@@ -25,6 +30,7 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const SERVER_NOT_INITIALIZED: i64 = -32002;
+const REQUEST_FAILED: i64 = -32803;
 
 /// The writing half of the connection, shared by every thread that sends.
 #[derive(Clone)]
@@ -82,12 +88,25 @@ struct Server {
     checker: Option<check::Checker>,
     /// what the last checks found, for definition and hover
     facts: Arc<Mutex<nav::FactsDb>>,
+    /// the workspace's folders, for `workspace/symbol`
+    roots: Vec<std::path::PathBuf>,
+    /// outlines of files on disk for `workspace/symbol`, by modification time
+    outlines: HashMap<std::path::PathBuf, (std::time::SystemTime, Vec<WsSymbol>)>,
+}
+
+/// A declaration for `workspace/symbol`: name, kind, its name's range, the enclosing type.
+#[derive(Clone)]
+struct WsSymbol {
+    name: String,
+    kind: u32,
+    range: Json,
+    container: String,
 }
 
 /// Run the server until `exit` or end of input. Exit status 0 after `shutdown`, 1 otherwise.
 pub fn run() -> ExitCode {
     let mut input = BufReader::new(io::stdin().lock());
-    let mut server = Server { out: Out::new(io::stdout()), phase: Phase::Uninitialized, enc: Encoding::Utf16, docs: HashMap::new(), checker: None, facts: Arc::default() };
+    let mut server = Server { out: Out::new(io::stdout()), phase: Phase::Uninitialized, enc: Encoding::Utf16, docs: HashMap::new(), checker: None, facts: Arc::default(), roots: vec![], outlines: HashMap::new() };
     loop {
         let body = match rpc::read_message(&mut input) {
             Ok(Some(b)) => b,
@@ -185,6 +204,65 @@ impl Server {
                     None => self.out.respond(id, Json::Null),
                 }
             }
+            "textDocument/completion" | "textDocument/signatureHelp" | "textDocument/references" | "textDocument/prepareRename" | "textDocument/rename" => {
+                let uri = params.at(&["textDocument", "uri"]).as_str();
+                let pos = params.get("position");
+                let (Some(uri), Some(line), Some(ch)) = (uri, pos.get("line").as_i64(), pos.get("character").as_i64()) else {
+                    return self.out.error(id, INVALID_PARAMS, "missing textDocument.uri or position");
+                };
+                let (line, ch) = (line as u32, ch as u32);
+                let r = match method {
+                    "textDocument/completion" => self.completion(uri, line, ch),
+                    "textDocument/signatureHelp" => self.signature_help(uri, line, ch),
+                    "textDocument/references" => {
+                        let decl = params.at(&["context", "includeDeclaration"]).as_bool().unwrap_or(true);
+                        self.references(uri, line, ch, decl)
+                    }
+                    "textDocument/prepareRename" => self.prepare_rename(uri, line, ch),
+                    _ => {
+                        let new_name = params.get("newName").as_str().unwrap_or("");
+                        if !refs::valid_name(new_name) {
+                            return self.out.error(id, INVALID_PARAMS, &format!("`{new_name}` is not a valid name"));
+                        }
+                        match self.prepare_rename(uri, line, ch) {
+                            Some(_) => self.rename(uri, line, ch, new_name),
+                            None => return self.out.error(id, REQUEST_FAILED, "this name cannot be renamed: it is not declared in this package"),
+                        }
+                    }
+                };
+                self.out.respond(id, r.unwrap_or(Json::Null));
+            }
+            "textDocument/formatting" => {
+                let Some(uri) = params.at(&["textDocument", "uri"]).as_str() else {
+                    return self.out.error(id, INVALID_PARAMS, "missing textDocument.uri");
+                };
+                let opts = params.get("options");
+                let tab = opts.get("tabSize").as_i64().unwrap_or(4).clamp(1, 16) as usize;
+                let unit = if opts.get("insertSpaces").as_bool().unwrap_or(true) { " ".repeat(tab) } else { "\t".to_string() };
+                let r = self.text_of(uri).map(|text| {
+                    let ix = text::LineIndex::new(&text);
+                    Json::Arr(format::format(&text, &unit).into_iter().map(|(lo, hi, t)| Json::obj([("range", ix.range(lo, hi, self.enc)), ("newText", Json::str(t))])).collect())
+                });
+                self.out.respond(id, r.unwrap_or(Json::Null));
+            }
+            "textDocument/semanticTokens/full" => {
+                let Some(uri) = params.at(&["textDocument", "uri"]).as_str() else {
+                    return self.out.error(id, INVALID_PARAMS, "missing textDocument.uri");
+                };
+                let r = match (self.text_of(uri), text::uri_to_path(uri)) {
+                    (Some(text), Some(path)) => {
+                        let path = path.canonicalize().unwrap_or(path);
+                        Some(semtok::tokens(&text, &self.module(&path), self.enc))
+                    }
+                    _ => None,
+                };
+                self.out.respond(id, r.unwrap_or(Json::Null));
+            }
+            "workspace/symbol" => {
+                let query = params.get("query").as_str().unwrap_or("").to_string();
+                let r = self.workspace_symbols(&query);
+                self.out.respond(id, r);
+            }
             "textDocument/definition" | "textDocument/hover" => {
                 let uri = params.at(&["textDocument", "uri"]).as_str();
                 let pos = params.get("position");
@@ -202,6 +280,14 @@ impl Server {
 
     fn initialize(&mut self, params: &Json) -> Json {
         let offered = params.at(&["capabilities", "general", "positionEncodings"]).as_arr();
+        let folders = params.get("workspaceFolders").as_arr().iter().filter_map(|f| f.get("uri").as_str()).filter_map(text::uri_to_path).collect::<Vec<_>>();
+        self.roots = if !folders.is_empty() {
+            folders
+        } else if let Some(root) = params.get("rootUri").as_str().and_then(text::uri_to_path) {
+            vec![root]
+        } else {
+            std::env::current_dir().into_iter().collect()
+        };
         self.enc = if offered.iter().any(|e| e.as_str() == Some("utf-8")) { Encoding::Utf8 } else { Encoding::Utf16 };
         let enc = match self.enc {
             Encoding::Utf8 => "utf-8",
@@ -218,6 +304,13 @@ impl Server {
             ("documentSymbolProvider", Json::Bool(true)),
             ("definitionProvider", Json::Bool(true)),
             ("hoverProvider", Json::Bool(true)),
+            ("completionProvider", Json::obj([("triggerCharacters", Json::Arr(vec![Json::str(".")]))])),
+            ("signatureHelpProvider", Json::obj([("triggerCharacters", Json::Arr(vec![Json::str("("), Json::str(",")]))])),
+            ("referencesProvider", Json::Bool(true)),
+            ("renameProvider", Json::obj([("prepareProvider", Json::Bool(true))])),
+            ("workspaceSymbolProvider", Json::Bool(true)),
+            ("documentFormattingProvider", Json::Bool(true)),
+            ("semanticTokensProvider", Json::obj([("legend", semtok::legend()), ("full", Json::Bool(true))])),
         ]);
         let info = Json::obj([("name", Json::str("rustyswift")), ("version", Json::str(crate::VERSION))]);
         Json::obj([("capabilities", caps), ("serverInfo", info)])
@@ -308,6 +401,134 @@ impl Server {
         Some(nav::hover_json(&text, lo, hi, &decl, self.enc))
     }
 
+    fn completion(&self, uri: &str, line: u32, ch: u32) -> Option<Json> {
+        let (path, text, off) = self.position(uri, line, ch)?;
+        let module = self.module(&path);
+        let db = self.facts.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = complete::Ctx::new(&path, &text, off, &module, db.get(&path));
+        Some(complete::complete(&ctx))
+    }
+
+    fn signature_help(&self, uri: &str, line: u32, ch: u32) -> Option<Json> {
+        let (path, text, off) = self.position(uri, line, ch)?;
+        let module = self.module(&path);
+        let db = self.facts.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = complete::Ctx::new(&path, &text, off, &module, db.get(&path));
+        complete::signature_help(&ctx)
+    }
+
+    /// The declaration named at a position, and the name's range: (definition, lo, hi, name).
+    fn rename_target(&self, uri: &str, line: u32, ch: u32) -> Option<(nav::Loc, std::path::PathBuf, String, usize, usize, String)> {
+        let (path, text, off) = self.position(uri, line, ch)?;
+        let (lo, hi, name) = nav::ident_at(&text, off)?;
+        if rustyswift_syntax::token::Keyword::from_text(name).is_some() {
+            return None;
+        }
+        let name = name.to_string();
+        let db = self.facts.lock().unwrap_or_else(|e| e.into_inner());
+        let package: Vec<nav::Parsed> = refs::search_files(&path).into_iter().filter_map(|f| Some(nav::Parsed::new(f.clone(), self.text_of_path(&f)?))).collect();
+        let def = refs::target(self, &db, &path, &text, lo, hi, &name, &package)?;
+        Some((def, path, text, lo, hi, name))
+    }
+
+    fn references(&self, uri: &str, line: u32, ch: u32, include_decl: bool) -> Option<Json> {
+        let (def, path, _, _, _, name) = self.rename_target(uri, line, ch)?;
+        let db = self.facts.lock().unwrap_or_else(|e| e.into_inner());
+        let locs = refs::references(self, &db, &def, &name, &path, include_decl);
+        drop(db);
+        Some(Json::Arr(locs.iter().filter_map(|l| Some(nav::location(l, &self.text_of_path(&l.0)?, self.enc))).collect()))
+    }
+
+    fn prepare_rename(&self, uri: &str, line: u32, ch: u32) -> Option<Json> {
+        let (def, path, text, lo, hi, _) = self.rename_target(uri, line, ch)?;
+        // only what this package declares
+        let files = refs::search_files(&path);
+        if !files.contains(&def.0) && def.0 != path {
+            return None;
+        }
+        Some(text::LineIndex::new(&text).range(lo, hi, self.enc))
+    }
+
+    fn rename(&self, uri: &str, line: u32, ch: u32, new_name: &str) -> Option<Json> {
+        let (def, path, _, _, _, name) = self.rename_target(uri, line, ch)?;
+        let db = self.facts.lock().unwrap_or_else(|e| e.into_inner());
+        let locs = refs::references(self, &db, &def, &name, &path, true);
+        drop(db);
+        let mut changes: Vec<(String, Json)> = vec![];
+        for l in &locs {
+            let Some(t) = self.text_of_path(&l.0) else { continue };
+            let edit = Json::obj([("range", text::LineIndex::new(&t).range(l.1 as usize, l.2 as usize, self.enc)), ("newText", Json::str(new_name))]);
+            let u = text::path_to_uri(&l.0);
+            match changes.iter_mut().find(|(k, _)| *k == u) {
+                Some((_, Json::Arr(v))) => v.push(edit),
+                _ => changes.push((u, Json::Arr(vec![edit]))),
+            }
+        }
+        Some(Json::obj([("changes", Json::Obj(changes))]))
+    }
+
+    /// `workspace/symbol`: the declarations of the `.swift` files under the workspace's folders
+    /// whose names contain the query's characters in order.
+    fn workspace_symbols(&mut self, query: &str) -> Json {
+        let mut files = vec![];
+        for root in self.roots.clone() {
+            let mut stack = vec![root];
+            while let Some(d) = stack.pop() {
+                let Ok(rd) = std::fs::read_dir(&d) else { continue };
+                for e in rd.flatten() {
+                    let p = e.path();
+                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+                    if name.starts_with('.') || name == "node_modules" || name == "target" {
+                        continue;
+                    }
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if name.ends_with(".swift") && files.len() < 5000 {
+                        files.push(p.canonicalize().unwrap_or(p));
+                    }
+                }
+            }
+        }
+        files.sort();
+        let q: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+        let matches = |name: &str| {
+            let mut it = name.chars().flat_map(char::to_lowercase);
+            q.iter().all(|c| it.any(|x| x == *c))
+        };
+        let mut out = vec![];
+        for f in files {
+            let uri = text::path_to_uri(&f);
+            let syms = if let Some(d) = self.docs.get(&uri) {
+                ws_symbols(&d.text, self.enc)
+            } else {
+                let Some(mtime) = std::fs::metadata(&f).and_then(|m| m.modified()).ok() else { continue };
+                match self.outlines.get(&f) {
+                    Some((t, v)) if *t == mtime => v.clone(),
+                    _ => {
+                        let v = std::fs::read_to_string(&f).map(|t| ws_symbols(&t, self.enc)).unwrap_or_default();
+                        self.outlines.insert(f.clone(), (mtime, v.clone()));
+                        v
+                    }
+                }
+            };
+            for s in syms.into_iter().filter(|s| matches(&s.name)) {
+                let mut fields = vec![
+                    ("name", Json::str(s.name)),
+                    ("kind", Json::from(s.kind)),
+                    ("location", Json::obj([("uri", Json::str(uri.clone())), ("range", s.range)])),
+                ];
+                if !s.container.is_empty() {
+                    fields.push(("containerName", Json::str(s.container)));
+                }
+                out.push(Json::obj(fields));
+                if out.len() >= 1000 {
+                    return Json::Arr(out);
+                }
+            }
+        }
+        Json::Arr(out)
+    }
+
     /// The text of `uri`: the editor's, if open, else the file on disk.
     fn text_of(&self, uri: &str) -> Option<String> {
         if let Some(d) = self.docs.get(uri) {
@@ -315,4 +536,27 @@ impl Server {
         }
         std::fs::read_to_string(text::uri_to_path(uri)?).ok()
     }
+}
+
+impl refs::Source for Server {
+    fn text(&self, path: &std::path::Path) -> Option<String> {
+        self.text_of_path(path)
+    }
+}
+
+/// A file's declarations for `workspace/symbol`, flattened, with their enclosing type.
+fn ws_symbols(src: &str, enc: text::Encoding) -> Vec<WsSymbol> {
+    let ix = text::LineIndex::new(src);
+    let mut out = vec![];
+    fn walk(syms: &[symbols::Symbol], container: &str, ix: &text::LineIndex, enc: text::Encoding, out: &mut Vec<WsSymbol>) {
+        for s in syms {
+            let name = s.name.strip_prefix("extension ").unwrap_or(&s.name);
+            if !s.name.starts_with("extension ") {
+                out.push(WsSymbol { name: s.name.clone(), kind: s.kind, range: ix.range(s.name_span.lo as usize, s.name_span.hi as usize, enc), container: container.to_string() });
+            }
+            walk(&s.children, name, ix, enc, out);
+        }
+    }
+    walk(&symbols::outline(src), "", &ix, enc, &mut out);
+    out
 }

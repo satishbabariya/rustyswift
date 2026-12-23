@@ -1,0 +1,13 @@
+stack of 2 has area 2.0
+token has no area false
+square has area 4.0
+dog has no area false
+stack of 1 has area 1.0
+stack of 1 1.0 true
+token -1.0 false
+square 9.0 true
+- -1.0 false
+dog -1.0 false
+true true false
+true true dog
+true true

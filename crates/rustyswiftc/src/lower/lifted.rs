@@ -20,6 +20,10 @@
 //!     for r in roots { visit(r, borrow g, &seen, &out) }
 //! ```
 //!
+//! A captured variable that an escaping closure shares (`boxes.rs`) is passed as its box,
+//! `__TsBoxParam<T>` (`Rc<rustyswift_rt::Field<T>>`): the function and the closures change one
+//! variable.
+//!
 //! Every call of the function, in its own body and after it in the enclosing one, passes the
 //! captures on (`Lcx::lifted_call`). The parameters keep the captured names, so the body is
 //! unchanged and, inside it, the extra arguments name its own parameters.
@@ -44,6 +48,9 @@ pub struct Lifted {
     pub cap_gens: Vec<Option<u32>>,
     pub own_gen: Option<u32>,
     pub depth: usize,
+    /// it uses `self` or a member of the enclosing method's type: it takes the receiver first
+    /// (`go(self, …)`, see `lift_with_self`)
+    pub with_self: bool,
 }
 
 /// What a call of a lifted nested function becomes.
@@ -58,19 +65,33 @@ impl Lcx<'_> {
     pub(super) fn lift_nested_func(&self, f: &FuncDecl, span: Span) -> Option<(Item, Lifted)> {
         let fcx = self.fns.last()?;
         let body = f.body.as_ref()?;
-        if fcx.top_level
-            || fcx.self_ref
-            || !f.generics.params.is_empty()
-            || f.effects.is_async
-            || f.params.iter().any(|p| p.variadic)
-        {
+        if fcx.top_level || !f.generics.params.is_empty() || f.params.iter().any(|p| p.variadic) {
             return None;
         }
         let dump = format!("{body:?}");
         let uses = |n: &str| dump.contains(&format!("Ident(Ident {{ name: {n:?}, span: Span {{"));
+        // in a method, a function that uses `self`, `Self` or a member (`count`, `step()`)
+        // takes the receiver as its first parameter (one that calls itself or is only called,
+        // outside an actor and not `async`); one that uses only locals is lifted like any other
         let recursive = uses(&f.name.name);
         let call_only = self.call_only_nested_fn.as_deref() == Some(f.name.name.as_str());
-        if !(recursive || call_only) || dump.contains("SelfValue") {
+        let mut with_self = false;
+        if fcx.self_ref {
+            let params: Vec<&str> = f.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).collect();
+            let mut own = vec![];
+            super::task::declared_names(body, &mut own);
+            let member = ident_names(&dump).any(|n| n != f.name.name && !params.contains(&n) && !own.iter().any(|o| o == n) && self.implicit_member(n).is_some());
+            // (or calls a lifted function that takes the receiver)
+            let calls_with_self = self.fns.iter().flat_map(|f| f.lifted_fns.iter()).any(|(n, l)| l.with_self && n != &f.name.name && uses(n));
+            if member || calls_with_self || dump.contains("SelfType") || dump.contains("SelfValue") {
+                let in_actor = self.self_types.last().is_some_and(|c| self.actors.contains(c));
+                if !(recursive || call_only) || in_actor || fcx.is_async || f.effects.is_async || dump.contains("Super") || fcx.actor_turn == Some(true) {
+                    return None;
+                }
+                with_self = true;
+            }
+        }
+        if !(recursive || call_only) || (dump.contains("SelfValue") && !with_self) {
             return None;
         }
         let params: HashSet<&str> = f.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).collect();
@@ -83,7 +104,7 @@ impl Lcx<'_> {
         }
         names.sort();
         names.dedup();
-        if names.is_empty() {
+        if names.is_empty() && !with_self {
             return None;
         }
         // a name the body also declares may be a capture used outside that declaration's
@@ -101,20 +122,42 @@ impl Lcx<'_> {
             return None;
         }
         // (a function that neither calls itself nor changes a capture stays a closure)
-        if !recursive && !names.iter().any(|n| mutated.contains(n)) {
+        if !recursive && !with_self && !names.iter().any(|n| mutated.contains(n)) {
             return None;
         }
         let mut caps = vec![];
         // (every call passes every argument: `lifted_call` fills in the defaults)
         let mut new_params: Vec<Param> = f.params.iter().map(|p| Param { default: None, ..p.clone() }).collect();
         for n in &names {
-            let t = self.var_type(n).map(|t| self.norm_ty(&t))?;
+            // an enclosing local out of scope here (`for c in …` before the declaration),
+            // which the body declares again: not a capture
+            let Some(t) = self.var_type(n) else {
+                if own.contains(n) {
+                    continue;
+                }
+                return None;
+            };
+            let t = self.norm_ty(&t);
             if matches!(t.kind, TypeKind::Infer) {
                 return None;
             }
             // a function value is lent as `inout` (calling a Rust closure needs `&mut`)
             let is_fn = matches!(t.kind, TypeKind::Function { .. }) || self.fcx_ref().fn_params.contains(n);
-            let mode = if mutated.contains(n) || is_fn { ParamMode::Inout } else { ParamMode::Borrowing };
+            // a variable an escaping closure shares (`boxes.rs`): the function gets a reference
+            // to its box (an owned parameter, `__TsBoxParam<T>`)
+            let boxed = fcx.boxed_vars.contains_key(n);
+            let mode = if boxed {
+                ParamMode::Owned
+            } else if mutated.contains(n) || is_fn {
+                ParamMode::Inout
+            } else {
+                ParamMode::Borrowing
+            };
+            let t = if boxed {
+                Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: super::boxes::BOX_PARAM_TYPE.into(), span }, generic_args: vec![t] }]), span }
+            } else {
+                t
+            };
             caps.push((n.clone(), mode));
             new_params.push(Param {
                 label: None,
@@ -125,6 +168,9 @@ impl Lcx<'_> {
                 variadic: false,
                 escaping: false,
                 autoclosure: false,
+                builder: None,
+                isolated: false,
+                sending: false,
                 span,
             });
         }
@@ -149,16 +195,18 @@ impl Lcx<'_> {
             }
         }
         let mentioned = generics.params.iter().any(|p| sig.contains(&format!("name: {:?}", p.name.name)) || dump.contains(&format!("name: {:?}", p.name.name)));
-        if !mentioned {
+        if !mentioned && !with_self {
             generics.params.clear();
             generics.where_clause.clear();
         }
         let gnames: Vec<String> = generics.params.iter().map(|p| p.name.name.clone()).collect();
         let decl = FuncDecl { name: f.name.clone(), generics, params: new_params, effects: f.effects.clone(), ret: f.ret.clone(), body: Some(body.clone()) };
-        let item = Item { attrs: vec![], vis: Visibility::Default, mods: Modifiers::default(), kind: ItemKind::Func(decl), span };
+        // (lowered as a method of the enclosing type, then made a function: `lift_with_self`)
+        let mods = Modifiers { is_mutating: with_self && fcx.mutating_self, ..Default::default() };
+        let item = Item { attrs: vec![], vis: Visibility::Default, mods, kind: ItemKind::Func(decl), span };
         let cap_gens = caps.iter().map(|(n, _)| fcx.binding_gen.get(n).copied()).collect();
         let own_gen = fcx.binding_gen.get(&f.name.name).copied();
-        Some((item, Lifted { arity: f.params.len(), params: f.params.clone(), caps, generics: gnames, cap_gens, own_gen, depth: self.fns.len() - 1 }))
+        Some((item, Lifted { arity: f.params.len(), params: f.params.clone(), caps, generics: gnames, cap_gens, own_gen, depth: self.fns.len() - 1, with_self }))
     }
 
     fn fcx_ref(&self) -> &super::FnCtx {
@@ -169,7 +217,7 @@ impl Lcx<'_> {
     /// `visit<G>(m, borrow g, &seen, &out)`.
     pub(super) fn lifted_call(&self, id: &Ident, args: &[Arg]) -> Option<LiftedCall> {
         let l = self.fns.iter().rev().find_map(|f| f.lifted_fns.get(&id.name))?;
-        if args.len() > l.arity {
+        if args.len() > l.arity || self.lowering_lifted_call == Some(id.span) {
             return None;
         }
         let map = super::expr::match_args(&l.params, args)?;
@@ -198,6 +246,8 @@ impl Lcx<'_> {
             let v = Expr { kind: ExprKind::Ident(Ident { name: n.clone(), span: sp }, vec![]), span: sp };
             let value = match mode {
                 ParamMode::Inout => Expr { kind: ExprKind::InOut(Box::new(v)), span: sp },
+                // a boxed variable's box (`boxes.rs`)
+                ParamMode::Owned => Expr { kind: ExprKind::Ident(Ident { name: format!("{}{n}", super::boxes::BOX_RC_PREFIX), span: sp }, vec![]), span: sp },
                 _ => Expr { kind: ExprKind::Ownership(OwnershipOp::Borrow, Box::new(v)), span: sp },
             };
             out.push(Arg { label: None, value, span: sp });
@@ -446,4 +496,86 @@ fn nested_in_expr(e: &Expr, out: &mut Vec<FuncDecl>) {
         done = Some(x.span);
         true
     });
+}
+
+/// The names a dumped body uses as identifiers.
+fn ident_names(dump: &str) -> impl Iterator<Item = &str> {
+    const PAT: &str = "Ident(Ident { name: \"";
+    dump.match_indices(PAT).filter_map(|(i, _)| {
+        let rest = &dump[i + PAT.len()..];
+        rest.find('"').map(|e| &rest[..e])
+    })
+}
+
+/// Renames the receiver in a method body made a function: `self` → `__ts_self`, `Self` → the
+/// type's name.
+struct SelfRenamer {
+    ty: rustc_span::Symbol,
+}
+
+impl rustc_ast::mut_visit::MutVisitor for SelfRenamer {
+    fn visit_path(&mut self, p: &mut rustc_ast::Path) {
+        if let Some(first) = p.segments.first_mut() {
+            if first.ident.name == rustc_span::kw::SelfLower {
+                first.ident = rustc_span::Ident::from_str_and_span(SELF_PARAM, first.ident.span);
+            } else if first.ident.name == rustc_span::kw::SelfUpper {
+                first.ident = rustc_span::Ident::new(self.ty, first.ident.span);
+            }
+        }
+        rustc_ast::mut_visit::walk_path(self, p)
+    }
+}
+
+/// Prepends the receiver to the calls of `name` (a lifted function that takes it).
+struct SelfArg {
+    name: rustc_span::Symbol,
+}
+
+impl rustc_ast::mut_visit::MutVisitor for SelfArg {
+    fn visit_expr(&mut self, e: &mut rustc_ast::Expr) {
+        rustc_ast::mut_visit::walk_expr(self, e);
+        if let rustc_ast::ExprKind::Call(f, args) = &mut e.kind
+            && let rustc_ast::ExprKind::Path(None, p) = &f.kind
+            && let [seg] = p.segments.as_slice()
+            && seg.ident.name == self.name
+        {
+            let sp = f.span.shrink_to_lo();
+            let path = rustc_ast::Path::from_ident(rustc_span::Ident::new(rustc_span::kw::SelfLower, sp));
+            let recv = rustc_ast::Expr { id: rustc_ast::DUMMY_NODE_ID, kind: rustc_ast::ExprKind::Path(None, path), span: sp, attrs: Default::default(), tokens: None };
+            args.insert(0, Box::new(recv));
+        }
+    }
+}
+
+/// The receiver parameter of a lifted function that uses `self`.
+const SELF_PARAM: &str = "__ts_self";
+
+impl Lcx<'_> {
+    /// A lifted function that uses `self`, lowered as a method of the enclosing type (so its
+    /// body reads members as any method does), made a function: its receiver is a first
+    /// parameter `__ts_self: &T` (`&mut T` in a `mutating` method), and `Self` is `T`.
+    pub(super) fn lift_with_self(&self, func: &mut rustc_ast::Fn, sp: rustc_span::Span) -> bool {
+        let Some(tname) = self.self_types.last().cloned() else { return false };
+        let Some(first) = func.sig.decl.inputs.first() else { return false };
+        let Some(eself) = first.to_self() else { return false };
+        let mutbl = match eself.node {
+            rustc_ast::SelfKind::Region(_, m) => m == rustc_ast::Mutability::Mut,
+            _ => return false,
+        };
+        let params: Vec<String> = self.ix.structs.get(&tname).map(|i| i.generic_params.clone()).or_else(|| self.ix.enum_generics.get(&tname).cloned()).unwrap_or_default();
+        let args: Option<thin_vec::ThinVec<Box<rustc_ast::Ty>>> =
+            (!params.is_empty()).then(|| params.iter().map(|g| self.rb.ty_path(self.rb.path(&[g.as_str()], sp))).collect());
+        let path = rustc_ast::Path { span: sp, segments: thin_vec::thin_vec![self.rb.segment(&tname, sp, args)] };
+        let ty = self.rb.ty_ref(mutbl, self.rb.ty_path(path), sp);
+        func.sig.decl.inputs[0] = self.rb.param(self.rb.pat_ident(SELF_PARAM, false, sp), ty, sp);
+        if let Some(body) = &mut func.body {
+            rustc_ast::mut_visit::MutVisitor::visit_block(&mut SelfRenamer { ty: rustc_span::Symbol::intern(&tname) }, body);
+        }
+        true
+    }
+
+    /// `go(x)` → `go(self, x)` for a lifted function that takes the receiver.
+    pub(super) fn add_self_arg(&self, e: &mut rustc_ast::Expr, name: &str) {
+        rustc_ast::mut_visit::MutVisitor::visit_expr(&mut SelfArg { name: rustc_span::Symbol::intern(name) }, e);
+    }
 }

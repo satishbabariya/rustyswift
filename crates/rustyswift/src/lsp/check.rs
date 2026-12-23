@@ -294,7 +294,7 @@ impl Worker {
             }
             let _ = std::fs::remove_file(&stamp_file);
             self.log(&format!("Compiling {} ({})", s.manifest.name, s.manifest.location().display()));
-            if !crate::compile(&inst, &[s.manifest.src.clone()], &s.out, false, &s.flags)? {
+            if !crate::compile(&inst, std::slice::from_ref(&s.manifest.src), &s.out, false, &s.flags)? {
                 return Err(format!("the package `{}` does not build; run `rustyswift build` in {}", s.manifest.name, s.manifest.dir.display()));
             }
             let _ = std::fs::write(&stamp_file, stamp);
@@ -395,9 +395,11 @@ impl Worker {
             let key = by_file.keys().min().cloned().unwrap_or(first);
             by_file.entry(key).or_default().insert(0, failure(&msg));
         }
-        // no facts file (errors): the module's files get empty facts, so stale ones go away
-        let facts = parse_facts(&std::fs::read_to_string(&facts_file).unwrap_or_default(), &checked);
-        Outcome::Done(by_file, Some(facts))
+        // no facts file (errors): the previous facts stay. They belong to the text that was
+        // checked then, so definition and hover use them only where a file still has that text;
+        // completion maps them through the edits since (`nav::map_span`)
+        let facts = std::fs::read_to_string(&facts_file).ok().map(|f| parse_facts(&f, &checked));
+        Outcome::Done(by_file, facts)
     }
 
     /// One rustc JSON diagnostic as an LSP `Diagnostic`, with the file of its primary span.

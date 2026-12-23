@@ -1,4 +1,4 @@
-# Overriding a library class's generic method in a client is not supported (#346).
+# A client overriding a library class's generic method of a shape without a slot (#423).
 [package]
 name = "BadCopiersApp"
 type = "bin"

@@ -37,6 +37,8 @@ wrapping emitter that rewrites each diagnostic just before rendering, so users s
 | `ts_count`, `ts_removeFirst_1`, `insert___at`, `init__x_y`, `__dollar0`, `__self_n`, `::rustyswift_rt::Promote` | `count`, `removeFirst`, `insert(_:at:)`, `init(x:y:)`, `$0`, `self.n`, `Promote` |
 | "cannot assign twice to immutable variable `x`" | "cannot assign to value: `x` is a `let` constant" |
 | "the trait bound `T: P` is not satisfied" | "type `T` does not conform to protocol `P`" |
+| "`Rc<C>` cannot be sent between threads safely", noted "required because `c` is used within this closure" | "capture of 'c' with non-Sendable type 'C' in a '@Sendable' closure" |
+| "cannot assign to `x`, as it is a captured variable in a `Fn` closure" | "mutation of captured var 'x' in concurrently-executing code" |
 
 How it works:
 - **Hook.** `Config::psess_created` calls `DiagCtxtHandle::set_emitter`. The emitter that is already
@@ -223,7 +225,7 @@ Errors
 Classes (`Rc` to the storage, a `Field` per `var` property) are specified in `docs/design/classes.md` and lowered by `lower/class.rs`.
 
 Not in v0
-- macros, key paths (custom operators are supported: a use is a call of the operator's function, `a <> b` is `__op_lt_gt(a, b)`, with precedence from the module's `operator`/`precedencegroup` declarations). Concurrency is described in "Concurrency" below.
+- macros (key paths are values of `::rustyswift_rt::KeyPath`, see `docs/design/decisions/key-paths.md`; custom operators are supported: a use is a call of the operator's function, `a <> b` is `__op_lt_gt(a, b)`, with precedence from the module's `operator`/`precedencegroup` declarations). Concurrency is described in "Concurrency" below.
 
 Program shape
 - Lowered parameters (functions and closures) carry `#[allow(unused_variables)]`, since Swift does not warn about them; the injected prelude `use` carries `#[allow(unused_imports)]`.
@@ -266,6 +268,7 @@ Program shape
 - **Numeric conversions trap** (`ts_convert`, `#[track_caller]`) and never use `as`. `as` is reserved for the explicit `x as T`.
 - **Labeled tuples:** `t.label` resolves to `t.N` for locals initialised from a labeled tuple literal.
 - **`drop` is `ts_drop` (#257).** A function or method whose base name is `drop` and whose parameters are all unlabeled is mangled to `ts_drop`; otherwise `obj.drop(n)` on a class reference (`Rc<C>`) resolves to `Drop::drop`, an explicit destructor call (E0040). Rust code calling such a method uses `ts_drop`.
+- **Std trait method names are `ts_<name>`.** The same holds for the other method names of the std traits that every value has or that the lowering calls with method syntax (`index::RESERVED_METHOD_NAMES`: `clone`, `to_string`, `eq`, `cmp`, `hash`, `fmt`, `into`, `deref`, `borrow`, `as_ref`…), for methods and computed properties without argument labels. An inherent `clone()` would otherwise be called for each implicit copy of a struct (a silent miscompile), and a class's `clone()` would be ambiguous with `Rc::clone`. A call of such a name on a Rust or standard value keeps Rust's method.
 
 ## Response to docs/REVIEW.md
 
@@ -863,7 +866,13 @@ it knows to decide:
 - an argument for a `borrowing` parameter is not moved, and an expression the lowering copies
   already (`Clone::clone(&self.left)`) is not copied twice;
 - a `move` closure (an escaping closure, a task) gets `let x = x.clone()` before it for each
-  capture used after it is created.
+  capture used after it is created, in a later iteration of a loop included. A captured
+  function value is copied too: an `Rc`/`Arc<dyn Fn>` handle, or a closure left unboxed, which
+  is `Clone` when its captures are. An unannotated local closure (`let f = { … }`) that reads a
+  local and that a task the rest of its block starts uses is itself a `move` closure that copies
+  what it captures, since the task outlives the block (`stmt.rs`, `closure_for_task`). `async
+  let x = e` is a child task's closure too: what `e` reads and is used afterwards is copied
+  (`liveness.rs`, `async_let_copies`).
 
 A `switch` or `if case` over a place the function does not own (`switch self`) matches it in place
 and copies each binding that is moved, not the whole value. A tuple subject (`switch (a, b)`) is
@@ -1121,6 +1130,11 @@ Beyond that:
   lowers to one tuple pattern `|(x, y)| …`. Methods whose closure really takes two arguments
   (`sorted(by:)`, `reduce`) and closures passed to user functions are left alone.
 - `reduce(into:)`'s accumulator is `&mut U`, so `$0 += $1` lowers to `*__0 += __1`.
+- A one-expression body whose closure returns `Void` discards its value (`{ v; }`), as Swift
+  does: where the expected function type says `Void` and the call's type is known not to be, and
+  where the closure's type comes from the standard library rather than from an index entry
+  (`Lcx::closure_void_ret`: the closure of `forEach`, and a task group's `addTask` when the
+  group's children are `Void`): `xs.forEach { continuation.yield($0) }`.
 
 **Operator references** (`reduce(0, +)`, `sorted(by: <)`) are `|__lhs, __rhs| __lhs + __rhs`; the
 callee's signature types the closure (comparators receive `&T`, which compare as `T`).
@@ -1134,7 +1148,8 @@ the variable, `borrowing` otherwise), declares the enclosing scopes' generic par
 it names one, and every call passes the captures on (`visit(m)` → `visit::<G>(m, borrow g, &seen,
 &out)`). The extra parameters keep the captured names, so the body is lowered unchanged. A
 captured function value (a closure parameter, a local closure) is lent `inout`, since calling a Rust
-closure takes `&mut`. Functions that use `self` or are `async` are not lifted. A call passes the captures
+closure takes `&mut`. Functions that use `self` are not lifted; an `async` one is (an `async fn`
+that takes its captures `inout`). A call passes the captures
 by name, so it checks that each still means the captured declaration (`FnCtx::binding_gen`, a
 number per binding, saved and restored with the scope): a local of the function's own name declared
 later is called instead, and a local that shadows a capture at the call is an error. A nested
@@ -1214,7 +1229,11 @@ records `FuncInfo::rethrows`. A call of one outside any `try` operand (`FnCtx::a
 A closure literal lowered against a throwing function type is a throwing closure even without
 `throws` in its signature: its value is `Ok(…)` and `throw` inside it returns `Err`. A crate
 function that does not throw, passed for a throwing function type, is wrapped as `{ double($0) }`,
-which the closure lowering turns into `Ok(double(…))`. Standard-library methods do not rethrow.
+which the closure lowering turns into `Ok(double(…))`. A standard-library algorithm with a throwing
+closure inside `try` either wraps the closure in a runtime adapter (`map`, `filter`, …:
+`try_closure_shape`, `ts_try_*`) or calls the algorithm's throwing twin in the core
+(`sorted(by:)`, `reduce`, …: `rethrows_twin`, `stdlib/Rethrows.swift`); see
+[decisions/rethrowing-closures.md](design/decisions/rethrowing-closures.md).
 
 **`do`/`catch`.** A `do` is a labeled block producing a `Result`, plus a `match` on it.
 - **Its error type.** A `do` whose clauses match error cases (`catch E.bad(let n)`, `catch .bad`)
@@ -1289,7 +1308,6 @@ driver gives top-level variables a `nil` initializer before indexing so a global
 - A `where` on an `as` clause reads the owned binding in place. A case pattern whose type cannot
   be named (`catch .x` when several enums have `x`) cannot be mixed with `as` clauses; write
   `catch E.x`.
-- Standard-library methods do not rethrow: `xs.map { try f($0) }` is not supported.
 - A generic error type requires its parameters to be printable (`SwiftDescription + Debug`);
   Swift requires `Sendable` (#260).
 
@@ -1644,8 +1662,9 @@ condition.
     - `extension Sequence where Element == Int` is the bound `SequenceView<Element = i64>`, so
       it reaches every sequence of `Int`s, and `where Element == Character` reaches Strings.
   - In a protocol extension, `where Item == Int` is `Self: P<Item = i64>` on each default method.
-  - Not supported: a member's own `where` on its type's parameters
-    (`func both() where First == Second`).
+  - A member's own `where` on its type's parameters (`func both() where First == Second`)
+    moves the member into such an extension (`member_where.rs`; see
+    `design/decisions/member-where-clauses.md`).
 - `Sequence` extension members reach every sequence through `SequenceView` (#372). A member
   that returns `Self` on a lazy sequence reads it (the copy is a fresh lazy sequence of the
   remaining elements). A call on a generic `S: Sequence` reads a copy of `s`.
@@ -1717,7 +1736,9 @@ indexed. Anything else (a `String`, an Array, a function call, a user-written `i
 `init(rawValue:)`, a class) lowers to an associated function `fn names() -> T { init }`, recorded
 in `lazy_statics`, and `Type.names` / `Self.names` lower to the call. The type is the annotation
 if there is one, otherwise the initializer's `type_of`. A `static var` is a lazy global cell
-(#241, see "Global variables" below).
+(#241, see "Global variables" below), and so is a `static let` whose initializer is `C(…)` for a
+class or actor `C` of the module (`static let shared = Ledger()`): an object has an identity, so
+it is made once, not at each access.
 
 **Top-level constants that functions use** (`lower/globals.rs`, #68). A top-level `let name =
 init` that a declaration names without binding the name itself, and that is no type's member, is
@@ -1775,7 +1796,10 @@ of `main` and costs nothing.
   that uses a global finds its own thread-local copy uninitialized and traps: "global variable
   'x' used from a thread other than the main thread". Swift 6 makes top-level variables
   `@MainActor` and rejects this at compile time. A lazy global never silently gets a second
-  copy on another thread.
+  copy on another thread. With `--threads N` (§2.3.1 of "Concurrency") the cells are one plain
+  `static` instead (`global/mt.rs`): a cell of a `Send + Sync` value is shared by every thread
+  (a `RwLock` that traps on overlap, uncontended since its accesses hold the global's actor),
+  and a cell of another type is kept by the thread that initialized it and traps on any other.
 - *Exit.* The value is in `ManuallyDrop`, so a global is never destroyed at exit (as in Swift,
   whatever the platform does with thread-local destructors). `set` drops the old value after the
   access ends, so a `deinit` it runs may use the global.
@@ -1945,8 +1969,13 @@ initializers, as in Swift.
 **Variadic parameters** `xs: Int...` are `[Int]` inside the function; a call collects the
 arguments into `Vec::from([…])`.
 
-**Accepted and ignored:** `@Sendable` on a parameter type, and `private(set)` /
-`fileprivate(set)` (Rust has no per-accessor visibility).
+**`@Sendable` function types** are `Fn + SwiftSendable`: `impl Fn(A) -> R + SwiftSendable` as
+a parameter or result, `Arc<dyn Fn(A) -> R + SwiftSendable>` when stored (stage 2 of
+[multithreaded-concurrency.md](design/proposals/multithreaded-concurrency.md)). An `async` one is
+lowered as a plain async closure until the threaded runtime.
+
+**Accepted and ignored:** `private(set)` / `fileprivate(set)` (Rust has no per-accessor
+visibility).
 
 **`borrowing` operands of operator functions (#211).** An operator's body is a static `ts_op_*`
 function with the Swift parameter modes, so a `borrowing` operand is `&V`. The `std::ops` forwarder
@@ -2145,8 +2174,27 @@ meets; the class forwarder (`impl P for Rc<T>`) awaits the object's method. Such
 has no `any P` (`Box<dyn P>` is not possible): it is left out of the copyable-existential glue,
 and `any P` is reported before rustc sees it. A parameter `() async -> T` is
 `impl AsyncFnMut() -> T`; a closure literal passed for it is an `async` closure that borrows
-its captures; a call of the parameter is awaited like any async call. An `async` function type
-anywhere else is reported (stored async closures are deferred).
+its captures; a call of the parameter is awaited like any async call.
+
+**Stored and returned async closures as built.** An `async` function type anywhere but a
+parameter (a variable, property, element, optional, or a function's result) is
+`Rc<dyn Fn(A) -> ::rustyswift_rt::AsyncFnFuture<R>>`, where `AsyncFnFuture<R>` is
+`Pin<Box<dyn Future<Output = R>>>` (`ty.rs`). A call is `f(a).await` (with `?` for a throwing
+one), for a local, a property (`(s.op)(x)`), an element (`ops[i](x)`) or any other callee whose
+type is known to be async (`expr.rs`).
+- A closure literal stored as one is `ts_shared_async_fn<N>(async move |a: A| -> R { body })`:
+  the runtime keeps the async closure in an `Rc` and each call boxes a future that holds its own
+  `Rc`, so calls may overlap. A variable the body changes lives in a `RefCell` the closure owns,
+  as for a stored synchronous closure, and the body holds it for the whole call (overlapping
+  calls trap).
+- An unannotated closure that awaits outside its nested closures is `async`, as Swift infers
+  (`task::closure_is_async`); `let f = { await g() }` is stored with its inferred type.
+- An `@escaping` async parameter is `impl AsyncFn` (not `AsyncFnMut`): it may be stored with
+  `ts_shared_async_fn<N>`, and one the body also names as a value is shared from the start.
+- A stored one passed for an async parameter is wrapped: a name as `async |a| f(a).await`
+  (`fn_value_wrapper`), any other expression with `ts_async_fn_ref<N>(v)`.
+- A task body (and `async let`) that names a stored async closure clones the `Rc` when it starts,
+  as for a shared parameter; `let g = f` is a second reference.
 
 **Tasks as built** (`lower/task.rs`). A task body is lowered as an escaping closure (it owns
 its captures) and turned into `async move { … }`; a `copy x` in the body copies `x` when the
@@ -2198,6 +2246,21 @@ lowering it, each call whose callee the index marks `async` (`FuncInfo::is_async
 An async call outside an `await` operand, or in a function that is not `async`, is reported
 (§7) before rustc sees it.
 
+**Recursive async functions** (`lower/async_rec.rs`). An `async fn`'s future holds the futures of
+the calls it awaits, so a function that awaits itself, directly or through other functions, would
+be an infinitely large future, and rustc rejects it ("recursion in an async fn requires boxing").
+Swift allows it. While lowering, each awaited call of a function the lowering resolved (a free
+function, a nested one, a method or static method, by owner type and mangled name; every async
+candidate for a receiver of unknown type) is an edge of a call graph, from the `async` function
+whose body (or closure inside it) makes the call. When every body is lowered, the calls on a
+cycle of that graph (inside one strongly connected component, or a function calling itself) are
+boxed, `Box::pin(fib(n - 1)).await`; one boxed call per cycle is enough, and boxing every call on
+it keeps the rule simple. Only those calls change: code without async recursion lowers exactly
+as before (the pass does not run when no call is on a cycle). Boxing at the call site rather than
+returning `Pin<Box<dyn Future>>` keeps the function's signature, its callers and the futures of
+its non-recursive calls as they are. A call the lowering cannot resolve (a protocol requirement
+through a generic parameter) is not in the graph; a cycle through one is still rustc's error.
+
 ### 0. Decisions at a glance
 
 | Question | Decision |
@@ -2213,8 +2276,8 @@ An async call outside an `await` operand, or in a function that is not `async`, 
 | Task groups | `with_task_group(async move \|group\| { … })`. `group.addTask` → `group.add_task(async move { … })`. `for await r in group` → `while let Some(r) = group.next().await`. |
 | Cancellation | Cooperative. Each task has a flag. The flag is checked by `Task.isCancelled`, `Task.checkCancellation()`, `Task.sleep`, and by `next()` in a group. |
 | Actors | The class lowering (`Rc<storage>` + `Field<T>` per `var`), plus isolation checks at compile time. On one thread, the executor already serializes every access between suspension points. |
-| `@MainActor` | Accepted. With the single-threaded executor everything runs on the main thread, so it changes nothing. `MainActor.run { }` runs its closure. |
-| `Sendable` | Not needed for soundness on one thread, so not checked in v1. Once a multi-threaded runtime is plugged in, `Send` bounds on `spawn` give the checks. Sendable classes become `Arc` (`classes.md` §17). |
+| `@MainActor`, global actors | Checked at compile time with Swift's messages (§3, `lower/isolation.rs`). With the single-threaded executor everything runs on the main thread, so they change nothing at run time. `MainActor.run { }` runs its closure. |
+| `Sendable` | Sendable classes are `Arc` and checked with Swift 6's rules (`classes.md` §17, `lower/sendable.rs`); `T: Sendable` is `T: SwiftSendable`, an auto trait that value types of Sendable values, Sendable classes, actors and task handles have (`rustyswift_rt::sendable`). A synchronous `@Sendable` closure is `Fn + SwiftSendable` (an `Arc` when stored), so it cannot capture a non-Sendable value or mutate a capture. The rest is not needed for soundness on one thread, so not checked. Once a multi-threaded runtime is plugged in, `Send` bounds on `spawn` give the checks. |
 | tokio | Optional, later. It plugs in through `rustyswift.toml` / `--deps` as a different backend behind the same `task::*` calls (§2.4). |
 
 ### 1. Lowering
@@ -2242,10 +2305,10 @@ An async call outside an `await` operand, or in a function that is not `async`, 
   - An `@escaping` async parameter that a closure or task body calls (`group.addTask { await transform(x) }`) is shared instead.
     - Its type is `impl AsyncFn(..) -> T + 'static`. The function body rebinds it as `ts_shared_async_fn<N>(op)`: an `Rc` of the closure, called through a shared `Fn` that returns a boxed future holding its own `Rc`.
     - Each task body that names it starts with `let op = op.clone();`, the same hoisting as `copy x`.
-    - Because the calls may overlap, the closure is `AsyncFn` and cannot mutate its captures. That matches a `@Sendable` closure. A non-`Sendable` one that mutates is a rustc error ("captured variable in a `Fn` closure").
+    - Because the calls may overlap, the closure is `AsyncFn` and cannot mutate its captures. That matches a `@Sendable` closure. A non-`Sendable` one that mutates is rustc's error, in Swift's words: "mutation of captured var 'n' in concurrently-executing code" (Swift itself accepts this one).
   - `copy x` inside any escaping closure is hoisted to `let x = x.clone();` before the closure, as in a task body. This gives the closure its own copy, and the enclosing scope keeps `x`.
   - A task body that ends with `throw` has no `Ok(())` tail: its value type comes from the context, as with a body that returns a value.
-  - A stored async closure (`Rc<dyn Fn() -> Pin<Box<dyn Future<Output = T>>>>`) is deferred (§6).
+  - A stored async closure is `Rc<dyn Fn() -> AsyncFnFuture<T>>` (see "Stored and returned async closures as built" above).
 
 #### 1.2 Entry points
 
@@ -2258,7 +2321,7 @@ An async call outside an `await` operand, or in a function that is not `async`, 
 | Swift | Lowering |
 |---|---|
 | `let t = Task { body }` | `let t = ::rustyswift_rt::task::Task::spawn(async move { body })` (the body's `throws` makes it `Task<T, E>`) |
-| `Task.detached { body }` | the same on one thread (no inherited priority or task-locals to drop) |
+| `Task.detached { body }` | `::rustyswift_rt::task::Task::detached(async move { body })`: the same (in a program with task-local values, the body is wrapped in `local::detach`, §1.3.1) |
 | `await t.value` / `try await t.value` | `t.value().await` (returns `T`, or `Result<T, E>` for a throwing task) |
 | `t.cancel()` | `t.cancel()` |
 | `Task.isCancelled` | `::rustyswift_rt::task::is_cancelled()` (the *current* task's flag) |
@@ -2277,7 +2340,53 @@ expression as `seq`.
 A `Task` body captures by `move`, as every escaping closure in RustySwift already does
 ("Closures do not share captured variables"). Swift 6 rejects mutating a captured `var` inside
 a `Task` ("mutation of captured var 'x' in concurrently-executing code"). RustySwift reports the same
-error rather than silently mutating a copy.
+error rather than silently mutating a copy. An assignment whose place goes through a class
+reference (`counter.count += 1`, `tally.counter.count`, `counters[0].count`) changes the shared
+object, not the captured variable, so it is allowed, as in Swift (`task::place_through_reference`,
+by the type of each base along the place).
+
+#### 1.3.1 Task-local values (`lower/task_local.rs`, runtime `task::local`)
+
+```swift
+enum Trace { @TaskLocal static var id: Int = 0 }
+await Trace.$id.withValue(7) { await work() }
+```
+
+- The `static var` stays an ordinary global cell, holding the default. Its cell field
+  (`Trace__static__id`, unique in the module) is the key of the binding.
+- A read (`Trace.id`, `Self.id`, `id` in the type) is
+  `task_local_get(__TsTaskLocals, "Trace__static__id", || <the cell's value>)`: the innermost
+  binding in effect, downcast from an `Rc<dyn Any>`, else the default.
+- `Trace.$id.withValue(v) { body }` is `with_task_local(__TsTaskLocals, key, v, || body)`. A body
+  that awaits is an `async` closure that borrows its captures, and the call is
+  `with_task_local_async(__TsTaskLocals, key, v, async || body).await`. A throwing body's
+  `Result` gets `?`.
+- The bindings in effect are a persistent list (`Option<Rc<Binding>>`, newest first) in a
+  thread-local. `withValue` pushes one and restores the old list when the body ends (a guard,
+  so also on unwinding).
+- That thread-local is a field of the module's static of global cells (`__tsG_<crate>`), present
+  only when the module declares a task-local, and `__TsTaskLocals` is a unit struct emitted beside
+  it that implements `task::local::Cell` to reach it. The runtime has no static of its own for
+  this, and the executor is unchanged. Both matter: a new static in the runtime, or a new
+  `TaskState` field, changes how the runtime is compiled and so the machine code of every program,
+  even ones without tasks. As built, a program without task-local values is instruction for
+  instruction what it was (all 12 benchmarks compared).
+- Each task has its own list. In a module with task-local values, the body of every task it
+  starts is wrapped: `local::inherit(__TsTaskLocals, fut)` for `Task { }`, `async let` and a
+  group's `addTask` (the creating task's list, an `Rc` clone), `local::detach(__TsTaskLocals,
+  fut)` for `Task.detached` (none). The wrapper (`Scoped`) installs the task's list in the
+  thread-local while the task is polled, and takes it back, with whatever the task bound
+  meanwhile, when it suspends. So a binding alive across a suspension is seen by neither the
+  tasks that run meanwhile nor, for a task's binding, the main task. The main task and
+  synchronous code use the thread-local's list directly.
+- Limits: task-local values are per module. A `public` `@TaskLocal` of a library is an error
+  (its clients would read only the default); the library binds and reads its internal ones
+  through its own functions (`tests/modules/packages/Traced`). The wrapping is per module too,
+  so a task that a library without task-local values starts runs with the bindings of the task
+  that polls it, not its creator's.
+- Errors: assigning a task-local ("cannot assign to property: 'id' is a get-only property"),
+  `@TaskLocal` on an instance property (Swift's wording), `$id` used other than for
+  `withValue`, a global `@TaskLocal var` and a library's `public` one (not supported yet).
 
 #### 1.4 `async let`
 
@@ -2413,8 +2522,30 @@ executor and its deadlock trap apply as they are.
   - Construction:
     - `AsyncStream<Int> { continuation in … }` runs the closure at once, as Swift does.
     - `AsyncStream.makeStream(of: Int.self)` returns `(stream:, continuation:)`.
-  - `continuation.yield(v)` appends and wakes the consumer. After `finish()` the value is
-    dropped, as Swift reports `.terminated`. The value of `yield` is not supported.
+  - `continuation.yield(v)` follows Swift's `_Storage.yield` and returns its
+    `YieldResult` (runtime `task::YieldResult<T>`: `enqueued(i64)`, `dropped(T)`,
+    `terminated`):
+    - with the consumer waiting and nothing buffered, the value is handed over in a slot of its own
+      (`handed`) and wakes it: `.enqueued(remaining: limit)`;
+    - otherwise the buffering policy (`task::BufferingPolicy`, given to `with_policy` /
+      `make_stream_with_policy`) decides: `.unbounded` appends (`.enqueued(Int.max)`),
+      `.bufferingOldest(n)` drops the new value when full, `.bufferingNewest(n)` drops the oldest;
+    - after the stream ended, `.terminated`.
+  - The enums (`YieldResult`, `Termination`, `ThrowingTermination`, `BufferingPolicy`) are
+    `#[non_exhaustive]`, as Swift's are not frozen. Their cases resolve through the scrutinee's
+    Swift type (`AsyncStream<T>.Continuation.YieldResult`: `expect_enum` gives a `$YieldResult`
+    marker, `stream::stream_case` the variant). A `switch` without `@unknown default` gets an arm
+    `_ => abort()` that is never reached.
+  - `continuation.onTermination = { how in … }` is `set_on_termination(…)` (a throwing stream's
+    handler gets `.finished(Error?)`), and `= nil` clears it. The handler runs once, outside
+    the state's borrow:
+    - with `.finished`, from `finish()` or when the last continuation is dropped;
+    - with `.cancelled`, when the consumer goes away. That is when the consuming task polls `next()`
+      after being cancelled, or when the last `AsyncStream`/iterator copy is dropped (the state
+      counts them, `consumers`).
+    - A handler set after the end is not called, as in Swift.
+  - Everything in `task/stream.rs` is generic or `#[inline]`. A non-generic function or static in the
+    runtime changes how the runtime is compiled, and so every program's machine code.
   - `finish()` / `finish(throwing: e)` end the stream. Dropping the last continuation copy
     finishes it too, as releasing it does in Swift.
   - `next()` returns, in order:
@@ -2422,10 +2553,10 @@ executor and its deadlock trap apply as they are.
     2. the stored error, once;
     3. `nil` once finished;
     4. `nil` if the consuming task is cancelled (Swift ends iteration on cancellation; the
-       cancel wakes the task);
+       cancel wakes the task). Elements buffered before the cancellation are still delivered
+       first, as in Swift;
     5. otherwise it suspends.
   - A second iterator over one stream traps, as Swift's single-consumer streams do.
-  - `onTermination` and buffering policies are not supported (an error).
 - **`withCheckedContinuation` / `withCheckedThrowingContinuation`** (and the `Unsafe`
   spellings).
   - The body runs at once with a `CheckedContinuation<T, E>` handle. The call then suspends
@@ -2490,10 +2621,65 @@ is still in the list, so cancellation is unchanged.
 
 Generated code uses only these, and never a type from an executor:
 - `task::{block_on, Task, spawn_child, with_task_group, with_throwing_task_group, sleep_ns, yield_now, is_cancelled, check_cancellation, CancellationError}`;
+- with `--threads N` also `task::{block_on_threads, hop_main}` and `Task::spawn_local` (§2.3.1);
 - the actor helpers in §3.
 
 Every future the compiler produces is plain Rust `async`. So the same generated crate can run
 on another backend if that backend implements those entry points.
+
+#### 2.3.1 The threaded executor (`--threads N`, `task/mt.rs`)
+
+Opt-in (docs/design/proposals/multithreaded-concurrency.md, stage 3). The runtime is built twice
+(`crates/rustyswiftc/build.rs`): the default one, and in `mt/` one with the `mt` Cargo feature,
+where `task::mt` replaces the single-threaded executor (`task/st.rs`) under the same names. The
+default build does not compile `mt`, so a program built without `--threads` gets the code it got
+before (the 12 benchmarks keep their opcodes). `rustyswiftc --threads N` (`rustyswift
+build|run|test --threads N`, a package's `[async] threads = N`) links the `mt` runtime and its own
+core (`core-mt-<key>`), and makes these changes to the lowering:
+- the entry point is `block_on_threads(N, main)` (`0`: one worker per CPU);
+- `Task { }` that inherits the main actor's isolation (top-level code, `@MainActor` code) is
+  `Task::spawn_local`: it stays on the main thread. One started in an actor's method or in code
+  isolated to another global actor is `Task::spawn(isolated(<actor>, body))` (below);
+- an awaited call or access isolated to `MainActor`, from outside it, is
+  `{ let __ts_main = hop_main().await; … }`, and `MainActor.run`'s body is too: the task runs on
+  the main thread while it holds the guard. A task-local's default is read through its
+  initializer (`__gi_<field>()`) and a lazy `let` cell is `Global::lazy_let`, so both can be
+  read on any worker;
+- actors and global actors other than `MainActor` run on their own serial queues (stage 4,
+  `task/mt/actor.rs`). An actor is lowered as a Sendable class (`Arc`, `SyncField` for each
+  `var`) with an `__ts_queue: ActorQueue` field and `impl Actor`, so it is `Send + Sync`. An
+  `async` method, or a function isolated to a global actor `G` (`global_actor("G")`, a static
+  queue per name) or taking an `isolated` parameter, wraps its body in
+  `isolated(<actor>, async move { … })`: the task takes the actor's turn for each poll and gives
+  it back when the body suspends, which keeps Swift's reentrancy. An awaited synchronous access
+  from outside (`await c.value`, `await c.bump()`, `await G.f()`) is
+  `{ let a = &c; let _g = enter(a).await; … }`. The turn belongs to a task, so one that holds it
+  takes it again without waiting. A `@globalActor actor G`'s instances use `global_actor("G")`
+  as their queue, so `G.shared`'s methods and `@G` code run on one executor, as in Swift. An
+  `async` closure isolated to `G` (`{ @G in … }`, `Task { @G in … }`, a closure for a
+  `@G () async -> T`) runs its body in `isolated(global_actor("G"), async { … })`, or after
+  `hop_main` for `@MainActor`. Without `--threads` none of this is emitted;
+- globals live in one plain `static` per crate (`global/mt.rs`; "Globals" above), task-locals
+  in their own `#[thread_local]` cell;
+- `T: Sendable` and `@Sendable` closure types are `SwiftSendable + Send + Sync`.
+
+The executor: the calling thread is worker 0 and the main thread, plus `N - 1` threads. A task
+whose future is `Send` is kept in a shared table and queued on the shared queue; any worker polls
+it, one at a time (a wake during a poll re-queues it afterwards). Any other future stays in its
+spawner's thread-local table and queue (§4 of the proposal). The choice is made with
+specialization on `Send`, at monomorphization, where an `async` block's type is fully known.
+Queue entries carry a ticket, and a worker runs the oldest of its local and the shared queue's
+fronts, so one worker reproduces §2.1's FIFO order, timers included: `--threads 1` prints what
+the default executor prints (`tests/threads/run.sh` checks this for every async program of
+`tests/run` and the conformance corpus). Timers are one heap; an idle worker waits on a condvar
+until the earliest deadline. Deadlock (every worker idle, nothing queued, no timer) traps as in
+§2.1; a trap on a worker ends the process with status 101. A task that holds actors is `Send`
+and runs on any worker, and so is one that holds an `AsyncStream` of `Send` elements, its
+continuation or a non-throwing checked continuation (`Arc<SyncCell>` state in this runtime,
+`task/stream.rs`); one that holds a non-Sendable class or an `AsyncThrowingStream` (whose stored
+`any Error` is `Rc`; its continuation is `ThrowingContinuation` here) stays on its spawner's
+worker. Deviations of stage 4 (non-`Send` globals tied to the main
+thread, `@Sendable` async closures not yet `Send`) are listed in the proposal's §8.
 
 #### 2.4 Plugging in tokio (optional, last phase)
 
@@ -2526,23 +2712,63 @@ print(await c.increment())
   - From outside the actor, reading a stored `var` requires `await`; mutating it is an error: "actor-isolated property 'value' can not be mutated from a nonisolated context".
   - A call to an actor method from outside must be marked `await`: "expression is 'async' but is not marked with 'await'". The note says "calls to instance method 'increment()' from outside of its actor context are implicitly asynchronous". The `await` is then dropped in lowering (§1.1).
   - Inside the actor (`self`), access is synchronous.
-  - `nonisolated func` is accepted and skips the checks.
-  - "From outside" means a receiver of actor type that is not `self`. The lowering's `type_of` decides this. If the type is unknown, no check is made; the program then runs correctly, it just isn't rejected the way Swift would reject it.
-- **`@MainActor`**
-  - On a type, function or closure, it is accepted and has no effect, because every task runs on the main thread.
-  - `await MainActor.run { … }` runs the closure.
-  - Deviation: no main-actor isolation errors in v1.
-- **Multi-threaded actors** (`Arc` storage + `Mutex`, or a serial queue on a thread pool) only make sense together with a multi-threaded backend. They are deferred with it (§6).
+  - `nonisolated func` is accepted; its own body is outside the actor, so `self`'s state is
+    reached as from outside ("actor-isolated property 'count' can not be referenced from a
+    nonisolated context"). So is the body of a `@Sendable` closure ("… can not be referenced
+    from a Sendable closure", "… can not be mutated from a Sendable closure") and of a task that
+    does not inherit the actor's isolation (`Task.detached`, `addTask`, `async let`, whose
+    initializer is awaited implicitly). `FnCtx::actor_turn` records which contexts are isolated
+    to `self`'s actor; a closure or local function inherits its context's, as `Task { }` does.
+  - "From outside" means a receiver of actor type that is not `self`, or `self` in such a context. The lowering's `type_of` decides this. If the type is unknown, no check is made; the program then runs correctly, it just isn't rejected the way Swift would reject it.
+- **Global actors** (`lower/isolation.rs`): `@MainActor` and the program's `@globalActor` types (which must declare `static let shared`, else "type 'X' does not conform to protocol 'GlobalActor'").
+  - They change nothing at run time: every task runs on the main thread. `await MainActor.run { … }` runs the closure. A sync isolated call under `await` loses the `await` in lowering, as an actor's does (§1.1).
+  - **Declarations.** `isolation::collect` records, before the lowering:
+    - the global functions and `var`s marked with a global actor;
+    - each type's actor;
+    - each member's isolation: its own attribute, else its type's or its extension's, `None` if `nonisolated`;
+    - every function, method and initializer of a name with its labels, parameter types and
+      isolation (`Isolations::overloads`): a call is checked against the overload its labels,
+      then the types of its arguments (where `type_of` knows them), select, else the first one.
+
+    The libraries the program imports are collected too, from their interfaces' declarations,
+    so a client is checked against a library's isolated functions, types and members.
+
+    `let`s, and stored properties of value types, are reachable from anywhere, as in Swift.
+  - **Contexts.** `FnCtx::isolation` holds a context's isolation:
+    - `func` sets it from the declaration;
+    - a closure takes `{ @G in … }` (parsed into `Closure::global_actor`), a hint (`Task.detached` is nonisolated, `MainActor.run` is on the main actor), or the global actor of the function type it is written for (`let f: @MainActor () -> Int = { … }`);
+    - top-level code is on the main actor when it awaits (SE-0343), else nonisolated;
+    - otherwise a context inherits from the enclosing one, and then from its type.
+  - **Checks** (`check_global_isolation`, beside the actor checks), with swiftc 6's messages, which are errors in both language modes:
+    - "call to main actor-isolated global function 'f()' in a synchronous nonisolated context";
+    - "… cannot be called from outside of the actor" / "… cannot be accessed from outside of the actor" (async code without `await`);
+    - "… can not be referenced from global actor 'DB'";
+    - "… can not be mutated from the main actor".
+
+    - an initializer: its own attribute, else its type's (also the implicit and memberwise
+      ones): "call to main actor-isolated initializer 'init(title:)' in a synchronous nonisolated context";
+    - a value of a global-actor function type (`@MainActor () -> Int`, kept by the parser as
+      `Effects::global_actor`): "call to main actor-isolated parameter 'p' in a synchronous
+      nonisolated context" (`let 'f'`, else `function`, as Swift says), and "expression is
+      'async' but is not marked with 'await'" in async code.
+
+    Names are spelled as Swift spells them: `f()`, `f` (unlabeled parameters only), `add(_:to:)`, `init(_:)`. In top-level code that awaits, a variable cannot have a global actor ("top-level code variables cannot have a global actor").
+  - **Not checked.** Members of the global actor type itself.
+  - A `static let` whose initializer makes an object of one of the module's classes or actors
+    (`static let shared = Ledger()`) is a lazy global cell, like a `static var`, so every
+    access reaches the one instance.
+- **`isolated` parameters** (SE-0313): `func f(_ c: isolated Counter)` is isolated to `c`, so its body reaches `c`'s state without `await`; a call from outside the actor awaits ("call to actor-isolated global function 'f' in a synchronous nonisolated context" otherwise), and a non-actor type is "'isolated' parameter type 'Int' does not conform to 'Actor' or 'DistributedActor'".
+- **Multi-threaded actors.** With `--threads N`, each actor and each global actor other than `MainActor` has a serial queue on the thread pool (§2.3.1; stage 4 of the proposal). The isolation checks above are what place the queue's turns: every place that needs `await` takes the turn.
 
 ### 4. `Sendable` and classes
 
-- **Today.** Class objects are `Rc` (`!Send`). `classes.md` §17 specifies `Arc` for a `final class C: Sendable` whose stored properties are all `let`s of `Sendable` types. `alloc_sendable` exists, but the lowering does not use it yet. That lowering is the roadmap item "Sendable classes (Arc)".
-- **With the single-threaded executor.** Nothing crosses a thread. `Task { }` can capture `Rc` classes, which Swift 6 also allows in many region-isolated cases. So v1 does not check `Sendable`: it accepts `Sendable`, `@Sendable` and `@unchecked Sendable`, and ignores them.
-- **With a multi-threaded backend** (deferred):
+- **Today.** Class objects are `Rc` (`!Send`), except a `final class C: Sendable` whose stored properties are all `let`s of `Sendable` types: that one is `Arc<C>`, built with `alloc_sendable` (`classes.md` §17; stage 1 of the proposal below). A class that conforms to `Sendable` and breaks that rule is an error, as in Swift 6. `weak`/`unowned` references to it are `Arc`-backed (`WeakRef<C, Arc<C>>`), and the existential of a class-constrained protocol that refines `Sendable` is `Arc<dyn P>`. As `AnyObject`, an `any P` of another class-constrained protocol, or a thrown error, the object is held in an `Rc<SharedObject<C>>` whose identity, casts and weak references are the `Arc` object's. `T: Sendable` is `T: SwiftSendable`, an auto trait: a value type has it when what it stores does, no class but a Sendable class does, and actors, task handles and continuations implement it (they are `Rc`s until the threaded runtime, so not yet `Send`). A synchronous `@Sendable` closure is `Fn + SwiftSendable`, stored as an `Arc` (stage 2); an `async` one is not yet distinguished.
+- **With the single-threaded executor.** Nothing crosses a thread. `Task { }` can capture `Rc` classes, which Swift 6 also allows in many region-isolated cases. So `Task` closures are not checked for `Sendable` captures, and `@Sendable` on an `async` function type is accepted and ignored. An `@unchecked Sendable` class is an `Arc` whose `var`s are `SyncField`s, which trap on an access that overlaps a modification, in both modes, and `nonisolated(unsafe)` turns off the checks for one declaration (stage 6 of the proposal).
+- **With a multi-threaded backend** (deferred; designed in [the multi-threaded concurrency proposal](design/proposals/multithreaded-concurrency.md), which refines the points below):
   - `spawn` requires `Send + 'static`, and rustc enforces it.
-  - The rewriter turns rustc's "`Rc<C>` cannot be sent between threads safely" / "future cannot be sent between threads safely" into Swift's "capture of 'c' with non-sendable type 'C' in a `@Sendable` closure".
-  - Sendable classes then become `Arc` per §17, and actors become `Arc` + lock.
-  - Building §17 first is a prerequisite for that phase, not for v1.
+  - The rewriter turns rustc's "`Rc<C>` cannot be sent between threads safely" into Swift's "capture of 'c' with non-Sendable type 'C' in a '@Sendable' closure", and the lowering reports the same for an `async` `@Sendable` closure, whose future rustc does not check. Done (stage 5); "future cannot be sent between threads safely" has no case, since a future that is not `Send` stays on its worker. In threaded mode a `static var` that no global actor isolates is "static property 'x' is not concurrency-safe because it is nonisolated global shared mutable state", as in Swift 6.
+  - Actors become `Arc` + lock (Sendable classes are `Arc` already). Done for the threaded executor (§2.3.1): actors are `Arc` with `SyncField`s and a queue, and `T: Sendable` is `T: SwiftSendable + Send + Sync` there.
+- **Region isolation** (SE-0414; stage 7 of the proposal, `lower/region.rs`). A task's closure is a `sending` parameter: Swift 6 rejects one that captures a value the code starting it can still reach (a non-Sendable parameter or `self`: "passing closure as a 'sending' parameter risks causing data races …"), or a non-Sendable local that is used after the task starts ("sending value of non-Sendable type '() async -> ()' risks causing data races"). Rust's `Send` has no such rule, so these come from a pass after lowering, which follows each body that starts a task with the regions the syntax shows. They are errors with `-swift-version 6` and warnings with `--threads` or `-strict-concurrency=complete` (swiftc's Swift 5 mode), at swiftc's positions. The same pass checks values a call sends (to an actor, to a global actor's function, to a nonisolated `async` function, method or protocol requirement from isolated code, with a method's receiver, through a closure value by its type's isolation, for a `sending` parameter), the values an `async let` takes until it is read, the captures of a closure isolated to a global actor (`Task { @MainActor in }`), which are sent one by one, the values a nested function uses where it is called, and the closures in top-level code, which run on the main actor.
 
 ### 5. Effects
 
@@ -2584,13 +2810,12 @@ print(await c.increment())
    - Book chapter "Concurrency" and differences entries.
 
 **Deferred:**
-- stream buffering policies, `onTermination`,
-  `yield`'s result, `resume(with:)` (the rest of `AsyncSequence`, `AsyncStream` and
-  continuations is v1.1, §1.6);
-- task-local values, priorities (parsed and ignored), `addTaskUnlessCancelled`, discarding groups;
-- stored async closures; `any P` with async requirements; async properties (`var x: T { get async }`); `async let` tuple patterns;
-- global actors other than `@MainActor`; distributed actors;
-- multi-threaded execution: `Arc` actors, Sendable classes as `Arc` (§4), `Sendable` checking;
+- `resume(with:)`, a stream's buffering policy held in a variable (the rest of `AsyncSequence`,
+  `AsyncStream` and continuations is v1.1, §1.6);
+- global `@TaskLocal var`s (task-local `static var`s are §1.3.1), priorities (parsed and ignored), `addTaskUnlessCancelled`, discarding groups;
+- `any P` with async requirements; async properties (`var x: T { get async }`); `async let` tuple patterns;
+- distributed actors; the isolation of a global actor type's own members;
+- multi-threaded execution beyond the opt-in executor of §2.3.1: `@Sendable` async closures, `Send` throwing streams, Swift 6's region-isolation errors in the cases the proposal lists as deviations. The design and a staged plan are in [the proposal](design/proposals/multithreaded-concurrency.md) (Sendable classes, `@Sendable` closures, the threaded executor, actors on their own queues and region isolation's errors for task closures, sends and `async let` are done);
 - the tokio backend (§2.4).
 
 ### 7. Diagnostics
@@ -2606,6 +2831,8 @@ diagnostics. The `tests/fail` programs check the key phrase in each.
 | mutating an actor's property from outside | `actor-isolated property 'value' can not be mutated from a nonisolated context` |
 | calling an actor method from outside without `await` | `expression is 'async' but is not marked with 'await'`, plus a note naming the method |
 | mutating a captured `var` in `Task { }` / `addTask` | `mutation of captured var 'x' in concurrently-executing code` |
+| a value that is not Sendable captured by an `async` `@Sendable` closure | `capture of 'x' with non-Sendable type 'C' in a '@Sendable' closure` |
+| `--threads`: a `static var` (or a global `var` outside the main file) no global actor isolates | `static property 'x' is not concurrency-safe because it is nonisolated global shared mutable state` |
 | `any P` with an async requirement | `a protocol with 'async' requirements cannot be used as 'any P' yet` |
 
 Rust errors that could leak are rewritten:
@@ -2855,7 +3082,18 @@ no fit otherwise leaves the call to the ordinary label lookup.
   interface. `main.rs` renames each external interface with `rename_with` (which also sees the
   other modules' protocol requirements) and merges its overload sets into the client's.
 - *Still rejected.* Overloads of a protocol requirement's name (a witness is matched by name), and
-  two declarations with one signature ("invalid redeclaration").
+  two declarations with one signature and one result type ("invalid redeclaration").
+- *Overloads by result type.* Declarations with one signature and different result types
+  (`func value() -> Int`, `func value() -> String`) are an overload set too. Only these hash
+  their result into the name (`fnv(signature + " -> " + result)`), so every other overload keeps
+  its name; their `Candidate::ret` is set. When the argument fit leaves several, the lowering's
+  expected type for the call (`expr_with`'s `expected`: an annotation, a parameter's type, an
+  `as` coercion, a `return`) chooses the overload whose result is that type, else the one whose
+  result it makes optional. `as` and `borrowing` parameters pass the type through
+  (`Lcx::chosen_by_result`). With no context: Swift's "ambiguous use of 'value()'" (the base
+  name alone when every argument is unlabeled), and with a context no overload returns, "no
+  'value' candidates produce the expected contextual result type 'Double'", at the callee's
+  name. `type_of` has no expected type, so such a call types as unknown.
 - *What the user sees.* `diagnostics::text::demangle` drops the `_ts` + hash suffix.
 - *Closure arguments (#317).* A closure fits a function-typed parameter when its written
   parameter types match, or, for `$n` closures, when the highest `$n` it uses gives the

@@ -72,6 +72,11 @@ pub struct Analysis {
     /// created, or that the enclosing function does not own. A closure that owns its captures
     /// (`move`) must get copies of them.
     pub capture_copies: HashMap<Span, Vec<String>>,
+    /// per closure (its body's span): the owned bindings of the enclosing function that it
+    /// captures at their last use, which a `move` closure takes. The lowering copies those whose
+    /// object's lifetime can be observed (`copies.rs`, `capture_copy_stmts`), so that the
+    /// binding keeps its object until its scope ends, as Swift's lexical lifetimes do.
+    pub capture_moves: HashMap<Span, Vec<String>>,
     /// the sequences of `for` loops that borrow (C1 in the proposal): the sequence is used again
     /// after the loop, or is not owned, and the loop body does not change it. The loop iterates
     /// it as `for x in borrow xs`, and its element is a borrow. Also the subjects of `switch`es
@@ -90,6 +95,10 @@ pub struct Analysis {
     /// capture-list entries `[x]` (the name's span) of an owned local `x` that is not used after
     /// the closure is created: the closure can take `x` itself instead of a copy (#443)
     pub last_captures: HashSet<Span>,
+    /// receivers `x` of `x.map { … }`/`x.flatMap { … }` (the name's span) of an owned local that
+    /// is not used after the call: an `Optional`'s `map`, which consumes it, can take `x` itself
+    /// instead of a copy
+    pub last_receivers: HashSet<Span>,
 }
 
 impl MoveSite {
@@ -1131,6 +1140,7 @@ struct Analyzer<'a> {
     ctx: u32,
     sites: &'a mut HashMap<Span, MoveSite>,
     capture_copies: &'a mut HashMap<Span, Vec<String>>,
+    capture_moves: &'a mut HashMap<Span, Vec<String>>,
     capture_origins: &'a mut HashMap<Span, Vec<(String, Span)>>,
     /// the member paths moved so far (`MoveSite::field`)
     member_spans: HashSet<Span>,
@@ -1150,6 +1160,8 @@ struct Analyzer<'a> {
     copy_sites: &'a mut HashMap<Span, bool>,
     /// capture-list entries of an owned local (the name's span): whether it is used afterwards
     capture_sites: &'a mut HashMap<Span, bool>,
+    /// `map`/`flatMap` receivers of an owned local (the name's span): whether it is used afterwards
+    receiver_sites: &'a mut HashMap<Span, bool>,
 }
 
 impl Analyzer<'_> {
@@ -1163,6 +1175,25 @@ impl Analyzer<'_> {
 
     fn is_live(&self, v: VarId, live: &Live) -> bool {
         live.contains(&v) || self.pinned.iter().any(|p| p.contains(&v))
+    }
+
+    /// The bindings `async let`'s initializer `e` reads that are live after it (`live`), as
+    /// [`Analysis::capture_copies`] of the child's closure (keyed by `e`'s span, the body the
+    /// lowering gives that closure, `task.rs`).
+    fn async_let_copies(&mut self, e: &Expr, live: &Live) {
+        let mut used: Vec<(Span, VarId)> = self.r.uses.iter().filter(|(sp, _)| sp.lo >= e.span.lo && sp.hi <= e.span.hi).map(|(sp, v)| (*sp, *v)).collect();
+        used.sort_by_key(|(sp, _)| sp.lo);
+        let mut names: Vec<String> = vec![];
+        for (_, v) in used {
+            let var = self.var(v);
+            if self.tracked(v) && var.owner != Owner::Explicit && var.ctx == self.ctx && self.is_live(v, live) && !names.contains(&var.name) {
+                names.push(var.name.clone());
+            }
+        }
+        if !names.is_empty() {
+            names.sort();
+            self.capture_copies.insert(e.span, names);
+        }
     }
 
     fn record(&mut self, span: Span, kind: MoveKind, origin: Option<Span>) {
@@ -1279,6 +1310,13 @@ impl Analyzer<'_> {
                 ItemKind::Var(v) => {
                     let mut live = out;
                     self.defs(&v.pattern, &mut live);
+                    // `async let x = e`: a child task (a `move` closure) evaluates `e`, so it
+                    // needs a copy of what it reads that is used afterwards, as a closure does
+                    if item.mods.is_async
+                        && let Some(e) = &v.init
+                    {
+                        self.async_let_copies(e, &live);
+                    }
                     match &v.init {
                         Some(e) => self.expr(e, Use::Move, live),
                         None => live,
@@ -1486,26 +1524,7 @@ impl Analyzer<'_> {
                     self.expr(base, Use::Base, live)
                 }
             }
-            ExprKind::Call(callee, args) => {
-                let arg_use = if is_print(callee) { Use::Read } else { Use::Move };
-                // the receiver of a method call is borrowed (`&self`/`&mut self`) while the
-                // arguments are evaluated: `base = base.combine(base)` copies the argument
-                let receiver = match &callee.kind {
-                    ExprKind::Member(base, _) => self.path_root(base),
-                    _ => None,
-                };
-                if let Some(v) = receiver {
-                    live.insert(v);
-                }
-                for a in args.iter().rev() {
-                    self.arg_spans.insert(arg_span(&a.value));
-                    live = self.expr(&a.value, arg_use, live);
-                }
-                match &callee.kind {
-                    ExprKind::Member(base, _) => self.expr(base, Use::Base, live),
-                    _ => self.expr(callee, Use::Base, live),
-                }
-            }
+            ExprKind::Call(_, _) => self.live_expr_call(e, live),
             ExprKind::Subscript(base, args) => {
                 // an element read is a copy already (`ts_get`); a key is moved
                 // (`dict[key]`), and an index is an `Int`
@@ -1517,25 +1536,7 @@ impl Analyzer<'_> {
                 }
                 self.expr(base, Use::Base, live)
             }
-            ExprKind::Binary(op, a, b) => {
-                let u = match op {
-                    BinOp::Eq
-                    | BinOp::Ne
-                    | BinOp::Lt
-                    | BinOp::Le
-                    | BinOp::Gt
-                    | BinOp::Ge
-                    | BinOp::And
-                    | BinOp::Or
-                    | BinOp::Identical
-                    | BinOp::NotIdentical
-                    | BinOp::PatternMatch => Use::Read,
-                    // a range owns its bounds (`lo...hi` of `String`s, a `BTreeMap` range scan, #427)
-                    _ => Use::Move,
-                };
-                live = self.expr(b, u, live);
-                self.expr(a, u, live)
-            }
+            ExprKind::Binary(_, _, _) => self.live_expr_binary(e, u, live),
             ExprKind::Assign(op, lhs, rhs) => {
                 if *op == AssignOp::Assign {
                     self.assigned(lhs, &mut live);
@@ -1558,33 +1559,7 @@ impl Analyzer<'_> {
             // `x!` as a value is `x.unwrap()`, which moves `x`; as a base, `x.as_ref().unwrap()`
             ExprKind::ForceUnwrap(b) => self.expr(b, if u == Use::Base { Use::Base } else { Use::Move }, live),
             ExprKind::OptionalChain(b) | ExprKind::InOut(b) => self.expr(b, Use::Base, live),
-            ExprKind::Ownership(op, b) => match op {
-                OwnershipOp::Consume => {
-                    // an explicit move: never copied
-                    if let ExprKind::Ident(id, _) = &b.kind
-                        && let Some(&v) = self.r.uses.get(&id.span)
-                    {
-                        live.insert(v);
-                        live
-                    } else {
-                        self.expr(b, Use::Read, live)
-                    }
-                }
-                OwnershipOp::Copy => {
-                    // a copy of an owned local at its last use copies nothing the program needs
-                    if let ExprKind::Ident(id, _) = &strip_parens(b).kind
-                        && let Some(&v) = self.r.uses.get(&id.span)
-                        && self.tracked(v)
-                        && self.var(v).ctx == self.ctx
-                        && self.var(v).owner == Owner::Owned
-                    {
-                        let used_later = self.is_live(v, &live);
-                        *self.copy_sites.entry(e.span).or_insert(false) |= used_later;
-                    }
-                    self.expr(b, Use::Read, live)
-                }
-                OwnershipOp::Borrow => self.expr(b, Use::Read, live),
-            },
+            ExprKind::Ownership(_, _) => self.live_expr_ownership(e, live),
             ExprKind::Tuple(args) => {
                 for a in args.iter().rev() {
                     live = self.expr(&a.value, Use::Move, live);
@@ -1618,115 +1593,9 @@ impl Analyzer<'_> {
                 }
                 live
             }
-            ExprKind::Closure(c) => {
-                // `[x]` of an owned local that is not used after the closure is created (#443)
-                for cap in &c.captures {
-                    if let Some(&v) = self.r.uses.get(&cap.name.span)
-                        && cap.ownership.is_none()
-                        && self.tracked(v)
-                        && self.var(v).ctx == self.ctx
-                        && self.var(v).owner == Owner::Owned
-                    {
-                        let used_later = self.is_live(v, &live);
-                        *self.capture_sites.entry(cap.name.span).or_insert(false) |= used_later;
-                    }
-                }
-                // creating the closure reads what it captures (`[x]` included); a `move` closure
-                // needs a copy of a capture that is used afterwards
-                if let Some(caps) = self.r.captures.get(&e.span) {
-                    let mut copies: Vec<String> = caps
-                        .iter()
-                        .filter(|&&v| self.tracked(v))
-                        .filter(|&&v| {
-                            let var = self.var(v);
-                            var.owner != Owner::Explicit && (var.ctx != self.ctx || var.owner == Owner::Borrowed || self.is_live(v, &live))
-                        })
-                        .map(|&v| self.var(v).name.clone())
-                        .collect();
-                    let origins: Vec<(String, Span)> = caps.iter().filter_map(|&v| self.var(v).origin.map(|o| (self.var(v).name.clone(), o))).collect();
-                    if !origins.is_empty() {
-                        let entry = self.capture_origins.entry(c.body.span).or_default();
-                        for o in origins {
-                            if !entry.contains(&o) {
-                                entry.push(o);
-                            }
-                        }
-                    }
-                    if !copies.is_empty() {
-                        let entry = self.capture_copies.entry(c.body.span).or_default();
-                        copies.retain(|n| !entry.contains(n));
-                        entry.extend(copies);
-                        entry.sort();
-                    }
-                    live.extend(caps.iter().copied().filter(|v| self.tracked(*v)));
-                }
-                for cap in &c.captures {
-                    if let Some(&v) = self.r.uses.get(&cap.name.span) {
-                        live.insert(v);
-                    }
-                }
-                live
-            }
+            ExprKind::Closure(_) => self.live_expr_closure(e, live),
             ExprKind::If(i) => self.if_expr(i, u, live),
-            ExprKind::Switch(s) => {
-                let mut all = Live::default();
-                let mut next = Live::default();
-                let mut any_binds = false;
-                for case in s.cases.iter().rev() {
-                    self.fallthrough = next.clone();
-                    self.targets.push(Target { label: None, is_loop: false, exit: live.clone(), head: Live::default() });
-                    let body_in = self.stmts(&case.body, u, live.clone());
-                    self.targets.pop();
-                    let mut case_in = Live::default();
-                    for item in &case.items {
-                        let mut l = body_in.clone();
-                        if let Some(w) = &item.where_clause {
-                            l = self.expr(w, Use::Read, l);
-                        }
-                        self.defs(&item.pattern, &mut l);
-                        l = self.pattern_reads(&item.pattern, l);
-                        // a `case let b as Box` arm casts the (class) value, which copies it
-                        any_binds |= binds(&item.pattern, false) && !casts(&item.pattern);
-                        case_in.extend(l);
-                    }
-                    if case.items.is_empty() {
-                        case_in = body_in;
-                    }
-                    next = case_in.clone();
-                    all.extend(case_in);
-                }
-                // matching a place the function does not own binds borrows (each one is copied
-                // where it is moved), so the subject is not copied as a whole
-                let in_place = self.borrowed_fors.contains(&s.subject.span);
-                let su = if any_binds && !in_place && !self.not_owned_place(&s.subject) { Use::Move } else { Use::Read };
-                // an owned variable that is used again after the `switch` is matched in place, as
-                // a `for` loop borrows its sequence: its bindings borrow, and each one is copied
-                // where it is moved, instead of the whole value being copied. Not when an arm
-                // changes it (a borrow would be alive), and not a captured variable.
-                if su == Use::Move
-                    && let ExprKind::Ident(id, _) = &s.subject.kind
-                    && let Some(v) = self.path_root(&s.subject)
-                    && self.tracked(v)
-                    && self.var(v).ctx == self.ctx
-                    && self.var(v).simple
-                    && !self.r.mutated.get(&v).is_some_and(|ms| ms.iter().any(|m| within(*m, e.span)))
-                    && !s.cases.iter().any(|c| c.items.iter().any(|i| binds_var(&i.pattern) || casts(&i.pattern)))
-                {
-                    self.for_candidates.push((s.subject.span, id.span));
-                }
-                match &strip_parens(&s.subject).kind {
-                    // a tuple of places is matched element by element
-                    ExprKind::Tuple(es) if su == Use::Move => {
-                        let mut live = all;
-                        for e in es.iter().rev() {
-                            let u = if self.not_owned_place(&e.value) && !is_self(&e.value) { Use::Read } else { Use::Move };
-                            live = self.expr(&e.value, u, live);
-                        }
-                        live
-                    }
-                    _ => self.expr(&s.subject, su, all),
-                }
-            }
+            ExprKind::Switch(_) => self.live_expr_switch(e, u, live),
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Char(_)
@@ -1740,6 +1609,229 @@ impl Analyzer<'_> {
             | ExprKind::Macro(_)
             | ExprKind::CasePattern(_)
             | ExprKind::Error => live,
+        }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn live_expr_call(&mut self, e: &Expr, mut live: Live) -> Live {
+        let ExprKind::Call(callee, args) = &e.kind else { unreachable!() };
+        let arg_use = if is_print(callee) { Use::Read } else { Use::Move };
+        // the receiver of a method call is borrowed (`&self`/`&mut self`) while the
+        // arguments are evaluated: `base = base.combine(base)` copies the argument
+        let receiver = match &callee.kind {
+            ExprKind::Member(base, _) => self.path_root(base),
+            _ => None,
+        };
+        // (`x.map { … }` at `x`'s last use: `Analysis::last_receivers`)
+        if let ExprKind::Member(base, m) = &callee.kind
+            && matches!(m.name.as_str(), "map" | "flatMap")
+            && let ExprKind::Ident(id, _) = &strip_parens(base).kind
+            && let Some(&v) = self.r.uses.get(&id.span)
+            && self.tracked(v)
+            && self.var(v).ctx == self.ctx
+            && self.var(v).owner == Owner::Owned
+        {
+            let used_later = self.is_live(v, &live);
+            *self.receiver_sites.entry(id.span).or_insert(false) |= used_later;
+        }
+        if let Some(v) = receiver {
+            live.insert(v);
+        }
+        for a in args.iter().rev() {
+            self.arg_spans.insert(arg_span(&a.value));
+            live = self.expr(&a.value, arg_use, live);
+        }
+        match &callee.kind {
+            ExprKind::Member(base, _) => self.expr(base, Use::Base, live),
+            _ => self.expr(callee, Use::Base, live),
+        }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn live_expr_binary(&mut self, e: &Expr, u: Use, mut live: Live) -> Live {
+        let ExprKind::Binary(op, a, b) = &e.kind else { unreachable!() };
+        let u = match op {
+            BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::And
+            | BinOp::Or
+            | BinOp::Identical
+            | BinOp::NotIdentical
+            | BinOp::PatternMatch => Use::Read,
+            // a range owns its bounds (`lo...hi` of `String`s, a `BTreeMap` range scan, #427)
+            _ => Use::Move,
+        };
+        live = self.expr(b, u, live);
+        self.expr(a, u, live)
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn live_expr_ownership(&mut self, e: &Expr, mut live: Live) -> Live {
+        let ExprKind::Ownership(op, b) = &e.kind else { unreachable!() };
+        match op {
+            OwnershipOp::Consume => {
+                // an explicit move: never copied
+                if let ExprKind::Ident(id, _) = &b.kind
+                    && let Some(&v) = self.r.uses.get(&id.span)
+                {
+                    live.insert(v);
+                    live
+                } else {
+                    self.expr(b, Use::Read, live)
+                }
+            }
+            OwnershipOp::Copy => {
+                // a copy of an owned local at its last use copies nothing the program needs
+                if let ExprKind::Ident(id, _) = &strip_parens(b).kind
+                    && let Some(&v) = self.r.uses.get(&id.span)
+                    && self.tracked(v)
+                    && self.var(v).ctx == self.ctx
+                    && self.var(v).owner == Owner::Owned
+                {
+                    let used_later = self.is_live(v, &live);
+                    *self.copy_sites.entry(e.span).or_insert(false) |= used_later;
+                }
+                self.expr(b, Use::Read, live)
+            }
+            OwnershipOp::Borrow => self.expr(b, Use::Read, live),
+    }
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn live_expr_closure(&mut self, e: &Expr, mut live: Live) -> Live {
+        let ExprKind::Closure(c) = &e.kind else { unreachable!() };
+        // `[x]` of an owned local that is not used after the closure is created (#443)
+        for cap in &c.captures {
+            if let Some(&v) = self.r.uses.get(&cap.name.span)
+                && cap.ownership.is_none()
+                && self.tracked(v)
+                && self.var(v).ctx == self.ctx
+                && self.var(v).owner == Owner::Owned
+            {
+                let used_later = self.is_live(v, &live);
+                *self.capture_sites.entry(cap.name.span).or_insert(false) |= used_later;
+            }
+        }
+        // creating the closure reads what it captures (`[x]` included); a `move` closure
+        // needs a copy of a capture that is used afterwards
+        if let Some(caps) = self.r.captures.get(&e.span) {
+            let mut copies: Vec<String> = caps
+                .iter()
+                .filter(|&&v| self.tracked(v))
+                .filter(|&&v| {
+                    let var = self.var(v);
+                    var.owner != Owner::Explicit && (var.ctx != self.ctx || var.owner == Owner::Borrowed || self.is_live(v, &live))
+                })
+                .map(|&v| self.var(v).name.clone())
+                .collect();
+            let origins: Vec<(String, Span)> = caps.iter().filter_map(|&v| self.var(v).origin.map(|o| (self.var(v).name.clone(), o))).collect();
+            if !origins.is_empty() {
+                let entry = self.capture_origins.entry(c.body.span).or_default();
+                for o in origins {
+                    if !entry.contains(&o) {
+                        entry.push(o);
+                    }
+                }
+            }
+            let mut moved: Vec<String> = caps
+                .iter()
+                .filter(|&&v| self.tracked(v))
+                .filter(|&&v| {
+                    let var = self.var(v);
+                    var.owner == Owner::Owned && var.ctx == self.ctx && !self.is_live(v, &live)
+                })
+                .map(|&v| self.var(v).name.clone())
+                .collect();
+            if !moved.is_empty() {
+                let entry = self.capture_moves.entry(c.body.span).or_default();
+                moved.retain(|n| !entry.contains(n));
+                entry.extend(moved);
+                entry.sort();
+            }
+            if !copies.is_empty() {
+                let entry = self.capture_copies.entry(c.body.span).or_default();
+                copies.retain(|n| !entry.contains(n));
+                entry.extend(copies);
+                entry.sort();
+            }
+            live.extend(caps.iter().copied().filter(|v| self.tracked(*v)));
+        }
+        for cap in &c.captures {
+            if let Some(&v) = self.r.uses.get(&cap.name.span) {
+                live.insert(v);
+            }
+        }
+        live
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn live_expr_switch(&mut self, e: &Expr, u: Use, live: Live) -> Live {
+        let ExprKind::Switch(s) = &e.kind else { unreachable!() };
+        let mut all = Live::default();
+        let mut next = Live::default();
+        let mut any_binds = false;
+        for case in s.cases.iter().rev() {
+            self.fallthrough = next.clone();
+            self.targets.push(Target { label: None, is_loop: false, exit: live.clone(), head: Live::default() });
+            let body_in = self.stmts(&case.body, u, live.clone());
+            self.targets.pop();
+            let mut case_in = Live::default();
+            for item in &case.items {
+                let mut l = body_in.clone();
+                if let Some(w) = &item.where_clause {
+                    l = self.expr(w, Use::Read, l);
+                }
+                self.defs(&item.pattern, &mut l);
+                l = self.pattern_reads(&item.pattern, l);
+                // a `case let b as Box` arm casts the (class) value, which copies it
+                any_binds |= binds(&item.pattern, false) && !casts(&item.pattern);
+                case_in.extend(l);
+            }
+            if case.items.is_empty() {
+                case_in = body_in;
+            }
+            next = case_in.clone();
+            all.extend(case_in);
+        }
+        // matching a place the function does not own binds borrows (each one is copied
+        // where it is moved), so the subject is not copied as a whole
+        let in_place = self.borrowed_fors.contains(&s.subject.span);
+        let su = if any_binds && !in_place && !self.not_owned_place(&s.subject) { Use::Move } else { Use::Read };
+        // an owned variable that is used again after the `switch` is matched in place, as
+        // a `for` loop borrows its sequence: its bindings borrow, and each one is copied
+        // where it is moved, instead of the whole value being copied. Not when an arm
+        // changes it (a borrow would be alive), and not a captured variable.
+        if su == Use::Move
+            && let ExprKind::Ident(id, _) = &s.subject.kind
+            && let Some(v) = self.path_root(&s.subject)
+            && self.tracked(v)
+            && self.var(v).ctx == self.ctx
+            && self.var(v).simple
+            && !self.r.mutated.get(&v).is_some_and(|ms| ms.iter().any(|m| within(*m, e.span)))
+            && !s.cases.iter().any(|c| c.items.iter().any(|i| binds_var(&i.pattern) || casts(&i.pattern)))
+        {
+            self.for_candidates.push((s.subject.span, id.span));
+        }
+        match &strip_parens(&s.subject).kind {
+            // a tuple of places is matched element by element
+            ExprKind::Tuple(es) if su == Use::Move => {
+                let mut live = all;
+                for e in es.iter().rev() {
+                    let u = if self.not_owned_place(&e.value) && !is_self(&e.value) { Use::Read } else { Use::Move };
+                    live = self.expr(&e.value, u, live);
+                }
+                live
+            }
+            _ => self.expr(&s.subject, su, all),
         }
     }
 
@@ -1864,16 +1956,19 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
     let for_origins = std::mem::take(&mut r.for_origins);
     let mut sites = HashMap::default();
     let mut capture_copies = HashMap::default();
+    let mut capture_moves = HashMap::default();
     let mut capture_origins = HashMap::default();
     let mut for_candidates = vec![];
     let mut copy_sites = HashMap::default();
     let mut capture_sites = HashMap::default();
+    let mut receiver_sites = HashMap::default();
     for b in &bodies {
         let mut an = Analyzer {
             r: &r,
             ctx: b.ctx,
             sites: &mut sites,
             capture_copies: &mut capture_copies,
+            capture_moves: &mut capture_moves,
             capture_origins: &mut capture_origins,
             member_spans: HashSet::default(),
             arg_spans: HashSet::default(),
@@ -1884,6 +1979,7 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
             for_candidates: &mut for_candidates,
             copy_sites: &mut copy_sites,
             capture_sites: &mut capture_sites,
+            receiver_sites: &mut receiver_sites,
         };
         if let Some(p) = r.pinned.get(&b.ctx) {
             an.pinned.push(p.clone());
@@ -1899,6 +1995,12 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
                     live = match &item.kind {
                         ItemKind::Var(v) => {
                             an.defs(&v.pattern, &mut live);
+                            // (top-level `async let`, as in `stmt`)
+                            if item.mods.is_async
+                                && let Some(e) = &v.init
+                            {
+                                an.async_let_copies(e, &live);
+                            }
                             match &v.init {
                                 Some(e) => an.expr(e, Use::Move, live),
                                 None => live,
@@ -1915,7 +2017,8 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
     moves.sort_by_key(|s| (s.span.lo, s.span.hi));
     let last_copies = copy_sites.into_iter().filter(|(_, later)| !later).map(|(sp, _)| sp).collect();
     let last_captures = capture_sites.into_iter().filter(|(_, later)| !later).map(|(sp, _)| sp).collect();
-    (Analysis { moves, capture_copies, borrowed_fors: HashSet::default(), capture_origins, for_origins, last_copies, last_captures }, for_candidates)
+    let last_receivers = receiver_sites.into_iter().filter(|(_, later)| !later).map(|(sp, _)| sp).collect();
+    (Analysis { moves, capture_copies, capture_moves, borrowed_fors: HashSet::default(), capture_origins, for_origins, last_copies, last_captures, last_receivers }, for_candidates)
 }
 
 /// Whether span `a` lies within `b`.

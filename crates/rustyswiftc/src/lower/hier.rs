@@ -71,6 +71,10 @@ pub struct HierClass {
     /// (`static_protocol`): the requirement's signature, and the method that dispatches it (a
     /// slot, an entry or a body); the `impl P for X`s call it
     static_wits: Vec<(Box<r::Fn>, String)>,
+    /// the metatype (`lower/meta.rs`): the slots this class adds to its `C__Meta` (its new
+    /// overridable type members), the type members it declares a body for (`C::__C__m`), by
+    /// Rust name, and the slots of its `required` initializers with each one's Rust name
+    pub meta: super::meta::MetaClass,
 }
 
 /// The note on an error for a shape of class inheritance that rustyswift does not implement yet.
@@ -123,6 +127,42 @@ pub(super) fn plain_async(f: &r::Fn) -> bool {
 /// The name of the boxed-future slot of an `open` `async` method `n` (`async_slot`).
 pub(super) fn async_slot_name(n: &str) -> String {
     format!("__ts_async_{n}")
+}
+
+/// How a type parameter of an `open` generic method is passed to the method's slot (#423).
+#[derive(Clone, Debug)]
+pub(super) enum Erasure {
+    /// `T: P`: as `any P` (`Box<dyn P>`), which conforms to `P` (`impl P for Box<dyn P>`)
+    Protocol(String),
+    /// `T: CustomStringConvertible`: as `::rustyswift_rt::AnyDescription`
+    Description,
+}
+
+/// The slot of an `open` generic method `n` whose type parameters are erased (`gen_plan`).
+pub(super) fn gen_slot_name(n: &str) -> String {
+    format!("__ts_gen_{n}")
+}
+
+/// Does Swift type `t` name `n` anywhere (`n`, `[n]`, `n?`, `(n) -> Int`)?
+fn type_mentions(t: &Type, n: &str) -> bool {
+    crate::overloads::type_text(t).split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == n)
+}
+
+/// Does Swift type `t` contain a function type, an opaque or existential type, or `Self`?
+fn type_unerasable(t: &Type) -> bool {
+    match &t.kind {
+        TypeKind::Function { .. } | TypeKind::Some(_) | TypeKind::SelfType => true,
+        TypeKind::Array(e) | TypeKind::Optional(e) | TypeKind::Suppressed(e) => type_unerasable(e),
+        TypeKind::Dictionary(k, v) => type_unerasable(k) || type_unerasable(v),
+        TypeKind::Tuple(ts, _) | TypeKind::Any(ts) | TypeKind::Composition(ts) => ts.iter().any(type_unerasable),
+        TypeKind::Path(segs) => segs.iter().any(|s| s.name.name == "Self" || s.generic_args.iter().any(type_unerasable)),
+        TypeKind::Infer => false,
+    }
+}
+
+/// Is the lowered type `t` the bare type parameter `n`?
+fn ty_is_param(t: &r::Ty, n: &str) -> bool {
+    matches!(&t.kind, r::TyKind::Path(None, p) if p.segments.len() == 1 && p.segments[0].args.is_none() && p.segments[0].ident.name.as_str() == n)
 }
 
 /// Does a lowered method use `impl Trait` (a closure parameter, an opaque result) or generic
@@ -275,6 +315,10 @@ impl<'a> Lcx<'a> {
     /// The field of stored property `prop` declared by `class`, on a receiver: `recv.prop`, or
     /// `recv.__f_C().prop` when `class` has subclasses.
     pub fn class_field(&mut self, recv: PExpr, class: &str, prop: &str, nsp: rustc_span::Span, sp: rustc_span::Span) -> PExpr {
+        // a boxed variable (`boxes.rs`): the local `Rc<Field<T>>` itself
+        if class == super::boxes::BOX_CLASS {
+            return self.rb.expr_ident(prop, nsp);
+        }
         if !class.is_empty() && self.is_dispatch_class(class) {
             let f = self.rb.method(recv, &format!("__f_{class}"), nsp, ThinVec::new(), sp);
             return self.rb.field(f, prop, nsp, sp);
@@ -364,7 +408,7 @@ impl<'a> Lcx<'a> {
     ///
     /// Only the classes of `D`'s own crate count, so a library and its clients agree on the name.
     pub fn slot_alias(&self, c: &str, key: &str) -> Option<String> {
-        if self.ix.hierarchy.superclass.is_empty() || !self.in_hierarchy(c) {
+        if !self.in_hierarchy(c) {
             return None;
         }
         let mut up = self.ix.hierarchy.ancestors(c);
@@ -412,6 +456,19 @@ impl<'a> Lcx<'a> {
         }
         let key = super::item::member_key(m)?;
         let origin = self.ix.hierarchy.ancestors(c).into_iter().rev().find(|a| self.ix.type_members.get(a).is_some_and(|ms| ms.contains_key(&key)));
+        if m.mods.subclassing_mod("override").is_some()
+            && let Some(o) = &origin
+            && let Some(plan) = self.gen_plan(o, &key)
+        {
+            // an `open` generic method: its slot dispatches, in any module (#423)
+            match plan {
+                Ok(_) => return None,
+                Err(why) if self.ix.external.contains(o) => {
+                    return Some(format!("overriding a generic method of another module's class is not supported in rustyswift yet when {why} {IN_PROGRESS}"));
+                }
+                Err(_) => {}
+            }
+        }
         if m.mods.subclassing_mod("override").is_some()
             && !plain_async(f)
             && let Some(o) = &origin
@@ -461,6 +518,252 @@ impl<'a> Lcx<'a> {
         slot.ident = self.rb.ident(&async_slot_name(&n), f.ident.span);
         slot.body = Some(boxed_forward_body(&self.rb, f, &format!("__{c}__{n}"), sp));
         slot
+    }
+
+    // ───────────────────────────────────────────── `open` generic methods (#423)
+
+    /// Records the `open` generic methods of the classes of the crate and of its imports
+    /// (`open_generics`), the protocols whose `any P` can stand for a type parameter
+    /// (`erasable_protos`), and those of this crate that some `open` generic method here may
+    /// erase to (`erased_protos`), which get `impl P for Box<dyn P>`. Run before lowering, since
+    /// a protocol can come before the classes that use it.
+    pub fn compute_open_generics(&mut self, file: &File) {
+        fn walk<'f>(items: &'f [Item], local: bool, out: &mut Vec<(&'f Item, bool)>) {
+            for it in items {
+                out.push((it, local));
+            }
+        }
+        let extern_items = std::mem::take(&mut self.extern_items);
+        let mut all = vec![];
+        walk(&file.items, true, &mut all);
+        walk(&extern_items, false, &mut all);
+        let mut bounds_here: HashSet<String> = HashSet::default();
+        for (it, local) in &all {
+            let (owner, members) = match &it.kind {
+                ItemKind::Class(d) => (d.name.name.clone(), &d.members),
+                ItemKind::Extension(x) => (type_head_name(&x.ty).unwrap_or_default(), &x.members),
+                ItemKind::Protocol(p) => {
+                    let ok_ty = |t: &Type| !type_unerasable(t);
+                    let member_ok = |m: &Item| match &m.kind {
+                        ItemKind::Func(f) => {
+                            !m.mods.is_static && f.generics.params.is_empty() && !f.effects.is_async && f.params.iter().all(|q| ok_ty(&q.ty)) && f.ret.as_ref().is_none_or(ok_ty)
+                        }
+                        ItemKind::Var(v) => !m.mods.is_static && v.ty.as_ref().is_some_and(ok_ty),
+                        _ => false,
+                    };
+                    let inherits_ok = p.inherits.iter().all(|t| type_head_name(t).as_deref() == Some("CustomStringConvertible"));
+                    if inherits_ok && p.primary.is_empty() && p.where_clause.is_empty() && p.members.iter().all(member_ok) {
+                        self.erasable_protos.insert(p.name.name.clone());
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            for m in members {
+                let ItemKind::Func(f) = &m.kind else { continue };
+                if f.generics.params.is_empty() || m.mods.is_static || m.mods.subclassing_mod("open").is_none() || m.mods.subclassing_mod("override").is_some() {
+                    continue;
+                }
+                let Some(key) = super::item::member_key(m) else { continue };
+                if *local {
+                    for b in f.generics.params.iter().flat_map(|g| g.bounds.iter()).chain(f.generics.where_clause.iter().flat_map(|r| match r {
+                        Requirement::Conforms(_, ps) => ps.iter(),
+                        _ => [].iter(),
+                    })) {
+                        bounds_here.extend(type_head_name(b));
+                    }
+                }
+                self.open_generics.insert((owner.clone(), key), m.clone());
+            }
+        }
+        self.extern_items = extern_items;
+        self.erased_protos = bounds_here.into_iter().filter(|p| self.erasable_protos.contains(p) && self.clone_protos.contains(p) && !self.ix.external.contains(p)).collect();
+    }
+
+    /// The imported library that declares type `n`, if one does.
+    fn extern_crate_of(&self, n: &str) -> Option<String> {
+        self.extern_items.iter().zip(&self.extern_crates).find_map(|(it, k)| {
+            let name = match &it.kind {
+                ItemKind::Class(d) | ItemKind::Struct(d) => &d.name.name,
+                ItemKind::Protocol(p) => &p.name.name,
+                _ => return None,
+            };
+            (name == n).then(|| k.clone())
+        })
+    }
+
+    /// How the type parameters of the `open` generic method `key` (mangled) that class `o`
+    /// declares are erased in the method's slot (#423), or why they cannot be: each must be
+    /// constrained by one protocol, `CustomStringConvertible` or one of `o`'s module whose
+    /// `any P` exists, and be the whole type of parameters passed by value. Then the method has
+    /// a slot `__ts_gen_m` taking `any P` (`AnyDescription`) in place of each, so a subclass of
+    /// another module overrides it like any method. `None` when `o` declares no such method:
+    /// one that is not `open` keeps the closed-world entry (`ext_entry`).
+    pub(super) fn gen_plan(&self, o: &str, key: &str) -> Option<Result<Vec<(String, Erasure)>, String>> {
+        let m = self.open_generics.get(&(o.to_string(), key.to_string()))?;
+        let ItemKind::Func(f) = &m.kind else { return None };
+        Some(self.gen_plan_of(o, f))
+    }
+
+    fn gen_plan_of(&self, o: &str, f: &FuncDecl) -> Result<Vec<(String, Erasure)>, String> {
+        if f.effects.is_async {
+            return Err("it is `async`".into());
+        }
+        let names: Vec<String> = f.generics.params.iter().map(|g| g.name.name.clone()).collect();
+        let mut bounds: Vec<Vec<Type>> = f.generics.params.iter().map(|g| g.bounds.clone()).collect();
+        for r in &f.generics.where_clause {
+            match r {
+                Requirement::Conforms(t, ps) if let Some(i) = names.iter().position(|n| matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].generic_args.is_empty() && s[0].name.name == *n)) => {
+                    bounds[i].extend(ps.iter().cloned())
+                }
+                _ => return Err("its `where` clause constrains more than its type parameters' conformances".into()),
+            }
+        }
+        let crate_of = |n: &str| if self.ix.external.contains(n) { self.extern_crate_of(n) } else { None };
+        let mut plan = vec![];
+        for (n, bs) in names.iter().zip(&bounds) {
+            let flat: Vec<&Type> = bs.iter().flat_map(|b| match &b.kind {
+                TypeKind::Composition(ts) => ts.iter().collect::<Vec<_>>(),
+                _ => vec![b],
+            }).collect();
+            let [b] = flat.as_slice() else {
+                return Err(format!("its type parameter `{n}` is not constrained by exactly one protocol"));
+            };
+            let p = type_head_name(b).unwrap_or_default();
+            let e = if p == "CustomStringConvertible" && !self.ix.protocols.contains_key(&p) {
+                Erasure::Description
+            } else if self.ix.protocols.contains_key(&p)
+                && !self.ix.class_protocols.contains(&p)
+                && self.clone_protos.contains(&p)
+                && self.erasable_protos.contains(&p)
+                && self.ix.external.contains(&p) == self.ix.external.contains(o)
+                && crate_of(&p) == crate_of(o)
+            {
+                Erasure::Protocol(p)
+            } else {
+                return Err(format!(
+                    "its type parameter `{n}` is constrained by `{}`, which is not `CustomStringConvertible` or a protocol of the class's module whose `any` type conforms to it",
+                    crate::overloads::type_text(b)
+                ));
+            };
+            plan.push((n.clone(), e));
+        }
+        for q in &f.params {
+            if type_unerasable(&q.ty) {
+                return Err("it takes a closure, an opaque type or `Self`".into());
+            }
+            for n in &names {
+                if type_mentions(&q.ty, n) {
+                    let bare = matches!(&q.ty.kind, TypeKind::Path(s) if s.len() == 1 && s[0].generic_args.is_empty() && s[0].name.name == *n);
+                    if !bare || q.mode != ParamMode::Owned || q.variadic {
+                        return Err(format!("its type parameter `{n}` is not only the type of parameters passed by value (`_ x: {n}`)"));
+                    }
+                }
+            }
+        }
+        if let Some(r) = &f.ret {
+            if type_unerasable(r) {
+                return Err("it returns a closure, an opaque type or `Self`".into());
+            }
+            if let Some(n) = names.iter().find(|n| type_mentions(r, n)) {
+                return Err(format!("its result's type mentions its type parameter `{n}`"));
+            }
+        }
+        Ok(plan)
+    }
+
+    /// `gen_plan` for member `m` that class `c` declares, when the method has a slot.
+    fn gen_plan_ok(&self, c: &str, m: &Item) -> Option<Vec<(String, Erasure)>> {
+        if m.mods.subclassing_mod("override").is_some() {
+            return None;
+        }
+        self.gen_plan(c, &super::item::member_key(m)?)?.ok()
+    }
+
+    /// The lowered type a type parameter is erased to.
+    fn erased_ty(&mut self, e: &Erasure, sp: rustc_span::Span) -> Box<r::Ty> {
+        match e {
+            Erasure::Description => self.rb.ty_path(self.rb.global_path(&["rustyswift_rt", "AnyDescription"], sp)),
+            Erasure::Protocol(p) => {
+                let span = rustyswift_syntax::Span::default();
+                let t = Type { kind: TypeKind::Any(vec![Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: p.clone(), span }, generic_args: vec![] }]), span }]), span };
+                self.ty(&t, TyPos::Other)
+            }
+        }
+    }
+
+    /// The slot of an `open` generic method `f` (lowered) that class `c` declares (`gen_plan`):
+    /// `fn __ts_gen_m(&self, t: Box<dyn P>, …) -> R`, whose default calls `c`'s body with
+    /// `T = Box<dyn P>`. A trait object cannot have a generic method, but it can have this one.
+    fn gen_slot(&mut self, c: &str, f: &r::Fn, plan: &[(String, Erasure)]) -> Box<r::Fn> {
+        let n = f.ident.name.to_string();
+        let sp = f.sig.span;
+        let mut slot = Box::new(f.clone());
+        let erased = |name: &str| plan.iter().any(|(t, _)| t == name);
+        slot.generics.params.retain(|p| !erased(p.ident.name.as_str()));
+        slot.generics.where_clause.predicates.retain(|w| match &w.kind {
+            r::WherePredicateKind::BoundPredicate(b) => !plan.iter().any(|(t, _)| ty_is_param(&b.bounded_ty, t)),
+            _ => true,
+        });
+        for i in 1..slot.sig.decl.inputs.len() {
+            if let Some((_, e)) = plan.iter().find(|(t, _)| ty_is_param(&slot.sig.decl.inputs[i].ty, t)) {
+                slot.sig.decl.inputs[i].ty = self.erased_ty(e, sp);
+            }
+        }
+        slot.ident = self.rb.ident(&gen_slot_name(&n), f.ident.span);
+        slot.body = Some(forward_body(&self.rb, f, &format!("__{c}__{n}"), sp));
+        slot
+    }
+
+    /// The body of the entry of an `open` generic method `f` with a slot: the slot, called with
+    /// each erased argument boxed (`Box::new(t) as Box<dyn P>`, `AnyDescription::new(t)`).
+    fn gen_entry(&mut self, f: &r::Fn, plan: &[(String, Erasure)]) -> Box<r::Block> {
+        let sp = f.sig.span;
+        let mut args = ThinVec::new();
+        for p in f.sig.decl.inputs.iter().skip(1) {
+            let r::PatKind::Ident(_, id, _) = &p.pat.kind else { continue };
+            let v = self.rb.expr_ident(id.name.as_str(), sp);
+            let v = match plan.iter().find(|(t, _)| ty_is_param(&p.ty, t)).map(|(_, e)| e.clone()) {
+                Some(Erasure::Description) => self.rb.call_global(&["rustyswift_rt", "AnyDescription", "new"], thin_vec![v], sp),
+                Some(e @ Erasure::Protocol(_)) => {
+                    let t = self.erased_ty(&e, sp);
+                    let b = self.rb.call_global(&["std", "boxed", "Box", "new"], thin_vec![v], sp);
+                    self.rb.paren(self.rb.cast(b, t, sp), sp)
+                }
+                None => v,
+            };
+            args.push(v);
+        }
+        let call = self.rb.method(self.rb.expr_ident("self", sp), &gen_slot_name(f.ident.name.as_str()), sp, args, sp);
+        self.rb.block_of_expr(call)
+    }
+
+    /// `impl P for Box<dyn P>` for a protocol an `open` generic method erases a type parameter
+    /// to (`erased_protos`): each requirement forwards to the object, so the bodies of the
+    /// method run with `T = any P`.
+    pub fn erased_protocol_impl(&self, p: &str, reqs: &[Box<r::Fn>], sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
+        let mut items = ThinVec::new();
+        for req in reqs {
+            let mut f = req.clone();
+            let fsp = f.sig.span;
+            let mutable = f.sig.decl.inputs.first().and_then(|q| q.to_self()).is_some_and(|s| matches!(s.node, r::SelfKind::Region(_, r::Mutability::Mut)));
+            let this = self.rb.deref(self.rb.deref(self.rb.expr_ident("self", fsp), fsp), fsp);
+            let mut args = thin_vec![self.rb.addr_of(mutable, this, fsp)];
+            for q in f.sig.decl.inputs.iter().skip(1) {
+                if let r::PatKind::Ident(_, id, _) = &q.pat.kind {
+                    args.push(self.rb.expr_ident(id.name.as_str(), fsp));
+                }
+            }
+            let callee = self.rb.expr_path(self.rb.path(&[p, f.ident.name.as_str()], fsp));
+            f.body = Some(self.rb.block_of_expr(self.rb.call(callee, args, fsp)));
+            items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, fsp));
+        }
+        let src = format!("impl {p} for ::std::boxed::Box<dyn {p}> {{}}");
+        let mut out: ThinVec<Box<r::Item>> = crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect();
+        if let Some(r::ItemKind::Impl(i)) = out.first_mut().map(|it| &mut it.kind) {
+            i.items = items;
+        }
+        out
     }
 
     /// The parameters of class `o` that the signature of its method `key` (mangled) mentions.
@@ -673,6 +976,13 @@ impl<'a> Lcx<'a> {
         })
     }
 
+    /// Is the `any P` companion of class protocol `p` (`assoc_exist.rs`) a supertrait of the
+    /// dispatch traits of the classes that adopt it? For a class protocol with a generic
+    /// requirement, which is not dyn-compatible itself.
+    pub fn companion_supertrait(&self, p: &str) -> bool {
+        self.static_protocol(p) && self.pat_exist.get(p).is_some_and(|i| i.class_generic && i.unsupported.is_none())
+    }
+
     /// Does member `m` of class `c` meet a requirement of a `static_protocol` that a class of
     /// `c`'s hierarchy adopts?
     fn static_witness(&self, c: &str, m: &Item) -> bool {
@@ -681,7 +991,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// The superclasses of `c`, root first.
-    fn root_first(&self, c: &str) -> Vec<String> {
+    pub(super) fn root_first(&self, c: &str) -> Vec<String> {
         let mut v = self.ix.hierarchy.ancestors(c);
         v.reverse();
         v
@@ -733,8 +1043,44 @@ impl<'a> Lcx<'a> {
             let mapped = self.rb.method(it, "map", sp, thin_vec![clo], sp);
             Some(self.rb.call_global(&["std", "vec", "Vec", "from_iter"], thin_vec![mapped], sp))
         } else {
-            None
+            self.existential_array_upcast(e, expected, sp)
         }
+    }
+
+    /// An Array of a class (or of a class existential) where an Array of a class existential is
+    /// expected (`let objs: [AnyObject] = boxes`, `[any Shape]`, a parameter, `boxes as
+    /// [AnyObject]`): a new Array of the elements, each coerced as `class_upcast` does (`Rc<C>`
+    /// to `Rc<dyn P>`, `Rc<dyn P>` to `Rc<dyn ClassObject>`).
+    fn existential_array_upcast(&mut self, e: &Expr, expected: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        let TypeKind::Array(target_el) = &self.norm_cow(expected).kind else { return None };
+        let target_el = (**target_el).clone();
+        let Some(TypeKind::Array(src_el)) = self.type_of(e).map(|t| self.norm_ty(&t).kind) else { return None };
+        if matches!(e.kind, ExprKind::Array(_)) || matches!(self.norm_cow(&target_el).kind, TypeKind::Optional(_)) || !self.is_class_existential(&target_el) {
+            return None;
+        }
+        match self.class_of_type(&src_el) {
+            // (a `Sendable` class is an `Arc`: only an `Arc<dyn P>` holds one, `class_upcast`)
+            Some(src) if self.is_sendable_class(&src) && !self.is_arc_existential(&target_el) => return None,
+            Some(_) => {}
+            // `shapes as [AnyObject]`: from another class existential (trait upcasting)
+            None => {
+                let (s, t) = (super::globals::type_source(&src_el), super::globals::type_source(&self.norm_cow(&target_el)));
+                if !self.is_class_existential(&src_el) || s == t || self.is_arc_existential(&src_el) != self.is_arc_existential(&target_el) {
+                    return None;
+                }
+            }
+        }
+        let t = self.ty(&target_el, TyPos::Other);
+        let v = self.place(e, false);
+        let o = self.gensym("o");
+        let param = self.rb.param(self.rb.pat_ident(&o, false, sp), self.rb.ty_infer(sp), sp);
+        let cloned = self.rb.method(self.rb.expr_ident(&o, sp), "clone", sp, ThinVec::new(), sp);
+        let cast = self.rb.cast(cloned, t.clone(), sp);
+        let body = self.rb.block_expr(self.rb.block_of_expr(cast), None);
+        let clo = self.rb.closure(thin_vec![param], Some(t), body, false, sp);
+        let it = self.rb.method(v, "iter", sp, ThinVec::new(), sp);
+        let mapped = self.rb.method(it, "map", sp, thin_vec![clo], sp);
+        Some(self.rb.call_global(&["std", "vec", "Vec", "from_iter"], thin_vec![mapped], sp))
     }
 
     /// A class reference flowing into a superclass type (an annotated `let`, an argument, an
@@ -746,6 +1092,16 @@ impl<'a> Lcx<'a> {
         }
         if let Some(v) = self.hier_array_upcast(e, expected, false, sp) {
             return Some(v);
+        }
+        // a metatype (`Sub.self` where a `Base.Type` is expected): `(v) as ClassType<dyn
+        // Base__Meta>` (`meta.rs`)
+        if let Some(target) = self.metatype_class(expected)
+            && (matches!(&e.kind, ExprKind::Member(_, n) if n.name == "self") || self.type_of(e).is_some_and(|t| self.metatype_class(&t).is_some_and(|c| c != target)))
+        {
+            let v = self.expr_with(e, None);
+            let p = self.rb.paren(v, sp);
+            let t = self.meta_value_ty(&target, sp);
+            return Some(self.rb.cast(p, t, sp));
         }
         let (target_ty, opt) = match self.norm_ty(expected).kind {
             TypeKind::Optional(i) => (*i, true),
@@ -808,7 +1164,7 @@ impl<'a> Lcx<'a> {
         if let Some(s) = src.clone().filter(|s| s == target || self.ix.hierarchy.ancestors(s).iter().any(|a| a == target)) {
             let warn = match kind {
                 CastKind::AsOptional => Some(format!("conditional cast from '{s}' to '{target}' always succeeds")),
-                CastKind::Is => Some(format!("'is' test is always true")),
+                CastKind::Is => Some("'is' test is always true".to_string()),
                 CastKind::AsForce => Some(format!("forced cast from '{s}' to '{target}' always succeeds; did you mean to use 'as'?")),
                 CastKind::As => None,
             };
@@ -895,6 +1251,12 @@ impl<'a> Lcx<'a> {
     /// `super.m(…)` / `super.p` in a member of a subclass: the call (or read) on `self`, of the
     /// body of the nearest superclass that declares the member (`self.__Animal__m(…)`).
     pub fn super_member(&mut self, e: &Expr, expected: Option<&Type>) -> Option<PExpr> {
+        // in a type member of a class with a metatype: the superclass's body (`meta.rs`)
+        if self.meta_self.is_some()
+            && let Some(v) = self.meta_super(e)
+        {
+            return Some(v);
+        }
         if let ExprKind::Assign(op, l, rhs) = &e.kind
             && let ExprKind::Member(b, n) = &l.kind
             && matches!(b.kind, ExprKind::Super)
@@ -1070,7 +1432,7 @@ impl<'a> Lcx<'a> {
         let mut witnesses: Vec<Box<r::Fn>> = vec![];
         let mut static_wits: Vec<(Box<r::Fn>, String)> = vec![];
         if has_conditional {
-            self.err(name.span, format!("conditional extensions of a class in a hierarchy are not supported in rustyswift yet {IN_PROGRESS}"));
+            self.err(name.span, format!("conditional extensions of a class in a hierarchy, and its members with a same-type `where` clause on the class's parameters (`func f() where T == Int`), are not supported in rustyswift yet {IN_PROGRESS}"));
         }
 
         // the fields: `C__Fields` for a dispatch class, plain fields for a leaf
@@ -1128,13 +1490,15 @@ impl<'a> Lcx<'a> {
         let mut ext_items: ThinVec<Box<r::AssocItem>> = ThinVec::new();
         if dispatch {
             let src = format!(
-                "trait __T {{ fn __f_{cname}(&self) -> &{cname}__Fields{params_text}; fn __self_{cname}(&self) -> ::std::rc::Rc<dyn {cname}__Class{params_text}>; }}"
+                "trait __T {{ fn __f_{cname}(&self) -> &{cname}__Fields{params_text}; fn __self_{cname}(&self) -> ::std::rc::Rc<dyn {cname}__Class{params_text}>; {} }}",
+                self.meta_accessor_decl(&cname)
             );
             if let Some(r::ItemKind::Trait(t)) = crate::tokens::parse_items(&self.sess.psess, &src, nsp).pop().map(|i| i.kind) {
                 trait_items.extend(t.items);
             }
         }
         let has_init = all_members.iter().any(|m| matches!(m.kind, ItemKind::Init(_)));
+        let mut meta = super::meta::MetaClass::default();
         for m in all_members {
             let msp = self.sp(m.span);
             let is_override = m.mods.subclassing_mod("override").is_some();
@@ -1175,13 +1539,15 @@ impl<'a> Lcx<'a> {
                     if dispatch { trait_items.push(a) } else { inherent.push(a) }
                 }
                 ItemKind::Subscript(sd) => out.extend(self.hier_subscript_impls(&cname, dispatch, sd, (&generics_text, &params_text))),
-                _ if m.mods.is_static => {
-                    let key = super::item::member_key(m).unwrap_or_default();
-                    if chain_protos.iter().any(|p| self.ix.protocols.get(p).is_some_and(|pi| pi.is_witness(&key))) {
-                        self.err(m.span, format!("a static protocol requirement of a class in a hierarchy is not supported in rustyswift yet {IN_PROGRESS}"));
-                    }
-                    self.member_into(m, &mut inherent, FnKind::Method, false)
+                // a type member of a class with a metatype: a body taking the metatype, and a
+                // slot of `C__Meta` if overridable (`meta.rs`)
+                // (a static protocol requirement's witness too: the conformance calls it with the
+                // class's metatype, `hier_static_reqs`)
+                _ if m.mods.is_static && self.is_meta_member_item(&cname, m) => {
+                    self.meta_member(&cname, m, public, true, &mut inherent, &mut meta)
                 }
+                // (a stored one meeting a protocol requirement: read as `X.n`, `hier_static_reqs`)
+                _ if m.mods.is_static => self.member_into(m, &mut inherent, FnKind::Method, false),
                 ItemKind::Func(_) | ItemKind::Var(_) => {
                     let witness = self.witness_of(&chain_protos, m).is_some();
                     let static_wit = !is_override && self.static_witness(&cname, m);
@@ -1225,6 +1591,15 @@ impl<'a> Lcx<'a> {
                                     let call = self.rb.block_expr(forward_body(&self.rb, f, &sn, f.sig.span), None);
                                     entry.body = Some(self.rb.block_of_expr(self.rb.await_(call, f.sig.span)));
                                     slot_members.insert(sn, n.clone());
+                                    trait_items.push(self.rb.assoc(r::AssocItemKind::Fn(slot.clone()), false, msp));
+                                    slots.push(slot);
+                                } else if dispatch && let Some(plan) = self.gen_plan_ok(&cname, m) {
+                                    // an `open` generic method: a slot taking its type
+                                    // parameters erased, which another module's subclass can
+                                    // override (#423)
+                                    let slot = self.gen_slot(&cname, f, &plan);
+                                    entry.body = Some(self.gen_entry(f, &plan));
+                                    slot_members.insert(slot.ident.name.to_string(), n.clone());
                                     trait_items.push(self.rb.assoc(r::AssocItemKind::Fn(slot.clone()), false, msp));
                                     slots.push(slot);
                                 } else {
@@ -1363,8 +1738,14 @@ impl<'a> Lcx<'a> {
             // the protocols this class adopts are supertraits: `dyn C__Class` conforms, and a
             // subclass inherits the conformance
             let inherited = sup.as_ref().map(|p| self.chain_protocols(p)).unwrap_or_default();
-            for q in chain_protos.iter().filter(|q| !inherited.contains(q) && !self.static_protocol(q)) {
-                bounds.push(self.rb.trait_bound(self.rb.path(&[q], nsp), false));
+            for q in chain_protos.iter().filter(|q| !inherited.contains(q)) {
+                if !self.static_protocol(q) {
+                    bounds.push(self.rb.trait_bound(self.rb.path(&[q], nsp), false));
+                } else if self.companion_supertrait(q) {
+                    // a class protocol with a generic requirement: its `any P` companion, which
+                    // is dyn-compatible, so the class's reference converts to `any P`
+                    bounds.push(self.rb.trait_bound(self.rb.path(&[&format!("__TsDyn_{q}")], nsp), false));
+                }
             }
             let id = self.rb.ident(&format!("{cname}__Class"), nsp);
             out.push(self.rb.trait_(id, g.clone(), bounds, trait_items, public, sp));
@@ -1388,10 +1769,13 @@ impl<'a> Lcx<'a> {
                 out.extend(crate::tokens::parse_items(&self.sess.psess, &src, nsp));
             }
         }
+        if self.ix.hierarchy.meta.contains(&cname) {
+            out.extend(self.meta_items(&cname, dispatch, public, all_members, &mut meta, nsp));
+        }
         if !inherent.is_empty() {
             out.push(self.rb.impl_(g, None, self_ty, inherent, sp));
         }
-        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, generics_text, params_text, generics: g_lowered, extern_sigs: vec![], slot_members, rets, static_wits }));
+        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, generics_text, params_text, generics: g_lowered, extern_sigs: vec![], slot_members, rets, static_wits, meta }));
         out
     }
 
@@ -1540,6 +1924,12 @@ impl<'a> Lcx<'a> {
                         slot.body = None;
                         slot_members.insert(slot.ident.name.to_string(), n.clone());
                         slots.push(slot);
+                    } else if let Some(plan) = self.gen_plan_ok(c, &m) {
+                        // (an `open` generic method's slot, #423)
+                        let mut slot = self.gen_slot(c, &f, &plan);
+                        slot.body = None;
+                        slot_members.insert(slot.ident.name.to_string(), n.clone());
+                        slots.push(slot);
                     }
                     bodies.insert(n);
                     continue;
@@ -1607,6 +1997,8 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+        // (a class with a metatype: its type members' slots and bodies, `meta.rs`)
+        let meta = self.extern_meta(c, &members);
         self.generic_names.pop();
         self.self_types.pop();
         self.diags.truncate(diags);
@@ -1614,7 +2006,7 @@ impl<'a> Lcx<'a> {
             ItemKind::Class(s) => s.name.span,
             _ => decl.span,
         };
-        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, generics_text, params_text, generics: g, extern_sigs: sigs, slot_members, rets, static_wits })
+        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, generics_text, params_text, generics: g, extern_sigs: sigs, slot_members, rets, static_wits, meta })
     }
 
     /// The trait impls of every concrete class of the crate's hierarchies, and their `Drop`.
@@ -1645,7 +2037,8 @@ impl<'a> Lcx<'a> {
             for d in &chain {
                 let a = self.args_text(x, d, sp);
                 let src = format!(
-                    "impl{g} {d}__Class{a} for {x}{p} {{ fn __f_{d}(&self) -> &{d}__Fields{a} {{ &self.__f_{d} }} fn __self_{d}(&self) -> ::std::rc::Rc<dyn {d}__Class{a}> {{ self.__rustyswift_self.get() }} }}"
+                    "impl{g} {d}__Class{a} for {x}{p} {{ fn __f_{d}(&self) -> &{d}__Fields{a} {{ &self.__f_{d} }} fn __self_{d}(&self) -> ::std::rc::Rc<dyn {d}__Class{a}> {{ self.__rustyswift_self.get() }} {} }}",
+                    self.meta_accessor_impl(d, &format!("&{x}__Type"))
                 );
                 let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() else { continue };
                 let (slots, members) = self.hier_class(d).map(|h| (h.slots.clone(), h.slot_members.clone())).unwrap_or_default();
@@ -1681,6 +2074,7 @@ impl<'a> Lcx<'a> {
                 let src = format!("impl{g} ::std::ops::Drop for {x}{p} {{ fn drop(&mut self) {{ {} }} }}", deinits.join(" "));
                 out.extend(crate::tokens::parse_items(&self.sess.psess, &src, sp));
             }
+            out.extend(self.meta_impls(x, &up, sp));
             out.extend(self.hier_class_impl(x, kind, &up, sp));
             out.extend(self.hier_protocol_impls(x, kind, &up, sp));
             if kind == ClassKind::Dispatch {
@@ -1742,6 +2136,10 @@ impl<'a> Lcx<'a> {
                 "fn ts_description(&self) -> ::std::string::String {{ ::std::string::String::from(Self::NAME) + \"<\" + {} + \">\" }} ",
                 parts.join(" + \", \" + ")
             ));
+        }
+        // (the class and its subclasses: `x as? Self`, `class_self_cast`)
+        if kind == ClassKind::Dispatch {
+            src.push_str(&format!("#[inline] fn ts_kind() -> ::std::any::TypeId {{ ::std::any::TypeId::of::<dyn {x}__Class{p}>() }} "));
         }
         if !casts.is_empty() {
             src.push_str(&format!(
@@ -1811,7 +2209,7 @@ impl<'a> Lcx<'a> {
                 continue;
             }
             let Some(pi) = self.ix.protocols.get(&p).cloned() else { continue };
-            let reqs: Vec<Box<r::Fn>> = wits.iter().filter(|f| pi.is_witness(f.ident.name.as_str())).cloned().collect();
+            let reqs: Vec<Box<r::Fn>> = wits.iter().filter(|f| pi.is_witness(super::expr::swift_method_name(f.ident.name.as_str()))).cloned().collect();
             let mut items = ThinVec::new();
             // a requirement met by a slot renamed by `slot_alias` (#378): `fn speak(&self) {
             // self.ts_Animal_speak() }`, which dispatches
@@ -1850,7 +2248,15 @@ impl<'a> Lcx<'a> {
                 let mut body = forward_body(&self.rb, req, &format!("__{y}__{n}"), req.sig.span);
                 let to = sig_owner.get(&n).and_then(|o| self.hier_class(o)).and_then(|h| h.rets.get(&n).cloned()).flatten();
                 let from = self.hier_class(y).and_then(|h| h.rets.get(&n).cloned()).flatten();
-                if let (Some(to), Some(from)) = (to, from) {
+                // (a requirement returning `Self?` met by `Self?`: the same result, which may be a
+                // throwing method's `Result`, `self_reqs.rs`)
+                let same_self = |a: &Type, b: &Type| {
+                    let t = crate::overloads::type_text(a);
+                    t == crate::overloads::type_text(b) && t.contains("Self")
+                };
+                if let (Some(to), Some(from)) = (to, from)
+                    && !same_self(&to, &from)
+                {
                     body = self.covariant_result(body, &to, &from, req.sig.span);
                 }
                 f.body = Some(body);
@@ -1878,6 +2284,8 @@ impl<'a> Lcx<'a> {
                     "fn __ts_set_ref_{s}(&self, newValue: {ty}) {{ {call} }} fn ts_set_{s}(&mut self, newValue: {ty}) {{ {p}::__ts_set_ref_{s}(self, newValue) }} "
                 ));
             }
+            let statics = self.hier_static_reqs(x, &p);
+            items.extend(statics.iter().cloned());
             let src = format!("impl{g} {p} for {x}{gp} {{ {setter_src} }}");
             if let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() {
                 if let r::ItemKind::Impl(i) = &mut imp.kind {
@@ -1888,8 +2296,9 @@ impl<'a> Lcx<'a> {
                 out.push(imp);
             }
             if self.clone_protos.contains(&p) {
+                let meta = if self.existential_protos.contains(&p) { format!("fn __ts_meta_{p}(&self) -> ::std::rc::Rc<dyn __TsMeta_{p}> where Self: 'static {{ ::std::unreachable!() }}") } else { String::new() };
                 let src = format!(
-                    "impl{g} __TsClone_{p} for {x}{gp} {{ fn __ts_clone_{p}(&self) -> ::std::boxed::Box<dyn {p}> where Self: 'static {{ ::std::unreachable!() }} fn __ts_as_any_{p}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} }}"
+                    "impl{g} __TsClone_{p} for {x}{gp} {{ fn __ts_clone_{p}(&self) -> ::std::boxed::Box<dyn {p}> where Self: 'static {{ ::std::unreachable!() }} fn __ts_as_any_{p}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} {meta} }}"
                 );
                 out.extend(crate::tokens::parse_items(&self.sess.psess, &src, sp));
             }
@@ -1900,6 +2309,8 @@ impl<'a> Lcx<'a> {
                     f.body = Some(deref_forward_body(&self.rb, req, &p, req.sig.span));
                     items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, req.sig.span));
                 }
+                // (a type member through the reference's static class)
+                items.extend(statics);
                 let mut setter_src = String::new();
                 for (s, ty) in &settable {
                     setter_src.push_str(&format!(
@@ -1921,6 +2332,81 @@ impl<'a> Lcx<'a> {
         out
     }
 
+    /// The static requirements of protocol `p` (`proto_static_reqs`) in class `x`'s conformance:
+    /// each calls the class's type member with the class's metatype, through its slot
+    /// (`C__Meta::kind(&X__Type)`, overridden by a subclass's `class var`) or its body, as
+    /// `X.kind` does. A requirement whose type mentions `Self`, or one of a generic class, is
+    /// reported.
+    fn hier_static_reqs(&mut self, x: &str, p: &str) -> ThinVec<Box<r::AssocItem>> {
+        let mut out = ThinVec::new();
+        let Some(reqs) = self.proto_static_reqs.get(p).cloned() else { return out };
+        let generic = !self.gp(x).1.is_empty();
+        for req in reqs {
+            let n = req.ident.name.to_string();
+            let fsp = req.sig.span;
+            let mut sig_text: String = req.sig.decl.inputs.iter().map(|q| rustc_ast_pretty::pprust::ty_to_string(&q.ty)).collect::<Vec<_>>().join(",");
+            if let r::FnRetTy::Ty(t) = &req.sig.decl.output {
+                sig_text.push_str(&rustc_ast_pretty::pprust::ty_to_string(t));
+            }
+            let mentions_self = sig_text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| *w == "Self").count() > 0;
+            let callee = if generic || mentions_self { None } else { self.meta_callee(x, &n, fsp) };
+            // a stored `static let`/`static var` of the class or a superclass: `D.n`, as written
+            if callee.is_none()
+                && !generic
+                && !mentions_self
+                && req.sig.decl.inputs.is_empty()
+                && req.sig.header.coroutine_marker.is_none()
+                && let Some(d) = self.stored_static_of(x, super::expr::swift_method_name(&n))
+                && let Some(hsp) = self.hier_class(x).map(|h| h.name_span)
+            {
+                let n = super::expr::swift_method_name(&n).to_string();
+                let read = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::Ident(Ident { name: d, span: hsp }, vec![]), span: hsp }), Ident { name: n, span: hsp }), span: hsp };
+                let v = self.expr(&read);
+                let mut f = req.clone();
+                f.generics.where_clause = Default::default();
+                f.body = Some(self.rb.block_of_expr(v));
+                out.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, fsp));
+                continue;
+            }
+            let Some(callee) = callee else {
+                // (reported once, at the class that adopts the protocol)
+                let adopted_above = self.ix.hierarchy.superclass.get(x).is_some_and(|s| self.chain_protocols(s).iter().any(|q| q == p));
+                if !adopted_above && let Some(hsp) = self.hier_class(x).map(|h| h.name_span) {
+                    let what = if generic {
+                        format!("a static requirement ('{n}') met by a generic class in a hierarchy")
+                    } else if mentions_self {
+                        format!("a static requirement whose type mentions 'Self' ('{n}') met by a class in a hierarchy")
+                    } else {
+                        format!("a static requirement ('{n}') met this way by a class in a hierarchy")
+                    };
+                    self.err(hsp, format!("'{x}' conforms to '{p}': {what} is not supported in rustyswift yet {IN_PROGRESS}"));
+                }
+                continue;
+            };
+            let mut f = req.clone();
+            let mut args = thin_vec![self.rb.addr_of(false, self.rb.expr_ident(&format!("{x}__Type"), fsp), fsp)];
+            for q in &f.sig.decl.inputs {
+                if let r::PatKind::Ident(_, id, _) = &q.pat.kind {
+                    args.push(self.rb.expr_ident(id.name.as_str(), fsp));
+                }
+            }
+            let call = self.rb.call(callee, args, fsp);
+            let call = if f.sig.header.coroutine_marker.is_some() { self.rb.await_(call, fsp) } else { call };
+            f.generics.where_clause = Default::default();
+            f.body = Some(self.rb.block_of_expr(call));
+            out.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, fsp));
+        }
+        out
+    }
+
+    /// The class, `x` or a superclass, that declares a static property `n` that is not a type member.
+    fn stored_static_of(&self, x: &str, n: &str) -> Option<String> {
+        // (a computed one is a type member, `meta_callee`)
+        std::iter::once(x.to_string())
+            .chain(self.ix.hierarchy.ancestors(x))
+            .find(|c| matches!(self.ix.type_members.get(c).and_then(|m| m.get(n)), Some(crate::index::MemberKind::StaticVar)))
+    }
+
     /// The conformance of class `x` to a `static_protocol` `p`: `impl P for X`, and
     /// `impl P for dyn X__Class` for a class with subclasses; the protocol's blanket impl for
     /// `Rc<__T: P + ClassObject>` makes the references conform. `P` has generic or `async`
@@ -1933,7 +2419,7 @@ impl<'a> Lcx<'a> {
         let mut wits: Vec<(Box<r::Fn>, String)> = vec![];
         for y in up {
             for (mut f, target) in self.hier_class(y).map(|h| h.static_wits.clone()).unwrap_or_default() {
-                if wits.iter().any(|(w, _)| w.ident.name == f.ident.name) || !pi.is_witness(f.ident.name.as_str()) {
+                if wits.iter().any(|(w, _)| w.ident.name == f.ident.name) || !pi.is_witness(super::expr::swift_method_name(f.ident.name.as_str())) {
                     continue;
                 }
                 self.subst_fn(x, y, &mut f);
@@ -1982,14 +2468,21 @@ impl<'a> Lcx<'a> {
         let preds: Vec<String> = self
             .chain_protocols(c)
             .into_iter()
-            .filter(|p| !self.ix.class_protocols.contains(p) && !self.static_protocol(p))
-            .map(|p| format!("::std::rc::Rc<__X>: {p}"))
+            .filter_map(|p| {
+                if !self.ix.class_protocols.contains(&p) && !self.static_protocol(&p) {
+                    Some(format!("::std::rc::Rc<__X>: {p}"))
+                } else {
+                    // (the companion supertrait of a class protocol with a generic requirement)
+                    self.companion_supertrait(&p).then(|| format!("::std::rc::Rc<__X>: __TsDyn_{p}"))
+                }
+            })
             .collect();
         let wh = if preds.is_empty() { String::new() } else { format!(" where {}", preds.join(", ")) };
         let (g, p) = self.gp(c);
         let more = g.strip_prefix('<').and_then(|t| t.strip_suffix('>')).map(|t| format!(", {t}")).unwrap_or_default();
         let src = format!(
-            "impl<__X: ?::std::marker::Sized + {c}__Class{p}{more}> {c}__Class{p} for ::std::rc::Rc<__X>{wh} {{ fn __f_{c}(&self) -> &{c}__Fields{p} {{ {c}__Class::__f_{c}(&**self) }} fn __self_{c}(&self) -> ::std::rc::Rc<dyn {c}__Class{p}> {{ {c}__Class::__self_{c}(&**self) }} }}"
+            "impl<__X: ?::std::marker::Sized + {c}__Class{p}{more}> {c}__Class{p} for ::std::rc::Rc<__X>{wh} {{ fn __f_{c}(&self) -> &{c}__Fields{p} {{ {c}__Class::__f_{c}(&**self) }} fn __self_{c}(&self) -> ::std::rc::Rc<dyn {c}__Class{p}> {{ {c}__Class::__self_{c}(&**self) }} {} }}",
+            self.meta_accessor_impl(c, &format!("{c}__Class::__meta_{c}(&**self)"))
         );
         let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() else { return ThinVec::new() };
         let slots = self.hier_class(c).map(|h| h.slots.clone()).unwrap_or_default();
@@ -2005,7 +2498,7 @@ impl<'a> Lcx<'a> {
         thin_vec![imp]
     }
 
-    fn hier_class(&self, c: &str) -> Option<&HierClass> {
+    pub(super) fn hier_class(&self, c: &str) -> Option<&HierClass> {
         self.hier.iter().chain(self.hier_extern.iter()).find(|(n, _)| n == c).map(|(_, h)| h)
     }
 
@@ -2133,7 +2626,7 @@ impl<'a> Lcx<'a> {
                 let n = ancestors.len();
                 let ps = fparams(self, n);
                 let clo = self.rb.closure(ps, None, level, true, asp);
-                let (call, try_kind) = super_init_call(&body.stmts[j]).expect("super.init");
+                let (call, try_kind, awaited) = super_init_call(&body.stmts[j]).expect("super.init");
                 let csp = self.sp(call.span);
                 let failable_target = match &call.kind {
                     ExprKind::Call(_, args) => self.ix.inits.get(sup).is_some_and(|v| v.iter().any(|f| f.failable && f.labels == args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>())),
@@ -2143,6 +2636,7 @@ impl<'a> Lcx<'a> {
                 if let ExprKind::Call(c, _) = &mut call.kind {
                     **c = Expr { kind: ExprKind::Ident(Ident { name: sup.clone(), span: c.span }, vec![]), span: c.span };
                 }
+                let call = if awaited { Expr { kind: ExprKind::Await(Box::new(call.clone())), span: call.span } } else { call };
                 let call = match try_kind {
                     Some(k) => Expr { kind: ExprKind::Try(k, Box::new(call.clone())), span: call.span },
                     None => call.clone(),
@@ -2236,10 +2730,16 @@ impl<'a> Lcx<'a> {
         }
         args.push(clo);
         let mut path = self.rb.path(&["Self", &part_name], ksp);
-        path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
-            span: ksp,
-            args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(self.own_ty(&cname, &cname, ksp))), r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_infer(ksp)))],
-        })));
+        // (a generic initializer's own type parameters first: inferred)
+        let mut targs: ThinVec<r::AngleBracketedArg> = generics
+            .params
+            .iter()
+            .filter(|g| matches!(g.kind, r::GenericParamKind::Type { .. }))
+            .map(|_| r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_infer(ksp))))
+            .collect();
+        targs.push(r::AngleBracketedArg::Arg(r::GenericArg::Type(self.own_ty(&cname, &cname, ksp))));
+        targs.push(r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_infer(ksp))));
+        path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: ksp, args: targs })));
         let mut v = self.rb.call(self.rb.expr_path(path), args, ksp);
         if init.effects.is_async {
             v = self.rb.await_(v, ksp);
@@ -2294,25 +2794,38 @@ impl<'a> Lcx<'a> {
     }
 }
 
-/// `super.init(…)` (or `try super.init(…)`) as a statement: the call (whose callee the caller
-/// replaces with the superclass's name) and its `try`.
-fn super_init_call(s: &Stmt) -> Option<(Expr, Option<TryKind>)> {
+/// `super.init(…)` (or `try super.init(…)`, `await super.init(…)`) as a statement: the call
+/// (whose callee the caller replaces with the superclass's name), its `try` and whether it is
+/// awaited.
+fn super_init_call(s: &Stmt) -> Option<(Expr, Option<TryKind>, bool)> {
     let StmtKind::Expr(e) = &s.kind else { return None };
-    let (inner, k) = match &e.kind {
-        ExprKind::Try(k, inner) => (&**inner, Some(*k)),
-        _ => (e, None),
-    };
+    let mut inner = e;
+    let mut k = None;
+    let mut awaited = false;
+    loop {
+        match &inner.kind {
+            ExprKind::Try(t, i) => {
+                k = Some(*t);
+                inner = i;
+            }
+            ExprKind::Await(i) => {
+                awaited = true;
+                inner = i;
+            }
+            _ => break,
+        }
+    }
     let ExprKind::Call(c, args) = &inner.kind else { return None };
     let ExprKind::Member(b, n) = &c.kind else { return None };
     if !matches!(b.kind, ExprKind::Super) || n.name != "init" {
         return None;
     }
-    Some((Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::SelfType, span: c.span }), args.clone()), span: inner.span }, k))
+    Some((Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::SelfType, span: c.span }), args.clone()), span: inner.span }, k, awaited))
 }
 
 /// Replaces the type parameters named in `map` (`T` → `i64`).
-struct TySubst {
-    map: HashMap<String, Box<r::Ty>>,
+pub(super) struct TySubst {
+    pub(super) map: HashMap<String, Box<r::Ty>>,
 }
 
 impl r::mut_visit::MutVisitor for TySubst {

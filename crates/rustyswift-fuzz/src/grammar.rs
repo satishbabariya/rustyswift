@@ -173,7 +173,7 @@ impl<'r> Gen<'r> {
             0 => format!("{{ {body} }}"),
             1 => format!("{{ {} in {body} }}", self.small_ident()),
             2 => format!("{{ ({}: {}, {}) -> {} in {body} }}", self.small_ident(), self.ty(), self.small_ident(), self.ty()),
-            3 => format!("{{ $0 + $1 }}"),
+            3 => "{ $0 + $1 }".to_string(),
             _ => format!("{{ [{}] {} in {body} }}", self.small_ident(), self.small_ident()),
         };
         self.depth -= 1;
@@ -314,9 +314,9 @@ impl<'r> Gen<'r> {
 
     fn generics(&mut self) -> String {
         match self.r.below(5) {
-            0 => format!("<T>"),
+            0 => "<T>".to_string(),
             1 => format!("<T: {}>", self.r.pick(&["P", "Equatable", "Comparable", "Hashable", "CustomStringConvertible", "Copyable"])),
-            2 => format!("<T, U>"),
+            2 => "<T, U>".to_string(),
             _ => String::new(),
         }
     }

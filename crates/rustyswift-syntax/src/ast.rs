@@ -20,6 +20,9 @@ pub struct File {
     /// `#else` / `#endif` directives and the inactive branches, sorted (the module interface
     /// copies declarations' text without them)
     pub inactive: Vec<Span>,
+    /// a function type with a global actor (`@MainActor () -> Void`) is written somewhere: calls
+    /// of function values are then checked for isolation (rustyswiftc's `isolation.rs`)
+    pub actor_fn_types: bool,
 }
 
 // ───────────────────────────────────────────────────────────── declarations
@@ -37,6 +40,9 @@ pub struct Attribute {
     /// the arguments of a capitalized attribute, parsed as a call's: a property wrapper's
     /// initializer arguments (`@Clamped(0...100)`); `meta` is `None` then
     pub call_args: Option<Vec<Arg>>,
+    /// `@ArrayBuilder<Int>`: the generic arguments of a capitalized attribute that names a
+    /// generic type (a result builder)
+    pub generic_args: Vec<Type>,
     pub span: Span,
 }
 
@@ -90,7 +96,10 @@ pub enum Visibility {
 
 #[derive(Clone, Debug, Default)]
 pub struct Modifiers {
+    /// `static` or `class` (a type member)
     pub is_static: bool,
+    /// `class func` / `class var`: a type member that subclasses can override (`is_static` too)
+    pub is_class: bool,
     pub is_mutating: bool,
     /// `consuming func` (receiver taken by value)
     pub is_consuming: bool,
@@ -115,6 +124,10 @@ pub struct Modifiers {
     pub is_actor: bool,
     /// `nonisolated func` / `nonisolated let` in an actor
     pub is_nonisolated: bool,
+    /// `nonisolated(unsafe) var` (`is_nonisolated` too): concurrency-safety checks are off
+    pub nonisolated_unsafe: bool,
+    /// `class C: @unchecked Sendable`, with the attribute's span
+    pub unchecked_sendable: Option<Span>,
     /// `lazy var` (a stored property computed when first read), with the modifier's span
     pub lazy: Option<Span>,
 }
@@ -248,6 +261,14 @@ pub struct Param {
     /// `@autoclosure`: a call's argument is wrapped in a closure (`() -> T`), so it is
     /// evaluated only when, and each time, the function calls it
     pub autoclosure: bool,
+    /// `@HTMLBuilder _ content: () -> [Node]`: the result builder (SE-0289) the attribute before
+    /// the parameter's name names, as a type (`@ArrayBuilder<Int>`)
+    pub builder: Option<Type>,
+    /// `c: isolated Counter` (SE-0313): the function is isolated to the actor `c` is
+    pub isolated: bool,
+    /// `b: sending Box` (SE-0430): the argument's region is sent to the callee, and the
+    /// parameter is a value nothing else holds (region isolation, `lower/region.rs`)
+    pub sending: bool,
     pub span: Span,
 }
 
@@ -258,6 +279,12 @@ pub struct Effects {
     pub throws: Option<Option<Box<Type>>>,
     /// `rethrows`: `throws` is `Some(None)` too; a call without `try` cannot fail
     pub rethrows: bool,
+    /// a function type's global actor: `@MainActor () -> Void` (never set on a declaration,
+    /// whose attributes say it)
+    pub global_actor: Option<String>,
+    /// `@Sendable` on a function type (`@Sendable () -> Int`). Not an effect, but it travels
+    /// with the function type as the effects do; always `false` on a declaration's effects.
+    pub sendable: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -651,6 +678,41 @@ pub struct Closure {
     pub effects: Effects,
     pub ret: Option<Type>,
     pub body: Block,
+    /// `\Root.a.b`: the closure is a key path literal (its body is the path applied to `$0`,
+    /// or to the typed parameter). It is that closure where a function is expected (SE-0249),
+    /// and a `KeyPath` value elsewhere.
+    pub key_path: Option<Box<KeyPathExpr>>,
+    /// `{ @MainActor in … }`: the global actor the closure is isolated to
+    pub global_actor: Option<Ident>,
+    /// `{ @Sendable in … }` (the closure's inferred type is unchanged; region isolation takes
+    /// the value to be Sendable)
+    pub sendable: bool,
+}
+
+/// A key path literal, `\Person.address?.city` or `\.[0]`.
+#[derive(Clone, Debug)]
+pub struct KeyPathExpr {
+    /// the written root type (`\Person.name`); `None` for `\.name`
+    pub root: Option<Type>,
+    pub components: Vec<KeyPathComponent>,
+    /// written as an argument of a call (`xs.map(\.name)`): a function there, unless the
+    /// parameter is a key path type
+    pub call_arg: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum KeyPathComponent {
+    /// `.name`, `.0`
+    Member(Ident),
+    /// `.self`
+    SelfRef(Span),
+    /// `[args]`
+    Subscript(Vec<Arg>, Span),
+    /// `?` (optional chaining)
+    Optional(Span),
+    /// `!`
+    Force(Span),
 }
 
 /// One entry of a closure's capture list: `[x]`, `[weak self]`, `[unowned obj]`.

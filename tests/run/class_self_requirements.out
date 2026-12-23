@@ -1,0 +1,16 @@
+Token(3) Token(1) false
+Token(0)
+Token(42) token
+Token(9)
+["Token(1)", "Token(2)", "Token(3)"]
+Token(42) Token(2) token
+Note(12) Note(6)
+Note(1)
+Note(7) note
+Note(5)
+Note(7)
+Token(10) -> Token(11) Token(10)
+Note(10) -> Note(20) Note(10)
+7 1
+Point(11) Point(-2) Point(4)
+["Point(7)", "Token(3)", "Note(4)"]

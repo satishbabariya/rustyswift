@@ -256,7 +256,8 @@ body. That is one vtable slot. Section 7 explains why it is not made non-virtual
   `Animal::staticOfAnimal()`, through the index's member lookup along the chain.
 - `class func` and `class var` that are **overridden** are rejected (section 11). Dispatching
   them needs metatypes (`type(of: x).make()`), which RustySwift does not have. A `class func` that no
-  subclass overrides is a `static func`, as today.
+  subclass overrides is a `static func`, as today. (Since implemented with a metatype trait per
+  class: [decision note](../decisions/346-class-member-overrides.md).)
 
 ## 4. Initialization
 
@@ -598,8 +599,8 @@ independent of each other after 2.
 
 | Feature | Why |
 |---|---|
-| Metatypes as values: `type(of: x)`, `T.Type` parameters, `x.dynamicType.init()`, constructing through a `required init` | RustySwift has no metatypes. `required` is checked but has no runtime use. |
-| Overridden `class func` / `class var` | dispatch on a metatype; same reason. `static` members work. |
+| Metatypes as values: `type(of: x)`, `T.Type` parameters, `x.dynamicType.init()`, constructing through a `required init` | RustySwift has no metatypes. `required` is checked but has no runtime use. (Since implemented for class hierarchies with overridable type members: [decision note](../decisions/346-class-member-overrides.md).) |
+| Overridden `class func` / `class var` | dispatch on a metatype; same reason. `static` members work. (Since implemented: same note.) |
 | Covariant subscript and property overrides | a Rust trait method has one signature. Methods are covariant (#350, section 3.1). |
 | Overriding a stored property with another stored property | Swift rejects it too |
 | Actor inheritance; inheriting from a `Sendable` (Arc) class | Swift rejects the first. The second would need `Arc<dyn …>` hierarchies, left out until there is demand. |

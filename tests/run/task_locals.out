@@ -1,0 +1,17 @@
+0 none anonymous
+6 0
+ann
+direct: req#0 0 9
+async let: req#42 42 9
+task: req#42 42 9
+detached: none#0 0 9
+["child: req#42 42 9"]
+after: req#0 0 9
+outside: none#0 0 9
+inside 7
+other 0
+main 0
+bound 3
+[2, 20]
+caught tooDeep(4)
+1
