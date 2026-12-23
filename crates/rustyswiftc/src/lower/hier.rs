@@ -50,6 +50,10 @@ pub struct HierClass {
     /// the class conforms to `CustomStringConvertible` (itself, or through a protocol)
     custom_description: bool,
     has_deinit: bool,
+    /// the associated types it gives the protocols with associated types it conforms to
+    /// (`push_inferred_assoc_types`), by protocol: the `impl P for X` of its class and
+    /// subclasses (`hier_static_protocol_impls`)
+    assoc_types: Vec<(String, Box<r::AssocItem>)>,
     sp: rustc_span::Span,
     /// the class name's span, for errors found at the end of the crate
     name_span: rustyswift_syntax::Span,
@@ -373,8 +377,7 @@ impl<'a> Lcx<'a> {
     /// The crate protocols class `c` conforms to, its superclasses' included (and the protocols
     /// those refine).
     pub fn chain_protocols(&self, c: &str) -> Vec<String> {
-        // (the core's `Identifiable` is a marker in a hierarchy: a protocol with an associated type)
-        self.ix.owners_for(c).into_iter().skip(1).filter(|p| self.ix.protocols.contains_key(p) && !self.is_class(p) && !self.is_core_shared_protocol(p)).collect()
+        self.ix.owners_for(c).into_iter().skip(1).filter(|p| (self.ix.protocols.contains_key(p) || self.is_core_shared_protocol(p)) && !self.is_class(p)).collect()
     }
 
     /// The crate protocols any class of `c`'s hierarchy conforms to (its subclasses' too): a
@@ -963,6 +966,12 @@ impl<'a> Lcx<'a> {
     /// a hierarchy conforms to it through `impl P for X` (`hier_static_protocol_impls`),
     /// whose requirements call the members' slots or entries.
     pub fn static_protocol(&self, p: &str) -> bool {
+        // (a protocol with associated types too: `dyn C__Class` cannot name them)
+        self.generic_req_protocol(p) || self.ix.owners_for(p).iter().any(|q| self.protocol_info(q).is_some_and(|pi| !pi.assoc_types.is_empty()))
+    }
+
+    /// Does protocol `p` (or one it refines) have a generic or `async` requirement?
+    pub fn generic_req_protocol(&self, p: &str) -> bool {
         self.ix.owners_for(p).iter().any(|q| {
             let Some(pi) = self.ix.protocols.get(q) else { return false };
             pi.methods.iter().any(|k| {
@@ -980,7 +989,7 @@ impl<'a> Lcx<'a> {
     /// dispatch traits of the classes that adopt it? For a class protocol with a generic
     /// requirement, which is not dyn-compatible itself.
     pub fn companion_supertrait(&self, p: &str) -> bool {
-        self.static_protocol(p) && self.pat_exist.get(p).is_some_and(|i| i.class_generic && i.unsupported.is_none())
+        self.generic_req_protocol(p) && self.pat_exist.get(p).is_some_and(|i| i.class_generic && i.unsupported.is_none())
     }
 
     /// Does member `m` of class `c` meet a requirement of a `static_protocol` that a class of
@@ -1412,17 +1421,13 @@ impl<'a> Lcx<'a> {
                 "Equatable" | "Hashable" | "Comparable" if !self.ix.protocols.contains_key(&n) => {}
                 // markers: nothing to lower
                 "Identifiable" | "Sendable" | "Codable" | "Encodable" | "Decodable" if !self.ix.protocols.contains_key(&n) => {}
-                // the core's `Identifiable` (`stdlib/Identifiable.swift`) is a marker in a
-                // hierarchy (a protocol with an associated type)
-                "Identifiable" if self.is_core_shared_protocol(&n) => {}
+                // the core's (`stdlib/Identifiable.swift`): `hier_static_protocol_impls`
+                _ if self.is_core_shared_protocol(&n) => {}
                 // a thrown class object is a `ClassError` (`class_error_value`)
                 "Error" if !self.ix.protocols.contains_key(&n) => {}
                 _ if self.ix.protocols.contains_key(&n) && !self.is_class(&n) => {
                     if self.ix.owners_for(&n).iter().any(|p| p == "CustomStringConvertible") {
                         custom_description = true;
-                    }
-                    if self.ix.protocols.get(&n).is_some_and(|p| !p.assoc_types.is_empty()) {
-                        self.err(c.span, format!("a protocol with associated types as a conformance of a class in a hierarchy is not supported in rustyswift yet {IN_PROGRESS}"));
                     }
                 }
                 _ => self.err(c.span, format!("the conformance of a class in a hierarchy to '{n}' is not supported in rustyswift yet {IN_PROGRESS}")),
@@ -1775,7 +1780,15 @@ impl<'a> Lcx<'a> {
         if !inherent.is_empty() {
             out.push(self.rb.impl_(g, None, self_ty, inherent, sp));
         }
-        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, generics_text, params_text, generics: g_lowered, extern_sigs: vec![], slot_members, rets, static_wits, meta }));
+        let mut assoc_types = vec![];
+        for p in self.chain_protocols(&cname) {
+            if self.protocol_info(&p).is_some_and(|pi| !pi.assoc_types.is_empty()) {
+                let mut a = ThinVec::new();
+                self.push_inferred_assoc_types(&cname, &p, all_members, &mut a);
+                assoc_types.extend(a.into_iter().map(|i| (p.clone(), i)));
+            }
+        }
+        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, assoc_types, sp, name_span: name.span, generics_text, params_text, generics: g_lowered, extern_sigs: vec![], slot_members, rets, static_wits, meta }));
         out
     }
 
@@ -2006,7 +2019,7 @@ impl<'a> Lcx<'a> {
             ItemKind::Class(s) => s.name.span,
             _ => decl.span,
         };
-        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, generics_text, params_text, generics: g, extern_sigs: sigs, slot_members, rets, static_wits, meta })
+        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, assoc_types: vec![], sp, name_span, generics_text, params_text, generics: g, extern_sigs: sigs, slot_members, rets, static_wits, meta })
     }
 
     /// The trait impls of every concrete class of the crate's hierarchies, and their `Drop`.
@@ -2427,6 +2440,33 @@ impl<'a> Lcx<'a> {
             }
         }
         let mut items = ThinVec::new();
+        // the nearest declaration of each associated type
+        for y in up {
+            for (q, a) in self.hier_class(y).map(|h| h.assoc_types.clone()).unwrap_or_default() {
+                if q == p && !items.iter().any(|i: &Box<r::AssocItem>| i.kind.ident() == a.kind.ident()) {
+                    items.push(a);
+                }
+            }
+        }
+        // one a library superclass gives (its `HierClass` has none): the superclass's
+        if let Some(parent) = up.get(1)
+            && let Some(pp) = self.hier_class(parent).map(|h| h.params_text.clone())
+        {
+            let mut names: Vec<String> = self.ix.owners_for(p).iter().filter_map(|q| self.protocol_info(q)).flat_map(|pi| pi.assoc_types.iter().cloned()).collect();
+            names.sort();
+            names.dedup();
+            for a in names {
+                if items.iter().any(|i: &Box<r::AssocItem>| i.kind.ident().is_some_and(|id| id.name.as_str() == a)) {
+                    continue;
+                }
+                let src = format!("impl __X for __Y {{ type {a} = <{parent}{pp} as {p}>::{a}; }}");
+                if let Some(imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop()
+                    && let r::ItemKind::Impl(i) = imp.kind
+                {
+                    items.extend(i.items);
+                }
+            }
+        }
         for (req, target) in &wits {
             let mut f = req.clone();
             let this = self.rb.deref(self.rb.expr_ident("self", sp), sp);

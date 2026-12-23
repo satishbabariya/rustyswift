@@ -1,0 +1,5 @@
+[package]
+name = "KennelApp"
+type = "bin"
+[dependencies]
+Kennel = { path = "../Kennel" }
