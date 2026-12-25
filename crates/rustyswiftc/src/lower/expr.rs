@@ -1341,9 +1341,11 @@ impl<'a> Lcx<'a> {
     #[allow(unused_variables)]
     fn foundation_string_method_fix(&mut self, e: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
         let ExprKind::Call(callee, args) = &e.kind else { return None };
-        if let ExprKind::Member(_, name) = &callee.kind
+        if let ExprKind::Member(base, name) = &callee.kind
             && let Some(fix) = foundation_string_method(&name.name, args)
-            && !self.ix.methods_by_base.contains_key(&name.name) {
+            && !self.ix.methods_by_base.contains_key(&name.name)
+            // (a receiver known to be something else keeps its own method: a Rust type's `range(of:)`)
+            && self.type_of(base).is_none_or(|t| self.is_type_named(&t, "String") || self.is_type_named(&t, "Substring")) {
             return Some({
                 self.err_with_note(name.span, format!("`{}` is Foundation and is not available", foundation_signature(&name.name, args)), fix);
                 self.rb.err_expr(sp)
@@ -11633,7 +11635,8 @@ fn foundation_string_method(name: &str, args: &[Arg]) -> Option<&'static str> {
     Some(match (name, labels.as_slice()) {
         ("trimmingCharacters", [Some("in")]) => "use `String(s.trim())` (Rust's `trim`, also `trim_start()`, `trim_end()`, `trim_matches(c)`, gives a borrowed `&str`)",
         ("components", [Some("separatedBy")]) => "use `s.split(separator: \",\")` (Swift) or Rust's `s.split(\", \")`",
-        ("replacingOccurrences", [Some("of"), Some("with")]) => "use Rust's `s.replace(old, new)`",
+        ("replacingOccurrences", [Some("of"), Some("with")]) => "use Rust's `s.replace(old, new)`, or the standard library's `s.replacing(old, with: new)`",
+        ("range", [Some("of")]) => "use the standard library's `s.firstRange(of: other)`",
         ("padding", [Some("toLength"), Some("withPad"), Some("startingAt")]) => "use a Rust format spec: `String(s, format: \"<8\")`",
         _ => return None,
     })
