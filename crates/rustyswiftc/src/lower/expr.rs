@@ -99,7 +99,7 @@ const OPTION_SET_METHODS: &[&str] = &[
 ];
 
 /// `FloatingPoint` methods whose number arguments have the receiver's type.
-const FLOAT_ARG_METHODS: &[&str] = &["truncatingRemainder", "formTruncatingRemainder", "remainder", "addingProduct", "advanced", "distance", "isEqual", "isLess", "isLessThanOrEqualTo"];
+const FLOAT_ARG_METHODS: &[&str] = &["truncatingRemainder", "formTruncatingRemainder", "remainder", "formRemainder", "addingProduct", "advanced", "distance", "isEqual", "isLess", "isLessThanOrEqualTo"];
 
 /// `BinaryInteger` methods whose number arguments have the receiver's type.
 const INT_ARG_METHODS: &[&str] = &["isMultiple", "quotientAndRemainder", "distance"];

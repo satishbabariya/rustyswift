@@ -38,6 +38,26 @@ extension FloatingPoint {
         return r
     }
 
+    /// The IEEE 754 remainder of dividing this value by `other`: `self - other * q`, with `q` the
+    /// quotient rounded to the nearest integer, ties to even. It lies within `other`'s half
+    /// magnitude.
+    @inlinable
+    public func remainder(dividingBy other: Self) -> Self {
+        var r = truncatingRemainder(dividingBy: other)
+        let m = other.magnitude
+        let twice = r.magnitude + r.magnitude
+        if twice > m || (twice == m && ((self - r) / other).truncatingRemainder(dividingBy: 2) != 0) {
+            r = r > 0 ? r - m : r + m
+        }
+        return r
+    }
+
+    /// Replaces this value with its IEEE 754 remainder of dividing by `other`.
+    @inlinable
+    public mutating func formRemainder(dividingBy other: Self) {
+        self = remainder(dividingBy: other)
+    }
+
     /// This value rounded to an integral value by `rule`. (Its Rust name is `ts_rounded_1`, the
     /// call lowering's name for the one-argument `rounded`.)
     @inlinable
