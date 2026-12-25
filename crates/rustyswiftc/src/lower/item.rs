@@ -567,6 +567,10 @@ impl<'a> Lcx<'a> {
                 }),
                 shared_async_fns: shared.iter().filter(|s| s.2).map(|s| s.0.clone()).collect(),
                 shared_fns: shared.iter().map(|s| s.0.clone()).collect(),
+                fn_key: Some((
+                    if kind == FnKind::Free { String::new() } else { self.self_types.last().cloned().unwrap_or_default() },
+                    crate::index::mangle(&f.name.name, &crate::index::param_labels(&f.params)),
+                )),
                 ..Default::default()
             });
             // a lifted function's boxes (`lifted.rs`): its parameter is the box itself

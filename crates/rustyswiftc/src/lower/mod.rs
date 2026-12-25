@@ -229,6 +229,8 @@ pub struct FnCtx {
     /// an `async` function or method: its node in the call graph of awaited calls
     /// (`async_rec.rs`)
     pub async_key: Option<async_rec::AsyncKey>,
+    /// the function or method being lowered: (owner, mangled name), for its recursive calls
+    pub fn_key: Option<(String, String)>,
 }
 
 /// How `self` is reached inside a class's code (`class.rs`).
