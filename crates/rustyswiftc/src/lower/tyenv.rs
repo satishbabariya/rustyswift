@@ -145,6 +145,19 @@ pub fn is_comparison(op: BinOp) -> bool {
 }
 
 /// Replace type parameters by name (`T` → `Int`), and `Self` by `self_ty`.
+/// The type of `xs.lazy`, as the lowering's types see it (`LazySequence<E>`).
+pub(crate) fn lazy_sequence(e: Type) -> Type {
+    Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "LazySequence".into(), span: Span::DUMMY }, generic_args: vec![e] }]), span: Span::DUMMY }
+}
+
+/// The element of a `LazySequence<E>` (`lazy_sequence`).
+pub(crate) fn lazy_elem(t: &Type) -> Option<Type> {
+    match &t.kind {
+        TypeKind::Path(segs) if let [seg] = segs.as_slice() && seg.name.name == "LazySequence" && let [e] = seg.generic_args.as_slice() => Some(e.clone()),
+        _ => None,
+    }
+}
+
 pub(crate) fn subst(t: &Type, map: &HashMap<String, Type>, self_ty: Option<&Type>) -> Type {
     let go = |t: &Type| Box::new(subst(t, map, self_ty));
     match &t.kind {
@@ -1252,6 +1265,14 @@ impl<'a> Lcx<'a> {
             };
         }
         let bt = self.type_of(base)?;
+        // `orders.lazy`: a lazy view of the elements, `LazySequence<Order>` (its `filter`/`map`
+        // closures take an element)
+        if name.name == "lazy"
+            && !self.ix.types.contains("LazySequence")
+            && let Some(e) = self.seq_elem(&self.norm_ty(&bt))
+        {
+            return Some(lazy_sequence(e));
+        }
         // `stock?.item.sku`: the step's own type is taken from the base's unwrapped value
         // (`type_of` makes the whole chain optional)
         if let TypeKind::Optional(_) = &self.norm_cow(&bt).kind
@@ -1765,9 +1786,10 @@ impl<'a> Lcx<'a> {
     }
 
     /// Element type of a builtin sequence (`[T]` → `T`, `String` → `Character`).
-    fn seq_elem(&self, t: &Type) -> Option<Type> {
+    pub fn seq_elem(&self, t: &Type) -> Option<Type> {
         match &t.kind {
             TypeKind::Array(e) => Some((**e).clone()),
+            _ if let Some(e) = lazy_elem(t) => Some(e),
             _ if self.is_type_named(t, "String") => Some(named_type("Character")),
             _ => self.generic_seq_elem(t),
         }
@@ -1972,6 +1994,10 @@ impl<'a> Lcx<'a> {
                 ("compactMap", _) => return None,
                 _ => r,
             };
+            // (a lazy view stays lazy: `orders.lazy.map(\.id)`)
+            if lazy_elem(&o).is_some() {
+                return Some(lazy_sequence(r));
+            }
             return Some(mk(TypeKind::Array(Box::new(r))));
         }
         // `ids.compactMap(bank.balance)`: a function value's result
@@ -1986,6 +2012,9 @@ impl<'a> Lcx<'a> {
                 ("compactMap", _) => return None,
                 (_, r) => mk(r),
             };
+            if lazy_elem(&o).is_some() {
+                return Some(lazy_sequence(r));
+            }
             return Some(mk(TypeKind::Array(Box::new(r))));
         }
         // `parts.map(String.init)`: an Array of that type
@@ -2069,6 +2098,19 @@ impl<'a> Lcx<'a> {
                 if self.is_type_named(&o, "String") || self.is_type_named(&o, "Substring") =>
             {
                 named_type("String")
+            }
+            // a lazy view: `filter` and `prefix` keep it lazy; `first(where:)` is an element
+            (TypeKind::Path(_), _) if let Some(e) = lazy_elem(&o) => match name {
+                "filter" | "prefix" | "dropFirst" | "drop" => o.clone(),
+                "first" | "min" | "max" => mk(TypeKind::Optional(Box::new(e))),
+                _ => return None,
+            },
+            // `s.first { … }`, `s.max(by:)`, `s.randomElement()`: a `Character?`
+            (TypeKind::Path(_), "first" | "last" | "min" | "max" | "randomElement")
+                if (self.is_type_named(&o, "String") || self.is_type_named(&o, "Substring"))
+                    && matches!(args, [] | [Arg { value: Expr { kind: ExprKind::Closure(_), .. }, .. }]) =>
+            {
+                mk(TypeKind::Optional(Box::new(named_type("Character"))))
             }
             // `firstRange(of:)`: a range of `String.Index`es (`Int` offsets)
             (TypeKind::Path(_), "firstRange") if self.is_type_named(&o, "String") => {

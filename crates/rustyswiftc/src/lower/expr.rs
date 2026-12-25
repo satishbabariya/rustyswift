@@ -3188,7 +3188,7 @@ impl<'a> Lcx<'a> {
             return matches!(n.as_str(), "std" | "core" | "alloc") || self.ix.imported_modules.contains_key(n) || self.is_extern_crate(n);
         }
         // (Swift types the runtime provides without a `builtin_type` entry)
-        const SWIFT_TYPES: &[&str] = &["Self", "Error", "Never", "Void", "Any", "AnyObject", "Task", "TaskGroup", "ThrowingTaskGroup", "AsyncStream", "AsyncThrowingStream", "CheckedContinuation", "UnsafeContinuation", "Unicode", "StaticString"];
+        const SWIFT_TYPES: &[&str] = &["Self", "Error", "Never", "Void", "Any", "AnyObject", "Task", "TaskGroup", "ThrowingTaskGroup", "AsyncStream", "AsyncThrowingStream", "CheckedContinuation", "UnsafeContinuation", "Unicode", "StaticString", "LazySequence"];
         !self.is_generic_name(n) && !self.ix.types.contains(n) && !self.ix.protocols.contains_key(n) && builtin_type(n).is_none() && !SWIFT_TYPES.contains(&n.as_str())
     }
 
@@ -6092,12 +6092,15 @@ impl<'a> Lcx<'a> {
     fn user_op_params(&self, l: &Expr, r: &Expr, op: &str) -> Option<(Type, Type)> {
         let mut found: Vec<(String, Type, Type)> = vec![];
         for e in [l, r] {
-            if let Some(Recv::Crate(o)) = self.type_of(e).map(|t| self.recv_of(&t)) {
+            let Some(t) = self.type_of(e) else { continue };
+            if let Recv::Crate(o) = self.recv_of(&t) {
+                // (a generic type's parameters as the operand binds them: `Vec2<Double> * 2`)
+                let map = self.owner_subst(&self.norm_ty(&t), |_| true);
                 for f in self.ix.methods_on(&o, op) {
                     if let [a, b] = f.param_types.as_slice()
                         && !found.iter().any(|(m, ..)| *m == f.mangled)
                     {
-                        found.push((f.mangled.clone(), a.clone(), b.clone()));
+                        found.push((f.mangled.clone(), super::tyenv::subst(a, &map, None), super::tyenv::subst(b, &map, None)));
                     }
                 }
             }
@@ -7110,6 +7113,8 @@ impl<'a> Lcx<'a> {
                     }
                     // `w.map { $0.isLetter ? $0 : " " }`: a string's elements are `Character`s (#209)
                     _ if self.is_type_named(t, "String") => Some(crate::index::named_type("Character")),
+                    // `orders.lazy.filter { $0.total > 15 }`: a lazy view's elements
+                    _ if let Some(e) = super::tyenv::lazy_elem(&self.norm_cow(t)) => Some(e),
                     // `s.map { "\($0)" }` with `S: Sequence`: `S.Element` (#384)
                     // (and the program's own collections: `floor.firstIndex { $0?.item.sku == sku }`)
                     _ => self.generic_seq_elem(&self.norm_cow(t)).or_else(|| self.user_seq_elem(&self.norm_cow(t))),

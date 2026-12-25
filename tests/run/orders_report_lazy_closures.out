@@ -1,0 +1,9 @@
+revenue: 54.97
+["Ax3", "Bx3", "Cx4"]
+[1, 3] 1: 24.98
+[1, 3]
+#1 [A+B] pending
+#2 [A] shipped
+#3 [C+B] pending
+[2] [1, 3]
+1 2
