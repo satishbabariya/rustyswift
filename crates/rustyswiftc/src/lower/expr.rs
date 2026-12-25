@@ -3188,7 +3188,7 @@ impl<'a> Lcx<'a> {
             return matches!(n.as_str(), "std" | "core" | "alloc") || self.ix.imported_modules.contains_key(n) || self.is_extern_crate(n);
         }
         // (Swift types the runtime provides without a `builtin_type` entry)
-        const SWIFT_TYPES: &[&str] = &["Self", "Error", "Never", "Void", "Any", "AnyObject", "Task", "TaskGroup", "ThrowingTaskGroup", "AsyncStream", "AsyncThrowingStream", "CheckedContinuation", "UnsafeContinuation", "Unicode", "StaticString"];
+        const SWIFT_TYPES: &[&str] = &["Self", "Error", "Never", "Void", "Any", "AnyObject", "Task", "TaskGroup", "ThrowingTaskGroup", "AsyncStream", "AsyncThrowingStream", "CheckedContinuation", "UnsafeContinuation", "Unicode", "StaticString", "LazySequence"];
         !self.is_generic_name(n) && !self.ix.types.contains(n) && !self.ix.protocols.contains_key(n) && builtin_type(n).is_none() && !SWIFT_TYPES.contains(&n.as_str())
     }
 
@@ -6092,12 +6092,17 @@ impl<'a> Lcx<'a> {
     fn user_op_params(&self, l: &Expr, r: &Expr, op: &str) -> Option<(Type, Type)> {
         let mut found: Vec<(String, Type, Type)> = vec![];
         for e in [l, r] {
-            if let Some(Recv::Crate(o)) = self.type_of(e).map(|t| self.recv_of(&t)) {
+            let Some(t) = self.type_of(e) else { continue };
+            if let Recv::Crate(o) = self.recv_of(&t) {
+                // (a generic type's parameters as the operand binds them: `Vec2<Double> * 2`)
+                let map = self.owner_subst(&self.norm_ty(&t), |_| true);
                 for f in self.ix.methods_on(&o, op) {
                     if let [a, b] = f.param_types.as_slice()
                         && !found.iter().any(|(m, ..)| *m == f.mangled)
                     {
-                        found.push((f.mangled.clone(), a.clone(), b.clone()));
+                        // (not the operator's own generic parameters)
+                        let own: crate::fx::HashMap<String, Type> = map.iter().filter(|(k, _)| !f.generics.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+                        found.push((f.mangled.clone(), super::tyenv::subst(a, &own, None), super::tyenv::subst(b, &own, None)));
                     }
                 }
             }
@@ -7110,6 +7115,8 @@ impl<'a> Lcx<'a> {
                     }
                     // `w.map { $0.isLetter ? $0 : " " }`: a string's elements are `Character`s (#209)
                     _ if self.is_type_named(t, "String") => Some(crate::index::named_type("Character")),
+                    // `orders.lazy.filter { $0.total > 15 }`: a lazy view's elements
+                    _ if let Some(e) = super::tyenv::lazy_elem(&self.norm_cow(t)) => Some(e),
                     // `s.map { "\($0)" }` with `S: Sequence`: `S.Element` (#384)
                     // (and the program's own collections: `floor.firstIndex { $0?.item.sku == sku }`)
                     _ => self.generic_seq_elem(&self.norm_cow(t)).or_else(|| self.user_seq_elem(&self.norm_cow(t))),
@@ -10990,9 +10997,35 @@ pub fn binop_text(op: BinOp) -> &'static str {
 impl<'a> Lcx<'a> {
     /// `f`, a function-typed (`impl FnMut`) parameter of the current function, lent instead of moved:
     /// `&mut f`, cast to `&mut dyn FnMut(A) -> B` when `dyn_cast`.
+    /// Is `name` a function-typed parameter of the function being lowered, or of the one
+    /// enclosing the closure being lowered (`children.forEach { $0.walk(visit) }`), not shadowed?
+    fn fn_param_in_scope(&self, name: &str) -> bool {
+        let n = self.fns.len();
+        for (i, f) in self.fns.iter().enumerate().rev() {
+            if f.fn_params.contains(name) {
+                return true;
+            }
+            // (a closure's frame starts with its parent's variables: the same entry there is
+            // the captured one)
+            let inherited = i > 0 && {
+                let p = &self.fns[i - 1];
+                p.locals.contains(name) == f.locals.contains(name)
+                    && p.vars.get(name).map(crate::overloads::type_text) == f.vars.get(name).map(crate::overloads::type_text)
+                    && p.deref_names.contains(name) == f.deref_names.contains(name)
+            };
+            if !inherited && (i + 1 < n || f.locals.contains(name) || f.vars.contains_key(name) || f.deref_names.contains(name)) {
+                return false;
+            }
+            if f.top_level {
+                return false;
+            }
+        }
+        false
+    }
+
     fn lend_fn_param(&mut self, e: &Expr, dyn_cast: bool, sp: rustc_span::Span) -> Option<PExpr> {
         let ExprKind::Ident(id, g) = &e.kind else { return None };
-        if !g.is_empty() || !self.fns.last().is_some_and(|f| f.fn_params.contains(&id.name)) {
+        if !g.is_empty() || !self.fn_param_in_scope(&id.name) {
             return None;
         }
         let Some(Type { kind: TypeKind::Function { params, effects, ret }, .. }) = self.var_type(&id.name).map(|t| self.norm_ty(&t)) else {

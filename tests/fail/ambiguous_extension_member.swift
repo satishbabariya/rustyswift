@@ -11,8 +11,9 @@ extension Pet {
     func intro() -> String { "pet \(name)" }
 }
 struct Cat: Pet { let name: String }
-// (a lazy sequence's element type is not tracked)
-let c = Array([Cat(name: "a")].lazy.filter { _ in true }).first!
+// (a generic function value's result type is not tracked)
+func same<T>(_ x: T) -> T { x }
+let c = Optional(Cat(name: "a")).map(same)!
 print(c.intro())
 // error: ambiguous use of 'intro'
 // error: add a type annotation
