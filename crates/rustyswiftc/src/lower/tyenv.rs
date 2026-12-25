@@ -1301,11 +1301,42 @@ impl<'a> Lcx<'a> {
                 own.entry("Index".into()).or_insert(i);
             }
         }
+        self.conformer_assoc_types(n, &mut own);
         if !self.ix.hierarchy.generic_chain(n) || declares(n) {
             return own;
         }
         let Some(d) = self.ix.hierarchy.ancestors(n).into_iter().find(|a| declares(a)) else { return own };
         self.ix.hierarchy.ancestor_subst(n, &d).into_iter().map(|(k, t)| (k, subst(&t, &own, None))).collect()
+    }
+
+    /// The associated types of the program's protocols that the program's type `n` conforms
+    /// to, as its members bind them (`var value: Double` for `var value: Value { get set }`), or
+    /// its member `typealias`: a protocol extension's `func set(_ v: Value)` takes a `Double`.
+    /// (Each is in terms of `n`'s own parameters, which `own` already binds.)
+    fn conformer_assoc_types(&self, n: &str, own: &mut HashMap<String, Type>) {
+        if !self.ix.types.contains(n) || self.ix.protocols.contains_key(n) {
+            return;
+        }
+        for p in self.ix.owners_for(n) {
+            let Some(info) = self.ix.protocols.get(&p) else { continue };
+            for a in &info.assoc_types {
+                if own.contains_key(a) || self.is_generic_name(a) {
+                    continue;
+                }
+                let alias = self.ix.member_aliases.get(n).and_then(|m| m.get(a)).cloned();
+                let found = alias.or_else(|| {
+                    let reqs = self.ix.member_types.get(&p)?;
+                    let wits = self.ix.member_types.get(n)?;
+                    let mut names: Vec<&String> = reqs.keys().collect();
+                    names.sort();
+                    names.into_iter().find_map(|prop| super::item::bind_assoc(&reqs[prop], wits.get(prop)?, a))
+                });
+                if let Some(t) = found {
+                    let t = subst(&t, own, None);
+                    own.insert(a.clone(), t);
+                }
+            }
+        }
     }
 
     /// The `SubSequence` (a `Slice`) and `Index` of `t`, the program's own collection or a
