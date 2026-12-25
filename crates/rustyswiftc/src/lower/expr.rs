@@ -3298,6 +3298,15 @@ impl<'a> Lcx<'a> {
                 {
                     return self.subscript_get(base, args, sp);
                 }
+                // `s[i..<j]` of a String is a new Substring value (`Double(s[i..<j])`)
+                if !mutable
+                    && args.len() == 1
+                    && self.type_of(base).is_some_and(|t| self.is_type_named(&t, "String") || self.is_type_named(&t, "Substring"))
+                    && (matches!(args[0].value.kind, ExprKind::Range(..) | ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..))
+                        || self.type_of(e).is_some_and(|t| self.is_type_named(&t, "Substring")))
+                {
+                    return self.subscript_get(base, args, sp);
+                }
                 let idx = self.index_arg_of(base, args, sp);
                 let b = self.place(base, mutable);
                 let rb = self.rb.addr_of(mutable, b, sp);
@@ -7863,15 +7872,38 @@ impl<'a> Lcx<'a> {
                 ("Result", [a])
                     if matches!(a.value.kind, ExprKind::Closure(_)) && a.label.as_ref().is_none_or(|l| l.name == "catching") =>
                 {
+                    // a body that throws one error type (`try inv.take(…)` of a `throws(Err)`
+                    // method) makes a `Result<T, Err>`: the typed closure, called at once
+                    let typed = match &a.value.kind {
+                        ExprKind::Closure(c) => self.do_body_error_type(&c.body),
+                        _ => None,
+                    };
                     let ft = Type {
                         kind: TypeKind::Function {
                             params: vec![],
-                            effects: Effects { is_async: false, throws: Some(None), rethrows: false, global_actor: None, sendable: false },
+                            effects: Effects { is_async: false, throws: Some(typed.clone().map(Box::new)), rethrows: false, global_actor: None, sendable: false },
                             ret: Box::new(Type { kind: TypeKind::Infer, span: a.value.span }),
                         },
                         span: a.value.span,
                     };
                     let c = self.expr_unboxed(&a.value, Some(&ft));
+                    if let Some(et) = typed {
+                        // `{ let __r: Result<_, E> = (|| …)(); __r }`
+                        let c = self.rb.paren(c, sp);
+                        let call = self.rb.call(c, ThinVec::new(), sp);
+                        let rt = Type {
+                            kind: TypeKind::Path(vec![PathSegment {
+                                name: Ident { name: "Result".into(), span: a.value.span },
+                                generic_args: vec![Type { kind: TypeKind::Infer, span: a.value.span }, et],
+                            }]),
+                            span: a.value.span,
+                        };
+                        let rty = self.ty(&rt, super::ty::TyPos::Other);
+                        let n = self.gensym("r");
+                        let st = self.rb.local(self.rb.pat_ident(&n, false, sp), Some(rty), Some(call), None, sp);
+                        let b = self.rb.block(thin_vec![st, self.rb.tail(self.rb.expr_ident(&n, sp))], sp);
+                        return self.rb.block_expr(b, None);
+                    }
                     return self.rb.call_global(&["rustyswift_rt", "ts_result_catching"], thin_vec![c], sp);
                 }
                 ("UnicodeScalar", [a]) if a.label.is_none() => {
@@ -7989,10 +8021,12 @@ impl<'a> Lcx<'a> {
         if let Some(info) = self.ix.structs.get(&tname).cloned() {
             // inits declared only in extensions keep the memberwise initializer (#53)
             let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
-            let explicit = self.ix.inits.get(&tname).is_some_and(|fs| fs.iter().any(|f| f.labels == labels));
             // an initializer of a protocol extension the struct conforms to (`init?(from:)` of
             // `extension Model`), when the struct has none with these labels: `S::init__from(…)`
             let memberwise_labels = !info.body_init && info.fields.iter().filter(|(f, _)| !info.let_fields.contains(f) || !info.field_defaults.contains_key(f)).map(|(f, _)| Some(f.clone())).collect::<Vec<_>>() == labels;
+            // (a variadic or defaulted extension initializer matches by its arguments:
+            // `init(arrayLiteral es: T...)` called with three)
+            let explicit = self.ix.inits.get(&tname).is_some_and(|fs| fs.iter().any(|f| f.labels == labels || (!memberwise_labels && match_args(&f.params, args).is_some())));
             if !explicit
                 && !memberwise_labels
                 && let Some(o) = self.ix.owners_for(&tname).into_iter().filter(|o| self.ix.protocols.contains_key(o)).find(|o| {
@@ -10915,8 +10949,11 @@ impl<'a> Lcx<'a> {
         let method = match &e.kind {
             ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id) == Some(crate::index::MemberKind::Method) => Some((id.name.as_str(), None)),
             ExprKind::Member(b, n) if matches!(b.kind, ExprKind::SelfValue) => Some((n.name.as_str(), None)),
+            // (a receiver that names a value: `makeScaler().apply` would call the factory on
+            // each call of the wrapper)
             ExprKind::Member(b, n)
-                if let Some(owner) = self.type_of(b).and_then(|t| crate::index::type_head_name(&self.norm_ty(&t)))
+                if names_value(b)
+                    && let Some(owner) = self.type_of(b).and_then(|t| crate::index::type_head_name(&self.norm_ty(&t)))
                     && self.ix.types.contains(&owner)
                     && !self.ix.methods_on(&owner, &n.name).is_empty() =>
             {
@@ -11858,4 +11895,15 @@ fn single_char_literals(b: &Block) -> bool {
 fn grapheme_count_is_one(t: &str) -> bool {
     let mut cs = t.chars();
     cs.next().is_some() && cs.all(|c| matches!(c as u32, 0x300..=0x36F | 0x1F3FB..=0x1F3FF | 0xFE0F | 0x200D))
+}
+
+/// A plain name or a chain of stored members (`root`, `self.tree.root`): evaluating it again has
+/// no effects.
+fn names_value(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Ident(_, g) => g.is_empty(),
+        ExprKind::SelfValue => true,
+        ExprKind::Member(b, _) => names_value(b),
+        _ => false,
+    }
 }

@@ -1937,6 +1937,18 @@ impl<'a> Lcx<'a> {
         {
             // a failable initializer gives optionals: a number from text, or a crate type's
             // `init?` taking one unlabeled value
+            // `rows.map(Array.init)`: an Array of each element's elements
+            let bare = match &t.kind {
+                TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() => Some(segs[0].name.name.clone()),
+                _ => None,
+            };
+            if let Some(tname) = bare.filter(|n| matches!(n.as_str(), "Array" | "Set") && !self.ix.structs.contains_key(n) && !self.ix.classes.contains_key(n)) {
+                let el = self.seq_elem(&o)?;
+                let text = self.is_type_named(&el, "String") || self.is_type_named(&el, "Substring");
+                let inner = if text { named_type("Character") } else { self.seq_elem(&el)? };
+                let t = if tname == "Array" { mk(TypeKind::Array(Box::new(inner))) } else { set_of(inner) };
+                return Some(mk(TypeKind::Array(Box::new(t))));
+            }
             let t = self.norm_ty(&t);
             let tname = crate::index::type_head_name(&t).unwrap_or_default();
             let from_text = self.seq_elem(&o).is_some_and(|e| self.is_type_named(&e, "String") || self.is_type_named(&e, "Substring") || self.is_type_named(&e, "Character"));
@@ -2474,7 +2486,7 @@ impl<'a> Lcx<'a> {
                 "Result" if matches!(args, [a] if a.label.as_ref().is_none_or(|l| l.name == "catching")) => {
                     let ExprKind::Closure(c) = &args[0].value.kind else { return None };
                     let ok = self.body_result_type(c)?;
-                    let err = mk(TypeKind::Any(vec![named_type("Error")]));
+                    let err = self.do_body_error_type(&c.body).unwrap_or_else(|| mk(TypeKind::Any(vec![named_type("Error")])));
                     Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Result".into(), span: Span::DUMMY }, generic_args: vec![ok, err] }]), span: Span::DUMMY })
                 }
                 "Array" | "Set" | "Dictionary" | "Optional" | "Result" => None,
@@ -2786,14 +2798,23 @@ fn closure_params_split(c: &Closure) -> bool {
     match &c.params {
         Some(ps) => ps.len() >= 2,
         None => {
-            let mut more = false;
+            // (the whole body is walked: a nested closure's `$1` is its own, but an outer `$1`
+            // after it still counts)
+            let (mut nested, mut dollars) = (vec![], vec![]);
             super::class::walk_block(&c.body, &mut |e| {
-                if matches!(e.kind, ExprKind::Dollar(n, _) if n >= 1) {
-                    more = true;
+                match e.kind {
+                    ExprKind::Closure(_) => nested.push(e.span),
+                    ExprKind::Dollar(n, _) if n >= 1 => dollars.push(e.span),
+                    _ => {}
                 }
-                !matches!(e.kind, ExprKind::Closure(_))
+                true
             });
-            more
+            dollars.iter().any(|d| !nested.iter().any(|s| s.lo <= d.lo && d.hi <= s.hi))
         }
     }
+}
+
+/// `Set<T>`.
+fn set_of(t: Type) -> Type {
+    Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Set".into(), span: Span::DUMMY }, generic_args: vec![t] }]), span: Span::DUMMY }
 }

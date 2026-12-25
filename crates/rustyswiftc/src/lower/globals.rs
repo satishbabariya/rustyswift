@@ -384,6 +384,11 @@ impl Lcx<'_> {
         // first the cells (their types are needed by the lazy initializers' bodies)
         let mut typed = vec![];
         let mut seen: HashMap<String, rustyswift_syntax::Span> = HashMap::default();
+        // the top-level code's own variables before a cell, for its initializer's type
+        // (`let a = [1, 2]; let b = a.count` with only `b` used in a function)
+        let cell_fields: HashSet<String> = cells.iter().map(|c| c.field.clone()).collect();
+        let mut top = FnCtx { top_level: true, ..FnCtx::default() };
+        let mut next_item = 0;
         for c in cells {
             let v = c.decl;
             let shown = cell_label(&c.field);
@@ -399,15 +404,38 @@ impl Lcx<'_> {
                 PatternKind::Typed(_, t) => Some(t),
                 _ => None,
             });
-            self.fns.push(FnCtx { top_level: c.owner.is_none(), is_static: c.owner.is_some(), ..FnCtx::default() });
-            if let Some(o) = &c.owner {
-                self.self_types.push(o.clone());
-            }
-            let ty = annot.cloned().or_else(|| self.type_of(v.init.as_ref().expect("init")));
-            if c.owner.is_some() {
-                self.self_types.pop();
-            }
-            self.fns.pop();
+            let ty = if c.owner.is_none() && annot.is_none() {
+                // (advanced in source order: each variable's type, bound in `top`)
+                self.fns.push(std::mem::take(&mut top));
+                while let Some(item) = file.items.get(next_item).filter(|i| i.span.lo < c.span.lo) {
+                    next_item += 1;
+                    let ItemKind::Var(tv) = &item.kind else { continue };
+                    let Some(id) = simple_binding(&tv.pattern) else { continue };
+                    if item.mods.is_static || cell_fields.contains(&id.name) {
+                        continue;
+                    }
+                    let t = tv.ty.clone().or_else(|| match &tv.pattern.kind {
+                        PatternKind::Typed(_, t) => Some(t.clone()),
+                        _ => None,
+                    });
+                    let t = t.or_else(|| tv.init.as_ref().and_then(|e| self.type_of(e)));
+                    self.bind_var(&id.name, t);
+                }
+                let ty = self.type_of(v.init.as_ref().expect("init"));
+                top = self.fns.pop().unwrap_or_default();
+                ty
+            } else {
+                self.fns.push(FnCtx { top_level: c.owner.is_none(), is_static: c.owner.is_some(), ..FnCtx::default() });
+                if let Some(o) = &c.owner {
+                    self.self_types.push(o.clone());
+                }
+                let ty = annot.cloned().or_else(|| self.type_of(v.init.as_ref().expect("init")));
+                if c.owner.is_some() {
+                    self.self_types.pop();
+                }
+                self.fns.pop();
+                ty
+            };
             let Some(ty) = ty.filter(|t| !matches!(t.kind, TypeKind::Infer)) else {
                 let what = if c.owner.is_some() { "static property" } else { "global variable" };
                 let name = crate::file_private::source_name(simple_binding(&v.pattern).map_or("", |i| i.name.as_str())).to_string();

@@ -1521,7 +1521,7 @@ impl<'a> Lcx<'a> {
     /// The one error type a `do` body throws (#131): every plain `try` in it calls a crate
     /// function or method declared `throws(E)`, all with the same `E`, and the body has no
     /// `throw` statement. `None` when any of that is unknown.
-    fn do_body_error_type(&self, body: &Block) -> Option<Type> {
+    pub(super) fn do_body_error_type(&self, body: &Block) -> Option<Type> {
         if body.stmts.iter().any(stmt_throws) {
             return None;
         }
