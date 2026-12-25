@@ -316,6 +316,9 @@ pub struct Lcx<'a> {
     /// is an Array of class references (`books.map { $0.title }`), so members of `$0` resolve as
     /// class properties. Consumed by the next closure.
     pub closure_param_hint: Vec<Option<Type>>,
+    /// result types for closures whose bodies are literals, by body span: a `map` whose result
+    /// the context types (`let cs: [Character] = xs.map { $0 ? "#" : "." }`, `String(xs.map { … })`)
+    pub closure_ret_hints: HashMap<(u32, u32), Type>,
     /// set right before resolving a method call's arguments: the receiver's element type when
     /// the receiver's own type is not known (`zip(a, b).map(+)`). Consumed by `foreign_args`.
     pub method_recv_elem: Option<Type>,
@@ -749,6 +752,7 @@ impl<'a> Lcx<'a> {
             ty_overlay: Default::default(),
             closure_tuple_param: false,
             closure_param_hint: Vec::new(),
+            closure_ret_hints: HashMap::default(),
             method_recv_elem: None,
             assoc_bounds: Vec::new(),
             returned_nested_fn: None,
