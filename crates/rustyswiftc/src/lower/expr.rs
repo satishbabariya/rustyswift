@@ -9886,7 +9886,8 @@ impl Lcx<'_> {
             return None;
         }
         let wraps = |p: &Pattern| match &p.kind {
-            PatternKind::Literal(e) => !matches!(e.kind, ExprKind::Nil),
+            // (a name whose value is optional already compares as an optional: `case expected:`)
+            PatternKind::Literal(e) => !matches!(e.kind, ExprKind::Nil) && !matches!(self.type_of(e).map(|t| self.norm_ty(&t).kind), Some(TypeKind::Optional(_))),
             PatternKind::Range { .. } => true,
             PatternKind::EnumCase { ty: None, case, .. } => !matches!(case.name.as_str(), "none" | "some"),
             _ => false,
@@ -10252,7 +10253,8 @@ pub fn through_subscript(e: &Expr) -> bool {
 /// Does the pattern contain a string literal (lowered with a `ts_matches` guard)?
 pub fn has_text_literal(p: &Pattern) -> bool {
     match &p.kind {
-        PatternKind::Literal(e) => matches!(e.kind, ExprKind::Str(_) | ExprKind::Char(_)),
+        // (and expression patterns, `case [1], [2]:`, `case a, b:`, matched by a guard too)
+        PatternKind::Literal(e) => matches!(e.kind, ExprKind::Str(_) | ExprKind::Char(_) | ExprKind::Array(_) | ExprKind::Ident(..)),
         PatternKind::Range { lo, hi, .. } => [lo, hi].iter().any(|b| b.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Str(_) | ExprKind::Char(_)))),
         PatternKind::Binding { inner, .. } | PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) => has_text_literal(inner),
         PatternKind::Tuple(ps) => ps.iter().any(has_text_literal),

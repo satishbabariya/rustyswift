@@ -4305,7 +4305,8 @@ impl Lcx<'_> {
     /// whose requirement throws: the forwarding witness (`throwing_forwarder`).
     pub(super) fn throwing_witness(&self, m: &Item, i: usize, pname: &str) -> Option<(usize, Item)> {
         let ItemKind::Func(f) = &m.kind else { return None };
-        if f.effects.throws.is_some() || f.effects.rethrows || m.mods.is_static || !f.generics.params.is_empty() || f.params.iter().any(|p| p.variadic) {
+        // (variadic and autoclosure parameters can't be forwarded as they are)
+        if f.effects.throws.is_some() || f.effects.rethrows || m.mods.is_static || !f.generics.params.is_empty() || f.params.iter().any(|p| p.variadic || p.autoclosure) {
             return None;
         }
         let key = member_key(m)?;
@@ -4337,6 +4338,7 @@ pub(super) fn throwing_forwarder(m: &Item, f: &FuncDecl, throws_ty: Option<Type>
         .collect();
     let callee = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), f.name.clone()), span: sp };
     let call = Expr { kind: ExprKind::Call(Box::new(callee), args), span: sp };
+    let call = if f.effects.is_async { Expr { kind: ExprKind::Await(Box::new(call)), span: sp } } else { call };
     let stmt = Stmt { kind: StmtKind::Return(Some(call)), span: sp };
     let mut effects = f.effects.clone();
     effects.throws = Some(throws_ty.map(Box::new));
