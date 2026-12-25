@@ -147,7 +147,7 @@ pub use errors::{
     AnyError, SwiftError, ts_err_ref, Catch, CatchDyn, CatchSame, ts_result_catching, ts_try_opt, ts_try_pred, ts_try_run, ts_try_top, ts_try_unit, ts_try_unwrap_all,
     ts_try_val, ts_uncatch, ts_unhandled,
 };
-pub use compare::{Cmp, CmpOperand, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
+pub use compare::{Cmp, CmpOperand, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches, ts_pattern_eq};
 pub use string::{Characters, ForIn, IntoCharacters, ts_byte_slice};
 pub use describe::{
     AnyDescription, CharacterSequence, ts_describe_any, ts_conditional_description, TsConditionalDescription, DebugDescribe, DebugDescribeContainer, DebugDescribeDebug, DebugDescribeDisplay, DebugDescribeSwift, Describe,

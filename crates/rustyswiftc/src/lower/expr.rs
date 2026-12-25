@@ -7752,6 +7752,13 @@ impl<'a> Lcx<'a> {
         if f.throws && self.in_known_try() { self.apply_try_inner(v, sp) } else { v }
     }
 
+    /// (out of line: `construct_value` is on the recursion of nested expressions, and the
+    /// `FuncInfo` would add to its frame in a debug build)
+    #[inline(never)]
+    fn has_generic_init_req(&self, tname: &str, args: &[Arg]) -> bool {
+        self.generic_init_req(tname, args).is_some()
+    }
+
     fn construct_value(&mut self, t: &TypeRef, args: &[Arg], callee_span: rustyswift_syntax::Span, sp: rustc_span::Span) -> PExpr {
         let csp = self.sp(callee_span);
         let tname = self.type_ref_name(t);
@@ -8110,7 +8117,7 @@ impl<'a> Lcx<'a> {
                 self.rb.call(self.rb.expr_path(p), thin_vec![v], sp)
             }
             // (`T(text)` for `T: LosslessStringConvertible` is its `init?(_:)` requirement)
-            [a] if a.label.is_none() && self.generic_init_req(&tname, args).is_none() => {
+            [a] if a.label.is_none() && !self.has_generic_init_req(&tname, args) => {
                 let v = self.expr_with(&a.value, Some(&infer_ty()));
                 let mut p = self.type_ref_path(t, csp);
                 p.segments.push(r::PathSegment::from_ident(self.rb.ident("from", csp)));

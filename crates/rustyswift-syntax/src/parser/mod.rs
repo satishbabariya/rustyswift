@@ -66,6 +66,9 @@ pub(crate) struct Parser<'a> {
     expected: Vec<String>,
     /// Restriction: `{` after an expression is not a trailing closure (conditions).
     no_trailing_closure: bool,
+    /// Inside the operand of `let`/`var` in a matching pattern: a bare name binds there, and is
+    /// an expression pattern (`case limit:`) outside one.
+    pub(crate) in_binding_pattern: bool,
     pub(crate) diags: Vec<Diagnostic>,
     depth: u32,
     /// The height of the tree parsed so far at this nesting level (`MAX_TREE_HEIGHT`): what
@@ -298,6 +301,7 @@ impl<'a> Parser<'a> {
             prev_span: Span::DUMMY,
             expected: Vec::new(),
             no_trailing_closure: false,
+            in_binding_pattern: false,
             diags: Vec::new(),
             depth: 0,
             height: 0,

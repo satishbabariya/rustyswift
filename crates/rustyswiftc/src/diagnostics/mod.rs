@@ -572,11 +572,10 @@ impl SwiftEmitter {
             children.push(help(format!("`{arg}` is already a borrow (an element of a Rust collection): pass `{arg}` without `borrow`, and it is passed on as it is")));
         }
         // `Date()`, `CharacterSet.letters`: a Foundation type, which rustyswift leaves out (#427)
-        if let Some(n) = title.strip_prefix("cannot find type `").or_else(|| title.strip_prefix("use of undeclared type `")).and_then(|r| r.split('`').next())
-            && let Some(alt) = foundation_type_alternative(n)
-        {
+        // (out of line: errors are emitted deep in the lowering's recursion)
+        if let Some(h) = foundation_type_help(&title) {
             children.retain(|c| c.level != Sublevel::Help);
-            children.push(help(format!("`{n}` is Foundation, which rustyswift does not include; {alt}")));
+            children.push(help(h));
             kept.clear();
         }
         // `out.status` on a Rust value whose type the compiler did not know: read as a getter
@@ -1666,6 +1665,14 @@ mod tests {
         assert_eq!(last_code_span("you can convert a `UInt8` to an `Int32`").as_deref(), Some("Int32"));
         assert_eq!(last_code_span("nothing"), None);
     }
+}
+
+/// The help for "cannot find type `Date`" and other Foundation types.
+#[inline(never)]
+fn foundation_type_help(title: &str) -> Option<String> {
+    let n = title.strip_prefix("cannot find type `").or_else(|| title.strip_prefix("use of undeclared type `"))?.split('`').next()?;
+    let alt = foundation_type_alternative(n)?;
+    Some(format!("`{n}` is Foundation, which rustyswift does not include; {alt}"))
 }
 
 /// What to use instead of a Foundation type that a program names, or `None` for any other name.

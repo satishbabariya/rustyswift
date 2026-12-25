@@ -242,6 +242,33 @@ pub trait SwiftPattern<V: ?Sized> {
     fn ts_matches(&self, value: &V) -> bool;
 }
 
+/// An expression pattern matched by `==` (`case [3, 2]:`): the value may be the pattern's type or
+/// a reference to it (a binding made through a reference).
+pub fn ts_pattern_eq<T: PartialEq + ?Sized, V: PatternOperand<T> + ?Sized>(pattern: &T, value: &V) -> bool {
+    pattern == value.ts_pattern_operand()
+}
+
+/// A matched value as the pattern's type `T`: `T` itself, or a reference to it (one or two
+/// levels: a binding made through a borrowed subject).
+pub trait PatternOperand<T: ?Sized> {
+    fn ts_pattern_operand(&self) -> &T;
+}
+impl<T: ?Sized> PatternOperand<T> for T {
+    fn ts_pattern_operand(&self) -> &T {
+        self
+    }
+}
+impl<T: ?Sized> PatternOperand<T> for &T {
+    fn ts_pattern_operand(&self) -> &T {
+        self
+    }
+}
+impl<T: ?Sized> PatternOperand<T> for &&T {
+    fn ts_pattern_operand(&self) -> &T {
+        self
+    }
+}
+
 /// `pattern ~= value`; see [`SwiftPattern`].
 pub fn ts_matches<P: SwiftPattern<V> + ?Sized, V: ?Sized>(pattern: &P, value: &V) -> bool {
     pattern.ts_matches(value)

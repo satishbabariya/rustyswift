@@ -10,37 +10,32 @@ where Swift's matching is richer than Rust's (string and range matching).
 `case`, `let` can be written once in front of the whole pattern: `case let .rect(w, h)` is the same
 as `case .rect(let w, let h)`.
 
-**A bare identifier in a pattern is an error.** In Rust, a bare name in a pattern is a new binding
-that matches everything, which silently turns a comparison into a catch-all. RustySwift rejects it:
-write `let x` to bind, or `.x` for an enum case.
+**A bare name in a pattern is an expression pattern**, as in Swift: `case expected:` matches
+when the value equals `expected` (compared with `==`). Write `let x` to bind a new value instead.
+An array literal is an expression pattern too: `case [1, 2]:`, `case ([3, 2], _):`.
 
-```swift,fail
+```swift
 let expected = 5
-let n = 3
+let n = 5
 switch n {
 case expected: print("as expected")
 default: print("unexpected")
 }
 ```
 
-```error
-bare identifier `expected` in a pattern
-write `let expected` to bind a new value, or `.expected` for an enum case
-```
+A name that is not a value in scope is an error, since it would neither compare nor bind:
 
-To compare against a variable, bind and test it in a `where` clause:
-
-```swift
-let expected = 5
-let n = 5
+```swift,fail
+let n = 3
 switch n {
-case let x where x == expected: print("as expected")
+case expectd: print("as expected")
 default: print("unexpected")
 }
 ```
 
-```output
-as expected
+```error
+bare identifier `expectd` in a pattern
+write `let expectd` to bind a new value, or `.expectd` for an enum case
 ```
 
 ## Tuple patterns

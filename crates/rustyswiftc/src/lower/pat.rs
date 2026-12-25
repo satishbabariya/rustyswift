@@ -120,6 +120,19 @@ impl<'a> Lcx<'a> {
                     let lit = self.literal_for_pattern(e);
                     return self.text_pattern(lit, sp);
                 }
+                // `[3, 2]`: the value is compared with `==` (`ts_pattern_eq(&[3, 2], &v)`)
+                if let ExprKind::Array(_) = e.kind {
+                    return self.eq_pattern(e, expected, sp);
+                }
+                // `case limit:` with `limit` a value in scope: an expression pattern
+                if let ExprKind::Ident(id, _) = &e.kind {
+                    let known = self.type_of(e).is_some() || self.is_global(&id.name) || self.fns.last().is_some_and(|f| f.locals.contains(&id.name));
+                    if !known {
+                        let id = id.clone();
+                        return self.pat_refutable_inner(&Pattern { kind: PatternKind::Ident(id), span: p.span }, None, expected);
+                    }
+                    return self.eq_pattern(e, expected, sp);
+                }
                 // `case .num(1)` against a `Double` payload: a floating-point literal
                 let int_lit = |e: &Expr| matches!(e.kind, ExprKind::Int(_)) || matches!(&e.kind, ExprKind::Unary(UnOp::Neg, i) if matches!(i.kind, ExprKind::Int(_)));
                 if int_lit(e)
@@ -170,6 +183,19 @@ impl<'a> Lcx<'a> {
                 self.rb.pat_wild(sp)
             }
         }
+    }
+
+    /// An expression pattern matched by `==`: a binding of the value, and the guard
+    /// `ts_pattern_eq(&e, &v)`.
+    fn eq_pattern(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> Box<r::Pat> {
+        let v = self.expr_expect(e, expected);
+        let name = self.gensym("p");
+        let pat = if self.pat_depth == 1 { self.rb.pat_ident_ref(&name, sp) } else { self.rb.pat_ident(&name, false, sp) };
+        let pr = self.rb.addr_of(false, v, sp);
+        let x = self.rb.addr_of(false, self.rb.expr_ident(&name, sp), sp);
+        let g = self.rb.call_global(&["rustyswift_rt", "ts_pattern_eq"], thin_vec::thin_vec![pr, x], sp);
+        self.pat_guards.push(g);
+        pat
     }
 
     fn char_or_literal(&mut self, e: &Expr) -> Box<r::Expr> {
