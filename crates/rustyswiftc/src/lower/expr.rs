@@ -4833,13 +4833,18 @@ impl<'a> Lcx<'a> {
         // a nested function (not in the index): its collection-literal arguments take its
         // parameters' types (a `Set` or a `Dictionary` from a literal), when those are fully
         // known or are a `Set` (an `Array` of its own `T` keeps the literal's element type)
-        let mut retyped: Vec<(usize, Type)> = vec![];
+        let mut retyped: Vec<(usize, Type, bool)> = vec![];
         if !self.ix.funcs_by_base.contains_key(&id.name)
             && !self.ix.core_funcs.contains_key(&id.name)
             && let Some(ps) = self.fns.iter().rev().find_map(|f| f.local_fn_params.get(&id.name)).cloned()
             && ps.len() == args.len()
         {
             for (i, (a, t)) in args.iter().zip(&ps).enumerate() {
+                // a `borrowing` collection parameter is lent the literal (`&[1, 2]`)
+                let (t, lent) = match &t.kind {
+                    TypeKind::Path(s) if s.len() == 1 && s[0].name.name == rustyswift_syntax::ast::BORROWING_TYPE && s[0].generic_args.len() == 1 => (&s[0].generic_args[0], true),
+                    _ => (t, false),
+                };
                 let set = matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Set");
                 // (a plain collection parameter: not `borrowing`, `inout` or optional)
                 let collection = set || matches!(t.kind, TypeKind::Array(_) | TypeKind::Dictionary(..));
@@ -4849,7 +4854,7 @@ impl<'a> Lcx<'a> {
                     _ => false,
                 };
                 if literal && (set || !format!("{:?}", t.kind).contains("Infer")) {
-                    retyped.push((i, t.clone()));
+                    retyped.push((i, t.clone(), lent));
                 }
             }
         }
@@ -4858,7 +4863,7 @@ impl<'a> Lcx<'a> {
         let resolve_with = if retyped.is_empty() {
             args
         } else {
-            stand_in = args.iter().enumerate().map(|(i, a)| if retyped.iter().any(|(j, _)| *j == i) { Arg { value: Expr { kind: ExprKind::Int("0".into()), ..a.value.clone() }, ..a.clone() } } else { a.clone() }).collect();
+            stand_in = args.iter().enumerate().map(|(i, a)| if retyped.iter().any(|(j, ..)| *j == i) { Arg { value: Expr { kind: ExprKind::Int("0".into()), ..a.value.clone() }, ..a.clone() } } else { a.clone() }).collect();
             &stand_in[..]
         };
         let (name, mut lowered, info) = self.resolve_args(&id.name, resolve_with, Callee::Free);
@@ -4866,8 +4871,9 @@ impl<'a> Lcx<'a> {
             self.label_mismatch(&id.name, args, &Callee::Free, sp);
         }
         if lowered.len() == args.len() {
-            for (i, t) in &retyped {
-                lowered[*i] = self.expr_with(&args[*i].value, Some(t));
+            for (i, t, lent) in &retyped {
+                let v = self.expr_with(&args[*i].value, Some(t));
+                lowered[*i] = if *lent { self.rb.addr_of(false, v, sp) } else { v };
             }
         }
         // `zip(object, xs)` with a class's object that is a sequence (#359)
