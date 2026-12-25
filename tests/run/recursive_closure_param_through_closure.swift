@@ -29,3 +29,16 @@ func visitAll(_ f: Folder, depth: Int = 0, _ body: (Folder, Int) -> Void) {
 var seen: [String] = []
 visitAll(Folder(name: "r", subs: [Folder(name: "x1"), Folder(name: "b", subs: [Folder(name: "c")])])) { seen.append("\($1)\($0.name)") }
 print(seen)
+struct Dir { let name: String; var subs: [Dir] = [] }
+func visitEvery(_ f: Dir, depth: Int = 0, _ body: (Dir, Int) -> Void) {
+    body(f, depth)
+    for s in f.subs { visitEvery(s, depth: depth + 1) { g, d in body(g, d) } }
+}
+var seen2: [String] = []
+visitEvery(Dir(name: "r", subs: [Dir(name: "a"), Dir(name: "b", subs: [Dir(name: "c")])])) { seen2.append("\($1)\($0.name)") }
+print(seen2)
+final class TNode { var kids: [TNode] = []; let v: Int; init(_ v: Int, _ k: [TNode] = []) { self.v = v; kids = k }
+    func each(_ f: (Int) -> Void) { f(v); kids.forEach { k in k.each { f($0 * 10) } } } }
+var out2: [Int] = []
+TNode(1, [TNode(2, [TNode(3)])]).each { out2.append($0) }
+print(out2)

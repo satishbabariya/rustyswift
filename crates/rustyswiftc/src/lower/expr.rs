@@ -4992,6 +4992,7 @@ impl<'a> Lcx<'a> {
             &stand_in[..]
         };
         let (name, mut lowered, info) = self.resolve_args(&id.name, resolve_with, Callee::Free);
+        self.recursive_closure_args(info.as_ref(), &mut lowered);
         if info.is_none() {
             self.label_mismatch(&id.name, args, &Callee::Free, sp);
         }
@@ -5379,6 +5380,7 @@ impl<'a> Lcx<'a> {
             None
         };
         let (mname, mut lowered, info) = self.resolve_args(&name.name, args, Callee::Method(recv.clone(), recv_ty.clone()));
+        self.recursive_closure_args(info.as_ref(), &mut lowered);
         self.method_recv_elem = None;
         // a String or Substring compared with another sequence of Characters:
         // `xs.elementsEqual("ab")`, `s.lexicographicallyPrecedes(t)`,
@@ -10997,6 +10999,38 @@ pub fn binop_text(op: BinOp) -> &'static str {
 impl<'a> Lcx<'a> {
     /// `f`, a function-typed (`impl FnMut`) parameter of the current function, lent instead of moved:
     /// `&mut f`, cast to `&mut dyn FnMut(A) -> B` when `dyn_cast`.
+    /// A recursive call of the function being lowered, with a closure literal for one of its
+    /// (non-escaping, `impl FnMut`) function parameters (`visitAll(s) { g, d in body(g, d) }`):
+    /// the closure is lent as `&mut dyn FnMut`, so the function instantiates once (each closure
+    /// literal is its own Rust type, and the recursion would nest them without end).
+    #[inline(never)]
+    fn recursive_closure_args(&mut self, info: Option<&FuncInfo>, lowered: &mut ThinVec<PExpr>) {
+        let Some(f) = info else { return };
+        if !self.fns.iter().rev().find_map(|c| c.fn_key.as_ref()).is_some_and(|(o, m)| *o == f.owner && *m == f.mangled) || lowered.len() != f.params.len() {
+            return;
+        }
+        for (i, p) in f.params.iter().enumerate() {
+            if !matches!(lowered[i].kind, r::ExprKind::Closure(_)) || matches!(p.mode, ParamMode::Borrowing | ParamMode::Inout) {
+                continue;
+            }
+            let Type { kind: TypeKind::Function { params, effects, ret }, .. } = self.norm_ty(&p.ty) else { continue };
+            if p.escaping || effects.is_async {
+                continue;
+            }
+            let sp = lowered[i].span;
+            let inputs: ThinVec<_> = params.iter().map(|t| self.ty(t, TyPos::Other)).collect();
+            let ret_ty = self.ty(&ret, TyPos::Other);
+            let ret_ty = if effects.throws.is_some() { self.result_ty(ret_ty, &effects, sp) } else { ret_ty };
+            let path = self.rb.fn_trait_path("FnMut", inputs, Some(ret_ty), sp);
+            let dynt = self.rb.ty_dyn(thin_vec![self.rb.trait_bound(path, false)], sp);
+            let t = self.rb.ty_ref(true, dynt, sp);
+            let v = std::mem::replace(&mut lowered[i], self.rb.expr_ident("_", sp));
+            let r_ = self.rb.addr_of(true, v, sp);
+            let c = self.rb.cast(r_, t, sp);
+            lowered[i] = self.rb.paren(c, sp);
+        }
+    }
+
     /// Is `name` a function-typed parameter of the function being lowered, or of the one
     /// enclosing the closure being lowered (`children.forEach { $0.walk(visit) }`), not shadowed?
     fn fn_param_in_scope(&self, name: &str) -> bool {
