@@ -1136,9 +1136,18 @@ pub struct ErasedMetatype(&'static str);
 
 impl SwiftDescription for ErasedMetatype {
     fn description(&self) -> String {
+        // (a class's `NAME`, `main.Cat`, from `ts_erased_type_named`: as [`ClassMetatype`])
+        if !self.0.contains("::")
+            && let Some((_, name)) = self.0.split_once('.')
+        {
+            return name.to_string();
+        }
         swift_type_name(self.0, false)
     }
     fn debugDescription(&self) -> String {
+        if !self.0.contains("::") && self.0.contains('.') {
+            return self.0.to_string();
+        }
         swift_type_name(self.0, true)
     }
 }
@@ -1146,6 +1155,11 @@ impl SwiftDescription for ErasedMetatype {
 /// `type(of: x)` for an `x` whose type is not known to be [`SwiftDescription`].
 pub fn ts_erased_type_of<T: ?Sized>(_: &T) -> ErasedMetatype {
     ErasedMetatype(std::any::type_name::<T>())
+}
+
+/// `type(of: x)` of an `any P`: the metatype named by the value's own Rust type.
+pub fn ts_erased_type_named(name: &'static str) -> ErasedMetatype {
+    ErasedMetatype(name)
 }
 
 /// `main::Stack<i64>` → `Stack<Int>`; `alloc::rc::Rc<main::Dog>` → `Dog` (a class reference).
@@ -1181,14 +1195,15 @@ fn swift_type_name(rust: &str, qualified: bool) -> String {
         } else {
             let root = word.split("::").next().unwrap_or("");
             match (root, last.as_str()) {
-                ("alloc", "Rc" | "Box") | ("rustyswift_rt", "Field") => "\u{0}".to_string(),
+                ("alloc", "Rc" | "Box" | "Arc") | ("rustyswift_rt", "Field") => "\u{0}".to_string(),
                 ("alloc", "Vec") => std_name("Array"),
                 ("core" | "std", "Option") => std_name("Optional"),
                 ("std" | "indexmap", "HashMap" | "IndexMap") => std_name("Dictionary"),
                 ("std" | "indexmap", "HashSet" | "IndexSet") => std_name("Set"),
                 ("alloc" | "core" | "std" | "rustyswift_rt", n) => std_name(n),
-                (_, n) if qualified => format!("{MODULE_NAME}.{n}"),
-                (_, n) => n.to_string(),
+                // (a nested type, hoisted as `Outer__nested__Inner`: `Inner`, `main.Outer.Inner`)
+                (_, n) if qualified => format!("{MODULE_NAME}.{}", n.replace("__nested__", ".")),
+                (_, n) => n.rsplit("__nested__").next().unwrap_or(n).to_string(),
             }
         };
         out.push_str(&name);

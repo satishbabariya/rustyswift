@@ -52,6 +52,8 @@ pub trait SwiftAny: Any {
     fn ts_conforms(&self, proto: &str) -> Option<Box<dyn Any>>;
     /// Keep `object` as the value's class object.
     fn ts_set_object(&mut self, object: Rc<dyn ClassObject>);
+    /// The Rust name of the boxed value's type (`type(of: x)`).
+    fn ts_type_name(&self) -> &'static str;
 }
 
 /// A boxed value, and what the compiler knew about its type.
@@ -84,6 +86,13 @@ impl<T: Any + Clone> SwiftAny for AnyValue<T> {
     }
     fn ts_object(&self) -> Option<Rc<dyn ClassObject>> {
         self.object.clone()
+    }
+    fn ts_type_name(&self) -> &'static str {
+        // (a class reference: its dynamic class's name, `main.Lion`)
+        match &self.object {
+            Some(o) => o.ts_class_name(),
+            None => std::any::type_name::<T>(),
+        }
     }
     fn ts_conforms(&self, proto: &str) -> Option<Box<dyn Any>> {
         self.conforms.and_then(|c| c(&self.value, proto))

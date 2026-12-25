@@ -4734,7 +4734,7 @@ impl<'a> Lcx<'a> {
                 if id.name == "type"
                     && gargs.is_empty()
                     && !self.ix.funcs_by_base.contains_key("type")
-                    && matches!(args, [a] if a.label.as_ref().is_some_and(|l| l.name == "of")) => self.call_type_of(callee, args, sp),
+                    && matches!(args, [a] if a.label.as_ref().is_some_and(|l| l.name == "of")) => self.call_type_of(callee, args, expected, sp),
             ExprKind::Ident(_, _) => self.call_ident(callee, args, expected, sp),
             ExprKind::SelfType => self.call_kind_self_type(callee, args, sp),
             // `.init(x: 1)` where a `P` is expected: `P(x: 1)`
@@ -4767,8 +4767,10 @@ impl<'a> Lcx<'a> {
 
     #[inline(never)]
     #[allow(unused_variables)]
-    fn call_type_of(&mut self, callee: &Expr, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+    fn call_type_of(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
         let ExprKind::Ident(id, gargs) = &callee.kind else { unreachable!() };
+        // (`-> Any.Type`: a metatype written as a type keeps the static `Metatype<T>`)
+        let expects_metatype = expected.is_some_and(|t| matches!(&t.kind, TypeKind::Path(segs) if segs.len() > 1 && segs.last().is_some_and(|s| s.name.name == "Type")));
         // `self` in a protocol extension: `Self` is not known to be printable, so the
         // name comes from Rust's (`ts_erased_type_of`)
         let erased = matches!(args[0].value.kind, ExprKind::SelfValue) && self.self_type_name().is_some_and(|n| self.ix.protocols.contains_key(&n));
@@ -4804,6 +4806,39 @@ impl<'a> Lcx<'a> {
             let m = format!("__ts_meta_{p}");
             return self.rb.call(self.rb.expr_path(self.rb.path(&[&glue, &m], sp)), thin_vec![obj], sp);
         }
+        // of an `Any`: the boxed value's type (`SwiftAny::ts_type_name`); not where an
+        // `Any.Type` is expected (the static metatype, `Metatype<Box<dyn SwiftAny>>`)
+        if !erased
+            && !object
+            && !expects_metatype
+            && self.type_of(&args[0].value).map(|t| self.norm_ty(&t)).is_some_and(|t| matches!(&t.kind, TypeKind::Path(segs) if matches!(segs.as_slice(), [s] if s.name.name == "Any" && s.generic_args.is_empty())))
+            && !self.ix.types.contains("Any")
+            && !self.is_generic_name("Any")
+        {
+            let vsp = self.sp(args[0].value.span);
+            let dynp = self.rb.ty_dyn(thin_vec![self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "SwiftAny"], vsp), false)], vsp);
+            let obj = self.dyn_operand(&args[0].value, dynp);
+            let name = self.rb.call(self.rb.expr_path(self.rb.global_path(&["rustyswift_rt", "SwiftAny", "ts_type_name"], sp)), thin_vec![obj], sp);
+            return self.rb.call_global(&["rustyswift_rt", "ts_erased_type_named"], thin_vec![name], sp);
+        }
+        // of another `any P`: the name of the value's own type (`__ts_type_name_P`)
+        if !erased
+            && !object
+            && let Some(p) = self.type_of(&args[0].value).map(|t| self.norm_ty(&t)).and_then(|t| match &t.kind {
+                TypeKind::Any(ps) if ps.len() == 1 => crate::index::type_head_name(&ps[0]),
+                _ => self.plain_existential(&t),
+            })
+            && self.clone_protos.contains(&p)
+            && !expects_metatype
+        {
+            let vsp = self.sp(args[0].value.span);
+            let dynp = self.rb.ty_dyn(thin_vec![self.rb.trait_bound(self.rb.path(&[&p], vsp), false)], vsp);
+            let obj = self.dyn_operand(&args[0].value, dynp);
+            let glue = format!("__TsClone_{p}");
+            let m = format!("__ts_type_name_{p}");
+            let name = self.rb.call(self.rb.expr_path(self.rb.path(&[&glue, &m], sp)), thin_vec![obj], sp);
+            return self.rb.call_global(&["rustyswift_rt", "ts_erased_type_named"], thin_vec![name], sp);
+        }
         let v = self.place(&args[0].value, false);
         let v = self.plain_operand(&args[0].value, v);
         let vsp = v.span;
@@ -4816,6 +4851,23 @@ impl<'a> Lcx<'a> {
             "ts_type_of"
         };
         self.rb.call_global(&["rustyswift_rt", f], thin_vec![r], sp)
+    }
+
+    /// `&dyn P` (or `&dyn SwiftAny`) of an existential operand: a `borrowing` parameter is one
+    /// already; an owned or borrowed box goes through `ts_box_ref`.
+    fn dyn_operand(&mut self, e: &Expr, dynp: Box<r::Ty>) -> PExpr {
+        let vsp = self.sp(e.span);
+        if let ExprKind::Ident(id, g) = &e.kind
+            && g.is_empty()
+            && self.fns.last().is_some_and(|f| f.borrow_params.contains(&id.name) && f.deref_names.contains(&id.name))
+        {
+            return self.rb.expr_ident(&id.name, vsp);
+        }
+        let v = self.place(e, false);
+        let r = self.rb.addr_of(false, v, vsp);
+        let mut f = self.rb.global_path(&["rustyswift_rt", "unref"], vsp);
+        f.segments.push(self.rb.segment("ts_box_ref", vsp, Some(thin_vec![dynp, self.rb.ty_infer(vsp)])));
+        self.rb.call(self.rb.expr_path(f), thin_vec![r], vsp)
     }
 
     #[inline(never)]
@@ -7084,7 +7136,7 @@ impl<'a> Lcx<'a> {
             // `Dictionary(grouping: accounts, by: { $0.owner })`: the key closure takes an element
             let grouping_elem = match (callee, args) {
                 (Callee::Static(owner), [g, _]) if owner == "Dictionary" && i == 1 && g.label.as_ref().is_some_and(|l| l.name == "grouping") => {
-                    self.elem_type(&g.value).filter(|e| !matches!(self.recv_of(e), Recv::Unknown) || self.class_of_type(e).is_some())
+                    self.elem_type(&g.value).filter(|e| !matches!(self.recv_of(e), Recv::Unknown) || self.class_of_type(e).is_some() || matches!(e.kind, TypeKind::Any(_)))
                 }
                 _ => None,
             };
