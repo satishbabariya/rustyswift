@@ -8109,7 +8109,8 @@ impl<'a> Lcx<'a> {
                 let p = self.type_ref_path(t, csp);
                 self.rb.call(self.rb.expr_path(p), thin_vec![v], sp)
             }
-            [a] if a.label.is_none() => {
+            // (`T(text)` for `T: LosslessStringConvertible` is its `init?(_:)` requirement)
+            [a] if a.label.is_none() && self.generic_init_req(&tname, args).is_none() => {
                 let v = self.expr_with(&a.value, Some(&infer_ty()));
                 let mut p = self.type_ref_path(t, csp);
                 p.segments.push(r::PathSegment::from_ident(self.rb.ident("from", csp)));
