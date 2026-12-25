@@ -46,6 +46,7 @@ func suffix(_ maxLength: Int) -> [Element]
 func dropFirst(_ k: Int = 1) -> [Element]
 func dropLast(_ k: Int = 1) -> [Element]
 func drop(while predicate: (Element) throws -> Bool) rethrows -> [Element]
+func trimmingPrefix(while predicate: (Element) throws -> Bool) rethrows -> [Element]
 func split(separator: Element, maxSplits: Int = Int.max, omittingEmptySubsequences: Bool = true) -> [[Element]]
 func split(maxSplits: Int = Int.max, omittingEmptySubsequences: Bool = true, whereSeparator isSeparator: (Element) throws -> Bool) rethrows -> [[Element]]
 func elementsEqual<S: Sequence>(_ other: S) -> Bool
@@ -177,6 +178,7 @@ func split(separator: Character, maxSplits: Int = Int.max, omittingEmptySubseque
 func replacing(_ other: String, with replacement: String) -> String
 func trimmingPrefix(_ prefix: String) -> Substring
 mutating func trimPrefix(_ prefix: String)
+mutating func trimPrefix(while predicate: (Character) throws -> Bool) rethrows
 func firstRange(of other: String) -> Range<String.Index>?
 func reversed() -> [Character]
 func joined(separator: String) -> String

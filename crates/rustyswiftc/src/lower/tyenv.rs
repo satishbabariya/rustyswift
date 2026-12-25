@@ -445,6 +445,7 @@ impl<'a> Lcx<'a> {
             f.binding_gen.insert(name.to_string(), f.gen_counter);
             f.boxed_vars.remove(name);
             f.box_fns.remove(name);
+            f.ref_binds.remove(name);
             match ty {
                 Some(t) if !matches!(t.kind, TypeKind::Infer) => {
                     f.vars.insert(name.to_string(), t);
@@ -477,7 +478,7 @@ impl<'a> Lcx<'a> {
     }
 
     pub fn scope_save(&self) -> ScopeSave {
-        self.fns.last().map(|f| ScopeSave { vars: f.vars.clone(), ref_captures: f.ref_captures.clone(), binding_gen: f.binding_gen.clone(), lifted_fns: f.lifted_fns.clone(), deref_names: f.deref_names.clone(), boxed_vars: f.boxed_vars.clone(), box_fns: f.box_fns.clone(), local_fn_params: f.local_fn_params.clone(), nested_outer_generics: f.nested_outer_generics.clone() }).unwrap_or_default()
+        self.fns.last().map(|f| ScopeSave { vars: f.vars.clone(), ref_captures: f.ref_captures.clone(), binding_gen: f.binding_gen.clone(), lifted_fns: f.lifted_fns.clone(), deref_names: f.deref_names.clone(), ref_binds: f.ref_binds.clone(), boxed_vars: f.boxed_vars.clone(), box_fns: f.box_fns.clone(), local_fn_params: f.local_fn_params.clone(), nested_outer_generics: f.nested_outer_generics.clone() }).unwrap_or_default()
     }
 
     /// Leaving a scope: its variable types go, and a `[weak x]` capture that an `if let x`
@@ -490,6 +491,7 @@ impl<'a> Lcx<'a> {
             f.binding_gen = saved.binding_gen;
             f.lifted_fns = saved.lifted_fns;
             f.deref_names.extend(saved.deref_names);
+            f.ref_binds = saved.ref_binds;
             f.boxed_vars = saved.boxed_vars;
             f.box_fns = saved.box_fns;
             f.local_fn_params = saved.local_fn_params;
@@ -2545,6 +2547,7 @@ pub struct ScopeSave {
     /// names reached through a reference (`inout` parameters, captured cells): a binding of the
     /// same name inside the scope hides one only until the scope ends
     deref_names: crate::fx::HashSet<String>,
+    ref_binds: crate::fx::HashSet<String>,
     /// boxed variables (`boxes.rs`): one declared in the scope ends with it, one a binding in it
     /// hides is in scope again
     boxed_vars: HashMap<String, Option<Type>>,

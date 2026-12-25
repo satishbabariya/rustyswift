@@ -59,6 +59,34 @@ impl<L: ?Sized, R: ?Sized> Clone for Cmp<'_, L, R> {
 }
 impl<L: ?Sized, R: ?Sized> Copy for Cmp<'_, L, R> {}
 
+/// A comparison operand that may be a borrow of the Swift value: a loop variable over a
+/// borrowed collection is `&T` for a `T` that is not `Copy` (`Unref` keeps it), where its Swift
+/// type is `T`. `CmpOperand(&x).ts_operand()` is `&T` either way, so `x == y` compares two `T`s.
+/// Picked like [`crate::Unref`]: [`CmpOperandRef`] by value first, then [`CmpOperandKeep`].
+pub struct CmpOperand<'a, T: ?Sized>(pub &'a T);
+
+/// `&&T` → `&T`.
+pub trait CmpOperandRef<'a, T: ?Sized> {
+    fn ts_operand(self) -> &'a T;
+}
+impl<'a, 'b: 'a, T: ?Sized> CmpOperandRef<'a, T> for CmpOperand<'a, &'b T> {
+    #[inline]
+    fn ts_operand(self) -> &'a T {
+        self.0
+    }
+}
+
+/// Anything else: unchanged.
+pub trait CmpOperandKeep<'a, T: ?Sized> {
+    fn ts_operand(&self) -> &'a T;
+}
+impl<'a, T: ?Sized> CmpOperandKeep<'a, T> for CmpOperand<'a, T> {
+    #[inline]
+    fn ts_operand(&self) -> &'a T {
+        self.0
+    }
+}
+
 /// Equality of text operands (canonical equivalence). Priority 1.
 pub trait CmpTextEq {
     /// Swift `==`.
