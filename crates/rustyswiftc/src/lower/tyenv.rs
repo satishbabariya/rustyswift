@@ -1317,9 +1317,12 @@ impl<'a> Lcx<'a> {
         if !self.ix.types.contains(n) || self.ix.protocols.contains_key(n) {
             return;
         }
+        let mut bound: Vec<String> = vec![];
         for p in self.ix.owners_for(n) {
             let Some(info) = self.ix.protocols.get(&p) else { continue };
-            for a in &info.assoc_types {
+            let mut assocs: Vec<&String> = info.assoc_types.iter().collect();
+            assocs.sort();
+            for a in assocs {
                 if own.contains_key(a) || self.is_generic_name(a) {
                     continue;
                 }
@@ -1332,9 +1335,24 @@ impl<'a> Lcx<'a> {
                     names.into_iter().find_map(|prop| super::item::bind_assoc(&reqs[prop], wits.get(prop)?, a))
                 });
                 if let Some(t) = found {
-                    let t = subst(&t, own, None);
                     own.insert(a.clone(), t);
+                    bound.push(a.clone());
                 }
+            }
+        }
+        // (a binding may name another associated type, `typealias Pair = (Value, Int)`, or the
+        // type's own parameters: substitute until nothing changes)
+        for _ in 0..4 {
+            let mut changed = false;
+            for a in &bound {
+                let t = subst(&own[a], own, None);
+                if crate::overloads::type_text(&t) != crate::overloads::type_text(&own[a]) {
+                    own.insert(a.clone(), t);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
     }
@@ -1574,6 +1592,8 @@ impl<'a> Lcx<'a> {
         let r = f.ret.as_ref()?;
         let mut owner_map: HashMap<String, Type> = self.owner_subst(owner, |c| self.declares_method(c, &f.base));
         owner_map.extend(extra);
+        // (not the method's own type parameters)
+        owner_map.retain(|k, _| !f.generics.contains(k));
         let mapping = match_args(&f.params, args)?;
         let mut map: HashMap<String, Type> = HashMap::default();
         for (p, m) in f.params.iter().zip(mapping) {
@@ -2451,6 +2471,16 @@ impl<'a> Lcx<'a> {
             && let Some(t) = self.method_ret(&mk(TypeKind::Array(Box::new(el))), &name.name, args)
         {
             return Some(t);
+        }
+        // `zip(r, c).map(*)`: an operator over each pair, an Array of the operands' type
+        if name.name == "map"
+            && let [Arg { value: Expr { kind: ExprKind::OperatorRef(op), .. }, label: None, .. }] = args
+            && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem)
+            && let Some(TypeKind::Tuple(ts, _)) = self.elem_type(base).map(|t| self.norm_ty(&t).kind)
+            && let [a, b] = ts.as_slice()
+            && crate::overloads::type_text(a) == crate::overloads::type_text(b)
+        {
+            return Some(mk(TypeKind::Array(Box::new(a.clone()))));
         }
         let Some(bt) = self.type_of(base) else {
             if iter_algorithm {

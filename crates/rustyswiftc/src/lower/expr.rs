@@ -3860,6 +3860,12 @@ impl<'a> Lcx<'a> {
                 ExprKind::Int(_) | ExprKind::Float(_) => true,
                 ExprKind::Ternary(_, a, b) => literal(a) && literal(b),
                 ExprKind::Paren(x) => literal(x),
+                // (a nested `map` of literals: `(0..<n).map { i in (0..<n).map { $0 == i ? 1 : 0 } }`)
+                ExprKind::Call(f, args) => {
+                    matches!(&f.kind, ExprKind::Member(_, m) if m.name == "map")
+                        && matches!(args.as_slice(), [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }]
+                            if c.ret.is_none() && matches!(c.body.stmts.as_slice(), [Stmt { kind: StmtKind::Expr(e) | StmtKind::Return(Some(e)), .. }] if literal(e)))
+                }
                 _ => false,
             }
         }
