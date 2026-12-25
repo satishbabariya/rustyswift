@@ -3818,6 +3818,29 @@ impl<'a> Lcx<'a> {
         self.rb.binary(bin_op(op), op_sp, a, b, sp)
     }
 
+    /// A `map` call's closure whose result is literals (`{ $0 ? "#" : "." }`): its result type is
+    /// `el` (`closure_ret_hints`), as Swift types the literals from the context.
+    fn hint_literal_map(&mut self, args: &[Arg], el: &Type) {
+        let [a] = args else { return };
+        let ExprKind::Closure(c) = &a.value.kind else { return };
+        if c.ret.is_some() {
+            return;
+        }
+        let [Stmt { kind: StmtKind::Expr(e) | StmtKind::Return(Some(e)), .. }] = c.body.stmts.as_slice() else { return };
+        fn literal(e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Str(parts) => parts.iter().all(|p| matches!(p, StrPart::Lit(_))),
+                ExprKind::Int(_) | ExprKind::Float(_) => true,
+                ExprKind::Ternary(_, a, b) => literal(a) && literal(b),
+                ExprKind::Paren(x) => literal(x),
+                _ => false,
+            }
+        }
+        if literal(e) {
+            self.closure_ret_hints.insert((c.body.span.lo, c.body.span.hi), el.clone());
+        }
+    }
+
     /// An operand naming a loop variable over a borrowed collection (`ref_binds`):
     /// `(*::rustyswift_rt::CmpOperand(&p).ts_operand())`, the `T` whether `p` is a `T` or a
     /// `&T` (`for p in ps { if p == target … }`, `type(of: p)`, with `ps` borrowed).
@@ -5008,6 +5031,14 @@ impl<'a> Lcx<'a> {
         let ExprKind::Member(base, name) = &callee.kind else { unreachable!() };
         if let Some(v) = self.method_call_hooks(base, name, callee, args, expected, sp) {
             return v;
+        }
+        // `let cs: [Character] = xs.map { $0 ? "#" : "." }`: the literals take the element type
+        if name.name == "map"
+            && let Some(t) = expected.map(|t| self.norm_ty(t))
+            && let TypeKind::Array(el) = &t.kind
+            && !matches!(el.kind, TypeKind::Infer)
+        {
+            self.hint_literal_map(args, el);
         }
         let (recv, foreign_recv, mname, lowered, info, text_compare, ref_call, mutating) = self.method_call_resolve(base, name, args, expected, sp);
         let r = if mutating && (through_subscript(base) || through_unwrap(base)) {
@@ -7774,6 +7805,17 @@ impl<'a> Lcx<'a> {
                     return self.rb.call_global(&["rustyswift_rt", "ts_string_of_chars"], thin_vec![r], sp);
                 }
                 ("String", [a]) if a.label.is_none() => {
+                    // `String((0..<w).map { on ? "#" : "." })`: one-character literals are
+                    // `Character`s, the sequence `init`'s element
+                    if let ExprKind::Call(f, margs) = &a.value.kind
+                        && let ExprKind::Member(_, m) = &f.kind
+                        && m.name == "map"
+                        && let [ma] = margs.as_slice()
+                        && let ExprKind::Closure(c) = &ma.value.kind
+                        && single_char_literals(&c.body)
+                    {
+                        self.hint_literal_map(margs, &crate::index::named_type("Character"));
+                    }
                     // Swift's `String(_:)`: joins a sequence of characters, else describes the
                     // value like `print` → `(&&&::rustyswift_rt::StringInit(&x)).ts_string()`
                     let v = if self.implicit_copies && plain_place(&a.value) { self.place(&a.value, false) } else { self.expr(&a.value) };
@@ -8907,6 +8949,11 @@ impl<'a> Lcx<'a> {
             Some(TypeKind::Function { ret, .. }) => Some((**ret).clone()),
             _ => None,
         });
+        // (a literal body whose result the context types: `hint_literal_map`)
+        let ret_swift = match self.closure_ret_hints.remove(&(c.body.span.lo, c.body.span.hi)) {
+            Some(h) if ret_swift.as_ref().is_none_or(|t| matches!(t.kind, TypeKind::Infer)) => Some(h),
+            _ => ret_swift,
+        };
         // a task body that returns a value: its type is rustc's to infer (no `Ok(())` tail)
         let ret_swift = ret_swift.or_else(|| (is_async && c.body.stmts.len() > 1 && super::task::returns_value(&c.body.stmts)).then(super::tyenv::infer_ty));
         // `xs.compactMap { x in guard … else { return nil }; return f(x) }`: an optional result
@@ -11757,4 +11804,23 @@ pub fn optional_type_expr(ix: &crate::index::Index, e: &Expr) -> Option<Type> {
         ExprKind::Paren(i) => optional_type_expr(ix, i),
         _ => None,
     }
+}
+
+/// Is the closure body one expression of one-character string literals (`on ? "#" : "."`)?
+fn single_char_literals(b: &Block) -> bool {
+    let [Stmt { kind: StmtKind::Expr(e) | StmtKind::Return(Some(e)), .. }] = b.stmts.as_slice() else { return false };
+    fn one(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Str(parts) => matches!(parts.as_slice(), [StrPart::Lit(t)] if grapheme_count_is_one(t)),
+            ExprKind::Ternary(_, a, b) => one(a) && one(b),
+            ExprKind::Paren(x) => one(x),
+            _ => false,
+        }
+    }
+    one(e)
+}
+
+fn grapheme_count_is_one(t: &str) -> bool {
+    let mut cs = t.chars();
+    cs.next().is_some() && cs.all(|c| matches!(c as u32, 0x300..=0x36F | 0x1F3FB..=0x1F3FF | 0xFE0F | 0x200D))
 }
