@@ -613,6 +613,10 @@ impl Lcx<'_> {
     pub fn existential_self_call(&mut self, callee: &rustyswift_syntax::ast::Expr, args: &[rustyswift_syntax::ast::Arg], sp: rustc_span::Span) -> Option<PExpr> {
         use rustyswift_syntax::ast::{ExprKind, TypeKind};
         let ExprKind::Member(b, n) = &callee.kind else { return None };
+        // (`self` is never an existential: in a protocol extension it is the conformer)
+        if matches!(b.kind, ExprKind::SelfValue) {
+            return None;
+        }
         let bt = self.type_of(b).map(|t| self.norm_ty(&t))?;
         // (`any P`, of this module's protocol or an imported one)
         let p = match &bt.kind {

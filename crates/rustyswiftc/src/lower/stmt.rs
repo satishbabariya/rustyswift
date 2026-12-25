@@ -874,7 +874,20 @@ impl<'a> Lcx<'a> {
                 {
                     // (its own type parameters left to inference: `Set<_>`)
                     let map: crate::fx::HashMap<String, Type> = f.generics.params.iter().map(|p| (p.name.name.clone(), super::tyenv::infer_ty())).collect();
-                    let ps = f.params.iter().map(|p| super::tyenv::subst(&p.ty, &map, None)).collect();
+                    // (a `borrowing` one as `borrowing·<T>`, which its arguments are lent)
+                    let ps = f
+                        .params
+                        .iter()
+                        .map(|p| {
+                            let t = super::tyenv::subst(&p.ty, &map, None);
+                            if matches!(p.mode, rustyswift_syntax::ast::ParamMode::Borrowing) {
+                                let seg = PathSegment { name: Ident { name: rustyswift_syntax::ast::BORROWING_TYPE.to_string(), span: t.span }, generic_args: vec![t.clone()] };
+                                Type { kind: TypeKind::Path(vec![seg]), span: t.span }
+                            } else {
+                                t
+                            }
+                        })
+                        .collect();
                     self.fcx().local_fn_params.insert(f.name.name.clone(), ps);
                 }
                 // its result type, for `switch kind(x)` over a local function's optional (#317)
