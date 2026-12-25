@@ -100,7 +100,7 @@ pub fn mangle(units: &mut [Unit]) {
         if map.is_empty() {
             continue;
         }
-        let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &HashSet::default(), stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
+        let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &HashSet::default(), stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false };
         for it in &mut u.file.items {
             r.item(it, false);
         }
@@ -111,7 +111,7 @@ pub fn mangle(units: &mut [Unit]) {
 pub(crate) fn rename_scoped(stmts: &mut [Stmt], items: &mut [Item], map: &HashMap<String, String>) {
     let members = HashMap::default();
     let strip = HashSet::default();
-    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
+    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false };
     for s in stmts {
         r.stmt(s);
     }
@@ -140,6 +140,9 @@ struct Renamer<'a> {
     self_members: Option<&'a HashMap<String, String>>,
     /// class → its superclass's subscripts: (index labels, getter, setter) (`super[i]`)
     super_subs: Option<&'a SuperSubscripts>,
+    /// `types` holds the protocols written as types without `any`: they are left alone where
+    /// a protocol is a constraint (conformance lists, bounds, `where`, extension heads, casts)
+    existential: bool,
 }
 
 /// class → the subscripts of its superclass: (index labels, getter method, setter method)
@@ -165,7 +168,7 @@ pub fn strip_module_qualifiers(file: &mut File, libraries: &[String], taken: &Ha
     }
     let modules = &modules;
     let (map, members) = (HashMap::default(), HashMap::default());
-    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: modules, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: modules, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false };
     for it in &mut file.items {
         r.item(it, false);
     }
@@ -176,7 +179,7 @@ pub fn strip_module_qualifiers(file: &mut File, libraries: &[String], taken: &Ha
 /// (`same_type.rs`, #296).
 pub fn rename_in(it: &mut Item, map: &HashMap<String, String>) {
     let (members, strip) = (HashMap::default(), HashSet::default());
-    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
+    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false };
     r.item(it, true);
 }
 
@@ -186,7 +189,7 @@ pub fn rename_in(it: &mut Item, map: &HashMap<String, String>) {
 pub fn rename_stored_in_init(init: &mut InitDecl, map: &HashMap<String, String>) {
     let (members, strip) = (HashMap::default(), HashSet::default());
     let skip: HashSet<String> = init.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
-    let mut r = Renamer { map, members: &members, skip, strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: Some(map), super_subs: None };
+    let mut r = Renamer { map, members: &members, skip, strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: Some(map), super_subs: None, existential: false };
     if let Some(b) = &mut init.body {
         r.block(b);
     }
@@ -196,7 +199,7 @@ pub fn rename_stored_in_init(init: &mut InitDecl, map: &HashMap<String, String>)
 /// `skip` (the observer's own `newValue`/`oldValue`) (`observed_props.rs`).
 pub fn rename_stored_in_block(b: &mut Block, map: &HashMap<String, String>, skip: HashSet<String>) {
     let (members, strip) = (HashMap::default(), HashSet::default());
-    let mut r = Renamer { map, members: &members, skip, strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: Some(map), super_subs: None };
+    let mut r = Renamer { map, members: &members, skip, strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: Some(map), super_subs: None, existential: false };
     r.block(b);
 }
 
@@ -204,7 +207,7 @@ pub fn rename_stored_in_block(b: &mut Block, map: &HashMap<String, String>, skip
 /// in the classes of `subs` (`inherit::subscripts_to_methods`).
 pub fn super_subscripts_in(items: &mut [Item], subs: &SuperSubscripts) {
     let (map, members, strip) = (HashMap::default(), HashMap::default(), HashSet::default());
-    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: Some(subs) };
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: Some(subs), existential: false };
     for it in items {
         r.item(it, false);
     }
@@ -214,7 +217,7 @@ pub fn super_subscripts_in(items: &mut [Item], subs: &SuperSubscripts) {
 /// inherits (`inherit::redirect_statics`).
 pub fn redirect_statics_in(items: &mut [Item], statics: &HashMap<String, HashMap<String, String>>) {
     let (map, members, strip) = (HashMap::default(), HashMap::default(), HashSet::default());
-    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: Some(statics), self_ty: vec![], self_members: None, super_subs: None };
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: Some(statics), self_ty: vec![], self_members: None, super_subs: None, existential: false };
     for it in items {
         r.item(it, false);
     }
@@ -225,14 +228,70 @@ pub fn redirect_statics_in(items: &mut [Item], statics: &HashMap<String, HashMap
 /// some items and requirements (`same_type.rs`, #304).
 pub fn substitute_in(items: &mut [Item], reqs: &mut [Requirement], map: &HashMap<String, String>, types: &HashMap<String, Type>) {
     let (members, strip) = (HashMap::default(), HashSet::default());
-    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: Some(types), statics: None, self_ty: vec![], self_members: None, super_subs: None };
+    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: Some(types), statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false };
     for it in items {
         r.item(it, true);
     }
     r.requirements(reqs);
 }
 
+/// A protocol written as a type without `any` (`let ledger: Ledger`, `func show(_ s: Shape)`) is
+/// the existential `any Ledger`, as in Swift 5. Only protocols of `units` without associated
+/// types; constraint positions and casts keep the bare name.
+pub fn bare_protocol_existentials(units: &mut [Unit], externals: &mut [Unit]) {
+    let mut protos: HashMap<String, Type> = HashMap::default();
+    let mut other: HashSet<String> = HashSet::default();
+    fn collect(items: &[Item], protos: &mut HashMap<String, Type>, other: &mut HashSet<String>) {
+        for it in items {
+            match &it.kind {
+                ItemKind::Protocol(p) if !p.members.iter().any(|m| matches!(m.kind, ItemKind::AssociatedType(_))) => {
+                    let path = Type { kind: TypeKind::Path(vec![PathSegment { name: p.name.clone(), generic_args: vec![] }]), span: p.name.span };
+                    protos.insert(p.name.name.clone(), Type { kind: TypeKind::Any(vec![path]), span: p.name.span });
+                }
+                ItemKind::Protocol(p) => {
+                    other.insert(p.name.name.clone());
+                }
+                ItemKind::Struct(s) | ItemKind::Class(s) => {
+                    other.insert(s.name.name.clone());
+                }
+                ItemKind::Enum(e) => {
+                    other.insert(e.name.name.clone());
+                }
+                ItemKind::TypeAlias(t) => {
+                    other.insert(t.name.name.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    for u in units.iter().chain(externals.iter()) {
+        collect(&u.file.items, &mut protos, &mut other);
+    }
+    protos.retain(|n, _| !other.contains(n));
+    if protos.is_empty() {
+        return;
+    }
+    let (map, members, strip) = (HashMap::default(), HashMap::default(), HashSet::default());
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: Some(&protos), statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: true };
+    for u in units.iter_mut().chain(externals.iter_mut()) {
+        for it in &mut u.file.items {
+            r.item(it, false);
+        }
+    }
+}
+
 impl Renamer<'_> {
+    /// Walk constraint positions (`: P`, `where T: P`, `extension P`): an existential rewrite
+    /// leaves them alone.
+    fn constraints(&mut self, f: impl FnOnce(&mut Self)) {
+        let saved = self.types;
+        if self.existential {
+            self.types = None;
+        }
+        f(self);
+        self.types = saved;
+    }
+
     fn id(&self, i: &mut Ident) {
         if !self.skip.contains(&i.name)
             && let Some(n) = self.map.get(&i.name)
@@ -306,7 +365,7 @@ impl Renamer<'_> {
                     self.id(&mut s.name);
                 }
                 self.generics(&mut s.generics);
-                self.types(&mut s.inherits);
+                self.constraints(|r| r.types(&mut s.inherits));
                 self.type_body(Some(&ty), &mut s.members);
             }
             ItemKind::Enum(e) => {
@@ -315,7 +374,7 @@ impl Renamer<'_> {
                     self.id(&mut e.name);
                 }
                 self.generics(&mut e.generics);
-                self.types(&mut e.inherits);
+                self.constraints(|r| r.types(&mut e.inherits));
                 for c in &mut e.cases {
                     for p in c.payload.iter_mut().flatten() {
                         self.ty(&mut p.ty);
@@ -331,8 +390,10 @@ impl Renamer<'_> {
                 if !member {
                     self.id(&mut p.name);
                 }
-                self.types(&mut p.inherits);
-                self.requirements(&mut p.where_clause);
+                self.constraints(|r| {
+                    r.types(&mut p.inherits);
+                    r.requirements(&mut p.where_clause);
+                });
                 self.type_body(Some(&ty), &mut p.members);
             }
             ItemKind::Extension(x) => {
@@ -340,9 +401,11 @@ impl Renamer<'_> {
                     TypeKind::Path(segs) => segs.last().map(|s| s.name.name.clone()),
                     _ => None,
                 };
-                self.ty(&mut x.ty);
-                self.types(&mut x.inherits);
-                self.requirements(&mut x.where_clause);
+                self.constraints(|r| {
+                    r.ty(&mut x.ty);
+                    r.types(&mut x.inherits);
+                    r.requirements(&mut x.where_clause);
+                });
                 self.type_body(ty.as_deref(), &mut x.members);
             }
             ItemKind::TypeAlias(t) => {
@@ -353,7 +416,7 @@ impl Renamer<'_> {
                 self.ty(&mut t.ty);
             }
             ItemKind::AssociatedType(a) => {
-                self.types(&mut a.bounds);
+                self.constraints(|r| r.types(&mut a.bounds));
                 if let Some(t) = &mut a.default {
                     self.ty(t);
                 }
@@ -402,9 +465,9 @@ impl Renamer<'_> {
     fn generics(&mut self, g: &mut Generics) {
         for p in &mut g.params {
             self.id(&mut p.name);
-            self.types(&mut p.bounds);
+            self.constraints(|r| r.types(&mut p.bounds));
         }
-        self.requirements(&mut g.where_clause);
+        self.constraints(|r| r.requirements(&mut g.where_clause));
     }
 
     fn requirements(&mut self, rs: &mut [Requirement]) {
@@ -462,7 +525,8 @@ impl Renamer<'_> {
                 self.ty(k);
                 self.ty(v);
             }
-            TypeKind::Tuple(ts, _) | TypeKind::Some(ts) | TypeKind::Any(ts) | TypeKind::Composition(ts) => self.types(ts),
+            TypeKind::Some(ts) | TypeKind::Any(ts) | TypeKind::Composition(ts) => self.constraints(|r| r.types(ts)),
+            TypeKind::Tuple(ts, _) => self.types(ts),
             TypeKind::Function { params, effects, ret } => {
                 self.types(params);
                 self.effects(effects);
@@ -680,7 +744,7 @@ impl Renamer<'_> {
             }
             ExprKind::Cast(x, _, t) => {
                 self.expr(x);
-                self.ty(t);
+                self.constraints(|r| r.ty(t));
             }
             ExprKind::Tuple(args) => self.args(args),
             ExprKind::Array(xs) => {
@@ -769,11 +833,15 @@ impl Renamer<'_> {
                     self.expr(x);
                 }
             }
-            PatternKind::Typed(p, t) | PatternKind::Cast(p, t) => {
+            PatternKind::Typed(p, t) => {
                 self.pattern(p);
                 self.ty(t);
             }
-            PatternKind::Is(t) => self.ty(t),
+            PatternKind::Cast(p, t) => {
+                self.pattern(p);
+                self.constraints(|r| r.ty(t));
+            }
+            PatternKind::Is(t) => self.constraints(|r| r.ty(t)),
         }
     }
 }

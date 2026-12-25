@@ -246,6 +246,14 @@ impl<T: Clone> SubscriptGet<i64> for [T] {
         self[util::index(i, self.len())].clone()
     }
 }
+/// A borrowed index, a closure parameter over `xs.indices` (`min(by: { xs[$0] < xs[$1] })`).
+impl<T: Clone> SubscriptGet<&i64> for [T] {
+    type Value = T;
+    #[track_caller]
+    fn ts_get(&self, i: &i64) -> T {
+        self[util::index(*i, self.len())].clone()
+    }
+}
 impl<T, I> SubscriptGet<I> for Vec<T>
 where
     [T]: SubscriptGet<I>,

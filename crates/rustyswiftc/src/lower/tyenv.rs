@@ -1618,6 +1618,41 @@ impl<'a> Lcx<'a> {
         Some(self.norm_ty(&subst(&r, &map, None)))
     }
 
+    /// The result type of a function value: a function-typed value, or a method of a crate
+    /// type's value (`bank.balance`, one method of that name, not overloaded).
+    fn function_value_ret(&self, f: &Expr) -> Option<Type> {
+        if let ExprKind::Member(b, m) = &f.kind
+            && let Some(bt) = self.type_of(b)
+            && let TypeKind::Path(segs) = &self.norm_ty(&bt).kind
+            && let [seg] = segs.as_slice()
+            && let [info] = self.ix.methods_on(&seg.name.name, &m.name).as_slice()
+            && !info.is_static
+        {
+            return Some(info.ret.clone().unwrap_or_else(|| mk(TypeKind::Tuple(vec![], vec![]))));
+        }
+        match self.norm_ty(&self.type_of(f)?).kind {
+            TypeKind::Function { ret, .. } => Some(*ret),
+            _ => None,
+        }
+    }
+
+    /// Is a closure's body one call (`{ try save() }`) of a function of the crate that returns
+    /// nothing (every function or method of that name)?
+    fn calls_void_function(&self, c: &Closure) -> bool {
+        let [Stmt { kind: StmtKind::Expr(e), .. }] = c.body.stmts.as_slice() else { return false };
+        let mut e = e;
+        while let ExprKind::Try(TryKind::Plain, i) | ExprKind::Await(i) = &e.kind {
+            e = i;
+        }
+        let ExprKind::Call(f, _) = &e.kind else { return false };
+        let fs: Vec<&crate::index::FuncInfo> = match &f.kind {
+            ExprKind::Ident(id, _) => self.ix.funcs_by_base.get(&id.name).map(|v| v.iter().collect()).unwrap_or_default(),
+            ExprKind::Member(_, m) => self.ix.methods.values().flatten().filter(|f| f.base == m.name).collect(),
+            _ => vec![],
+        };
+        !fs.is_empty() && fs.iter().all(|f| f.ret.is_none())
+    }
+
     /// The type of a single-expression closure's result, given its parameter types.
     /// The result type of a closure with a statement body, from its `return`s (not counting
     /// those of nested closures): the closure's locals are typed as the statements go (#272).
@@ -1906,6 +1941,17 @@ impl<'a> Lcx<'a> {
         {
             return Some(self.norm_ty(&t));
         }
+        // `opt.map { $0.area }` / `flatMap`: an Optional of the closure's result
+        if let TypeKind::Optional(w) = &self.norm_ty(&o).kind
+            && matches!(name, "map" | "flatMap")
+            && let [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }] = args
+        {
+            let r = self.norm_ty(&self.closure_result_type(c, std::slice::from_ref(&**w))?);
+            return Some(match (name, &r.kind) {
+                ("flatMap", TypeKind::Optional(_)) => r,
+                _ => mk(TypeKind::Optional(Box::new(r))),
+            });
+        }
         // `xs.map { … }` / `compactMap`: the closure's result type, when it is known
         // (a Dictionary's elements are `(key: K, value: V)` pairs: `counts.map { ($1, $0) }`)
         let pair = |o: &Type| match &o.kind {
@@ -1925,6 +1971,20 @@ impl<'a> Lcx<'a> {
                 ("compactMap", TypeKind::Optional(i)) => *i,
                 ("compactMap", _) => return None,
                 _ => r,
+            };
+            return Some(mk(TypeKind::Array(Box::new(r))));
+        }
+        // `ids.compactMap(bank.balance)`: a function value's result
+        if matches!(name, "map" | "compactMap")
+            && let [Arg { value: f, label: None, .. }] = args
+            && !matches!(f.kind, ExprKind::Closure(_))
+            && self.seq_elem(&o).is_some()
+            && let Some(ret) = self.function_value_ret(f)
+        {
+            let r = match (name, self.norm_ty(&ret).kind) {
+                ("compactMap", TypeKind::Optional(i)) => *i,
+                ("compactMap", _) => return None,
+                (_, r) => mk(r),
             };
             return Some(mk(TypeKind::Array(Box::new(r))));
         }
@@ -2485,7 +2545,7 @@ impl<'a> Lcx<'a> {
                 "Result" if gargs.len() == 2 => Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Result".into(), span: Span::DUMMY }, generic_args: gargs }]), span: Span::DUMMY }),
                 "Result" if matches!(args, [a] if a.label.as_ref().is_none_or(|l| l.name == "catching")) => {
                     let ExprKind::Closure(c) = &args[0].value.kind else { return None };
-                    let ok = self.body_result_type(c)?;
+                    let ok = self.body_result_type(c).or_else(|| self.calls_void_function(c).then(|| mk(TypeKind::Tuple(vec![], vec![]))))?;
                     let err = self.do_body_error_type(&c.body).unwrap_or_else(|| mk(TypeKind::Any(vec![named_type("Error")])));
                     Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Result".into(), span: Span::DUMMY }, generic_args: vec![ok, err] }]), span: Span::DUMMY })
                 }

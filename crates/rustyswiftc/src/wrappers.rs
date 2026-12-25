@@ -614,9 +614,12 @@ fn rewrite_type(ty: &Ident, members: &mut Vec<Item>, owner: Owner, wrappers: &Wr
     let mut memberwise = is_struct && !has_init;
     for mut m in old {
         let Some(a) = wrapper_attr(&m.attrs, wrappers).cloned() else {
+            // (a `lazy var` is computed on first read: the memberwise initializer leaves it
+            // out, as it does without wrappers)
             if let ItemKind::Var(v) = &m.kind
                 && v.getter.is_none()
                 && !m.mods.is_static
+                && m.mods.lazy.is_none()
             {
                 match (&v.pattern.kind, v.is_let && v.init.is_some()) {
                     (_, true) => {}
