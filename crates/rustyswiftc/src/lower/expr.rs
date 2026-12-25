@@ -11633,7 +11633,8 @@ fn foundation_string_method(name: &str, args: &[Arg]) -> Option<&'static str> {
     Some(match (name, labels.as_slice()) {
         ("trimmingCharacters", [Some("in")]) => "use `String(s.trim())` (Rust's `trim`, also `trim_start()`, `trim_end()`, `trim_matches(c)`, gives a borrowed `&str`)",
         ("components", [Some("separatedBy")]) => "use `s.split(separator: \",\")` (Swift) or Rust's `s.split(\", \")`",
-        ("replacingOccurrences", [Some("of"), Some("with")]) => "use Rust's `s.replace(old, new)`",
+        ("replacingOccurrences", [Some("of"), Some("with")]) => "use Rust's `s.replace(old, new)`, or the standard library's `s.replacing(old, with: new)`",
+        ("range", [Some("of")]) => "use the standard library's `s.firstRange(of: other)`",
         ("padding", [Some("toLength"), Some("withPad"), Some("startingAt")]) => "use a Rust format spec: `String(s, format: \"<8\")`",
         _ => return None,
     })

@@ -333,6 +333,23 @@ pub struct SubscriptInfo {
 }
 
 impl Index {
+    /// Does a protocol `owner` conforms to (directly or through inheritance) require a property
+    /// `name`? A `static let` of that name is then its witness.
+    fn static_requirement(&self, owner: &str, name: &str) -> bool {
+        let mut seen: HashSet<&str> = HashSet::default();
+        let mut work: Vec<&str> = self.conformances.get(owner).map(|v| v.iter().map(String::as_str).collect()).unwrap_or_default();
+        while let Some(p) = work.pop() {
+            if !seen.insert(p) {
+                continue;
+            }
+            if self.protocols.get(p).is_some_and(|i| i.properties.contains(name) && !i.ext_only.contains(name)) {
+                return true;
+            }
+            work.extend(self.conformances.get(p).into_iter().flatten().map(String::as_str));
+        }
+        false
+    }
+
     /// Is `name` a struct, enum or protocol declared in this crate (not an imported module's)?
     pub fn is_local_type(&self, name: &str) -> bool {
         !self.external.contains(name) && (self.structs.contains_key(name) || self.enums.contains_key(name) || self.protocols.contains_key(name))
@@ -351,8 +368,10 @@ impl Index {
         }
         // a static needs lazy initialization unless its initializer is a Rust `const` (this
         // needs every type's initializers, so it runs after indexing, #174)
+        // (a witness of a protocol's static property requirement is a function too: the
+        // requirement is `fn sides() -> i64` in the protocol's trait)
         for (owner, name, init) in std::mem::take(&mut ix.static_inits) {
-            if !ix.static_is_const(&init, &owner) {
+            if !ix.static_is_const(&init, &owner) || ix.static_requirement(&owner, &name) {
                 ix.lazy_statics.insert((owner, name));
             }
         }
