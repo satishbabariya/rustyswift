@@ -657,6 +657,8 @@ impl Index {
                     self.methods_by_base.entry("init".into()).or_default().push((name.clone(), info));
                     // the synthesized `rawValue` property, so a bare `rawValue` in a member is `self.rawValue` (#140)
                     self.member(Some(&name), "rawValue", MemberKind::Computed);
+                    // (typed: `S.a.rawValue.uppercased()`, `$0.rawValue` in a closure)
+                    self.member_types.entry(name.clone()).or_default().entry("rawValue".into()).or_insert_with(|| raw.clone());
                 }
                 for m in &e.members {
                     self.item(m, Some(&name));
