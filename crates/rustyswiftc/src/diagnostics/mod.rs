@@ -573,10 +573,9 @@ impl SwiftEmitter {
         }
         // `Date()`, `CharacterSet.letters`: a Foundation type, which rustyswift leaves out (#427)
         // (out of line: errors are emitted deep in the lowering's recursion)
+        // (rustc's similar-name suggestions stay: `Date` for a program's own `Dates`)
         if let Some(h) = foundation_type_help(&title) {
-            children.retain(|c| c.level != Sublevel::Help);
             children.push(help(h));
-            kept.clear();
         }
         // `out.status` on a Rust value whose type the compiler did not know: read as a getter
         if title.starts_with("no method named `") && diag.span.span_labels_raw().iter().any(|(_, l)| fmt(l) == "field, not a method") {
@@ -1678,9 +1677,13 @@ fn foundation_type_help(title: &str) -> Option<String> {
 /// What to use instead of a Foundation type that a program names, or `None` for any other name.
 fn foundation_type_alternative(n: &str) -> Option<&'static str> {
     Some(match n {
-        "Date" | "TimeInterval" | "DateFormatter" | "ISO8601DateFormatter" | "Calendar" | "DateComponents" => "use Rust's `std.time` (`import std.time.Instant`, `SystemTime`)",
+        "Date" | "TimeInterval" => "measure time with Rust's `std.time` (`import std.time.Instant`, `SystemTime`)",
+        "DateFormatter" | "ISO8601DateFormatter" | "Calendar" | "DateComponents" | "TimeZone" => {
+            "format dates and use calendars through a Rust date crate (such as `chrono`) as a dependency (rustyswift.toml)"
+        }
         "CharacterSet" => "test characters with `Character` properties (`c.isLetter`, `c.isUppercase`, `c.isWhitespace`)",
-        "URL" | "FileManager" | "FileHandle" => "use Rust's `std.fs` and `std.path` (`import std.path.PathBuf`)",
+        "URL" | "URLComponents" => "use Rust's `std.path` (`import std.path.PathBuf`) for file paths, or a URL crate (such as `url`) as a dependency for web addresses",
+        "FileManager" | "FileHandle" => "use Rust's `std.fs` and `std.path` (`import std.path.PathBuf`)",
         "Data" => "use `[UInt8]`",
         "UUID" | "NumberFormatter" | "JSONEncoder" | "JSONDecoder" | "PropertyListEncoder" | "PropertyListDecoder" | "NSRegularExpression" | "Scanner" | "UserDefaults" | "Bundle" | "NotificationCenter" => {
             "use a Rust crate as a dependency (rustyswift.toml), or the standard library"

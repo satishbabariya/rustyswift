@@ -1426,10 +1426,17 @@ impl<'a> Lcx<'a> {
         for (i, w) in &memberwise_witnesses {
             routed.entry(*i).or_default().push(w);
         }
+        // a method that doesn't throw witnessing a `throws` requirement stays inherent (direct
+        // calls get its plain value); the impl gets `func m(…) throws -> T { self.m(…) }`
+        let throw_witnesses: Vec<(usize, Item)> = all_members.iter().filter_map(|m| self.throwing_witness(m, route(self, m)?, &trait_impls[route(self, m)?].1)).collect();
+        for (i, w) in &throw_witnesses {
+            routed.entry(*i).or_default().push(w);
+        }
         let mut inherent: Vec<&Item> = default_fns.iter().collect();
         for m in &all_members {
             let stored = matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static);
-            let target = if stored && witnesses.iter().any(|(_, w)| member_key(w) == member_key(m)) { None } else { route(self, m) };
+            let forwarded = throw_witnesses.iter().any(|(_, w)| member_key(w) == member_key(m)) && matches!(m.kind, ItemKind::Func(_));
+            let target = if forwarded || (stored && witnesses.iter().any(|(_, w)| member_key(w) == member_key(m))) { None } else { route(self, m) };
             match target {
                 Some(i) => routed.entry(i).or_default().push(m),
                 None => inherent.push(m),
@@ -4291,6 +4298,50 @@ impl Lcx<'_> {
         out
     }
 
+}
+
+impl Lcx<'_> {
+    /// For a method `m` that doesn't throw, routed to the impl of protocol `pname` (index `i`)
+    /// whose requirement throws: the forwarding witness (`throwing_forwarder`).
+    pub(super) fn throwing_witness(&self, m: &Item, i: usize, pname: &str) -> Option<(usize, Item)> {
+        let ItemKind::Func(f) = &m.kind else { return None };
+        if f.effects.throws.is_some() || f.effects.rethrows || m.mods.is_static || !f.generics.params.is_empty() || f.params.iter().any(|p| p.variadic) {
+            return None;
+        }
+        let key = member_key(m)?;
+        let req = self.ix.methods_on(pname, &f.name.name).into_iter().find(|r| r.mangled == key && !r.is_static)?;
+        if !req.throws || req.rethrows {
+            return None;
+        }
+        Some((i, throwing_forwarder(m, f, req.throws_ty.clone())))
+    }
+}
+
+/// `func m(_ a: A) throws -> T { return self.m(a) }`: the witness of a `throws` requirement that
+/// forwards to the type's own method `f`, which doesn't throw.
+pub(super) fn throwing_forwarder(m: &Item, f: &FuncDecl, throws_ty: Option<Type>) -> Item {
+    let sp = m.span;
+    let params: Vec<Param> = f
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Param { name: Some(p.name.clone().unwrap_or(Ident { name: format!("__fw{i}"), span: sp })), ..p.clone() })
+        .collect();
+    let args = params
+        .iter()
+        .map(|p| {
+            let value = Expr { kind: ExprKind::Ident(p.name.clone().expect("named"), vec![]), span: sp };
+            let value = if matches!(p.mode, ParamMode::Inout) { Expr { kind: ExprKind::InOut(Box::new(value)), span: sp } } else { value };
+            Arg { label: p.label.clone(), value, span: sp }
+        })
+        .collect();
+    let callee = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), f.name.clone()), span: sp };
+    let call = Expr { kind: ExprKind::Call(Box::new(callee), args), span: sp };
+    let stmt = Stmt { kind: StmtKind::Return(Some(call)), span: sp };
+    let mut effects = f.effects.clone();
+    effects.throws = Some(throws_ty.map(Box::new));
+    let g = FuncDecl { name: f.name.clone(), generics: f.generics.clone(), params, effects, ret: f.ret.clone(), body: Some(Block { stmts: vec![stmt], span: sp }) };
+    Item { attrs: vec![], vis: m.vis, mods: m.mods.clone(), kind: ItemKind::Func(g), span: sp }
 }
 
 pub fn member_key(m: &Item) -> Option<String> {

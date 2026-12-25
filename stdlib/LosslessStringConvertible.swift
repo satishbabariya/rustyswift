@@ -3,7 +3,7 @@
 // failable `init?(_ description: String)`, which generic code calls as `T(text)`.
 
 /// A type that can be represented as a string in a lossless, unambiguous way.
-public protocol LosslessStringConvertible {
+public protocol LosslessStringConvertible: CustomStringConvertible {
     /// Instantiates an instance of the conforming type from a string representation.
     init?(_ description: String)
 }

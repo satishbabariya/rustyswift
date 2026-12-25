@@ -8124,12 +8124,24 @@ impl<'a> Lcx<'a> {
                 self.rb.call(self.rb.expr_path(p), thin_vec![v], sp)
             }
             _ => {
-                let (mname, lowered, _) = self.resolve_args("init", args, Callee::Static(tname.clone()));
+                // (a generic parameter's initializer requirement: its arguments resolved against
+                // the protocol that declares it, `T(1)` with `init?(_ value: Double)`)
+                let owner = self.generic_init_owner(&tname, args).unwrap_or_else(|| tname.clone());
+                let (mname, lowered, _) = self.resolve_args("init", args, Callee::Static(owner));
                 let mut p = self.type_ref_path(t, csp);
                 p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, csp)));
                 self.rb.call(self.rb.expr_path(p), lowered, sp)
             }
         }
+    }
+
+    #[inline(never)]
+    fn generic_init_owner(&self, tname: &str, args: &[Arg]) -> Option<String> {
+        if !self.is_generic_name(tname) {
+            return None;
+        }
+        let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+        self.generic_protocols(tname).iter().flat_map(|p| self.ix.owners_for(p)).find(|p| self.ix.inits.get(p).is_some_and(|v| v.iter().any(|f| f.labels == labels)))
     }
 
     fn memberwise(&mut self, t: &TypeRef, tname: &str, info: &crate::index::StructInfo, args: &[Arg], csp: rustc_span::Span, sp: rustc_span::Span) -> PExpr {
