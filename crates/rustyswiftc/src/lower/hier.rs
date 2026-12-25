@@ -1064,8 +1064,13 @@ impl<'a> Lcx<'a> {
         let TypeKind::Array(target_el) = &self.norm_cow(expected).kind else { return None };
         let target_el = (**target_el).clone();
         let Some(TypeKind::Array(src_el)) = self.type_of(e).map(|t| self.norm_ty(&t).kind) else { return None };
-        if matches!(e.kind, ExprKind::Array(_)) || matches!(self.norm_cow(&target_el).kind, TypeKind::Optional(_)) || !self.is_class_existential(&target_el) {
+        if matches!(e.kind, ExprKind::Array(_)) || matches!(self.norm_cow(&target_el).kind, TypeKind::Optional(_)) {
             return None;
+        }
+        // `[X]` into `[any P]` (`P` not a class protocol): each element is erased as one value
+        // is (`Box::new(x) as Box<dyn P>`)
+        if !self.is_class_existential(&target_el) {
+            return self.plain_existential_array_upcast(e, &src_el, &target_el, sp);
         }
         match self.class_of_type(&src_el) {
             // (a `Sendable` class is an `Arc`: only an `Arc<dyn P>` holds one, `class_upcast`)
@@ -1088,6 +1093,36 @@ impl<'a> Lcx<'a> {
         let body = self.rb.block_expr(self.rb.block_of_expr(cast), None);
         let clo = self.rb.closure(thin_vec![param], Some(t), body, false, sp);
         let it = self.rb.method(v, "iter", sp, ThinVec::new(), sp);
+        let mapped = self.rb.method(it, "map", sp, thin_vec![clo], sp);
+        Some(self.rb.call_global(&["std", "vec", "Vec", "from_iter"], thin_vec![mapped], sp))
+    }
+
+    /// `xs` (`[X]`, `X` a concrete conformer) where a `[any P]` is expected:
+    /// `Vec::from_iter(xs.iter().map(|o| <o as any P>))`, each element erased by the
+    /// single-value coercion (the source Array stays usable, as in Swift).
+    fn plain_existential_array_upcast(&mut self, e: &Expr, src_el: &Type, target_el: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        let p = self.plain_existential(target_el)?;
+        // (an element that is already an existential, or a generic one, keeps the old path)
+        if self.plain_existential(src_el).is_some() || matches!(self.norm_cow(src_el).kind, TypeKind::Any(_) | TypeKind::Infer) || super::tyenv::mentions(src_el, &self.generic_names.iter().flatten().cloned().collect::<Vec<_>>()) {
+            return None;
+        }
+        let conforms = crate::index::type_head_name(src_el).is_some_and(|n| self.ix.owners_for(&n).contains(&p));
+        if !conforms {
+            return None;
+        }
+        let o = self.gensym("o");
+        let v = self.place(e, false);
+        self.fcx().vars.insert(o.clone(), src_el.clone());
+        let el = Expr { kind: ExprKind::Ident(Ident { name: o.clone(), span: e.span }, vec![]), span: e.span };
+        let erased = self.expr_with(&el, Some(target_el));
+        self.fcx().vars.remove(&o);
+        let t = self.ty(target_el, TyPos::Other);
+        let param = self.rb.param(self.rb.pat_ident(&o, false, sp), self.rb.ty_infer(sp), sp);
+        let body = self.rb.block_expr(self.rb.block_of_expr(erased), None);
+        let clo = self.rb.closure(thin_vec![param], Some(t), body, false, sp);
+        // (copies of the elements: the source Array stays usable, as in Swift)
+        let it = self.rb.method(v, "iter", sp, ThinVec::new(), sp);
+        let it = self.rb.method(it, "cloned", sp, ThinVec::new(), sp);
         let mapped = self.rb.method(it, "map", sp, thin_vec![clo], sp);
         Some(self.rb.call_global(&["std", "vec", "Vec", "from_iter"], thin_vec![mapped], sp))
     }
