@@ -250,6 +250,7 @@ impl Lcx<'_> {
             return Some(self.arg_fit(i, arg)?.min(PROMOTED));
         }
         let numeric = self.numeric_of(&p);
+        let is_set = |t: &Type| matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Set" && !self.ix.types.contains("Set"));
         match &arg.kind {
             ExprKind::Int(_) => {
                 return match numeric {
@@ -316,7 +317,23 @@ impl Lcx<'_> {
                     _ => Some(fit),
                 };
             }
-            ExprKind::Array(_) if !matches!(p.kind, TypeKind::Array(_)) && !self.is_type_named(&p, "Set") => return None,
+            // (an array literal also makes a `Set<T>`)
+            ExprKind::Array(_) if !matches!(p.kind, TypeKind::Array(_)) && !is_set(&p) => return None,
+            // `run([.push(1), .add])`: implicit members fit by the element type's members
+            ExprKind::Array(xs)
+                if xs.iter().any(|x| matches!(&x.kind, ExprKind::ImplicitMember(_)) || matches!(&x.kind, ExprKind::Call(c, _) if matches!(c.kind, ExprKind::ImplicitMember(_)))) =>
+            {
+                let el = match &p.kind {
+                    TypeKind::Array(el) => (**el).clone(),
+                    TypeKind::Path(segs) if is_set(&p) && segs[0].generic_args.len() == 1 => segs[0].generic_args[0].clone(),
+                    _ => return None,
+                };
+                let mut fit = EXACT;
+                for x in xs {
+                    fit = fit.min(self.arg_fit(&el, x)?);
+                }
+                return Some(fit);
+            }
             ExprKind::Dictionary(_) if !matches!(p.kind, TypeKind::Dictionary(..)) => return None,
             _ => {}
         }

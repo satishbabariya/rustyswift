@@ -147,7 +147,7 @@ pub use errors::{
     AnyError, SwiftError, ts_err_ref, Catch, CatchDyn, CatchSame, ts_result_catching, ts_try_opt, ts_try_pred, ts_try_run, ts_try_top, ts_try_unit, ts_try_unwrap_all,
     ts_try_val, ts_uncatch, ts_unhandled,
 };
-pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
+pub use compare::{Cmp, CmpOperand, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
 pub use string::{Characters, ForIn, IntoCharacters, ts_byte_slice};
 pub use describe::{
     AnyDescription, CharacterSequence, ts_describe_any, ts_conditional_description, TsConditionalDescription, DebugDescribe, DebugDescribeContainer, DebugDescribeDebug, DebugDescribeDisplay, DebugDescribeSwift, Describe,
@@ -194,7 +194,7 @@ pub mod prelude {
     pub use crate::task::CancellationError;
     pub use crate::array::{SwiftArray as _, SwiftMutableCollection as _, SwiftRepeating as _};
     pub use crate::character::{Character, SwiftCharacter as _, SwiftUnicodeScalar as _};
-    pub use crate::compare::{CmpTextEq as _, CmpTextOrd as _, CmpValueEq as _, CmpValueOrd as _};
+    pub use crate::compare::{CmpOperandKeep as _, CmpOperandRef as _, CmpTextEq as _, CmpTextOrd as _, CmpValueEq as _, CmpValueOrd as _};
     pub use crate::concat::{
         PlusAdd as _, PlusAssignAdd as _, PlusAssignConcat as _, PlusConcat as _, SwiftConcat as _,
         SwiftConcatAssign as _,

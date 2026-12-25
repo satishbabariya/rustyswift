@@ -2389,7 +2389,9 @@ impl<'a> Lcx<'a> {
     fn implicit_static(&mut self, expected: Option<&Type>, name: &Ident, args: Option<&[Arg]>, span: rustyswift_syntax::Span) -> Option<Box<r::Expr>> {
         let owner = self.expect_enum(expected, &name.name)?;
         let owner = if owner == "Self" { self.self_type_name()? } else { owner };
-        if self.ix.enums.contains_key(&owner) {
+        // (an enum's own case is its case; a `static let`/`static func` of an enum is a member:
+        // `let m: Mode = .normal`)
+        if self.ix.enums.get(&owner).is_some_and(|cs| cs.iter().any(|(c, _)| *c == name.name)) {
             return None;
         }
         let kind = self.ix.type_members.get(&owner)?.get(&name.name)?;
@@ -3807,9 +3809,27 @@ impl<'a> Lcx<'a> {
             (a, b)
         };
         if is_comparison(op) {
+            let a = self.compare_operand(l, a);
+            let b = self.compare_operand(r_, b);
             return self.compare(op, a, b, op_sp, sp);
         }
         self.rb.binary(bin_op(op), op_sp, a, b, sp)
+    }
+
+    /// A comparison operand naming a loop variable over a borrowed collection (`ref_binds`):
+    /// `(*::rustyswift_rt::CmpOperand(&p).ts_operand())`, the `T` whether `p` is a `T` or a
+    /// `&T` (`for p in ps { if p == target … }` with `ps` borrowed).
+    fn compare_operand(&mut self, e: &Expr, v: PExpr) -> PExpr {
+        let ExprKind::Ident(id, _) = &e.kind else { return v };
+        if !self.fns.last().is_some_and(|f| f.ref_binds.contains(&id.name)) {
+            return v;
+        }
+        let vsp = v.span;
+        let r = self.rb.addr_of(false, v, vsp);
+        let w = self.rb.call_global(&["rustyswift_rt", "CmpOperand"], thin_vec![r], vsp);
+        let m = self.rb.method(w, "ts_operand", vsp, ThinVec::new(), vsp);
+        let d = self.rb.unary(r::UnOp::Deref, m, vsp);
+        self.rb.paren(d, vsp)
     }
 
     /// Split out of `binary_op_other` to keep that function's stack frame small: it is on the
@@ -8874,6 +8894,7 @@ impl<'a> Lcx<'a> {
         // a closure that escapes through `return` owns its captures (Rust core: no shared boxes)
         let escapes = std::mem::take(&mut self.closure_escaping) || escaping_async || returned;
         let parent_deref = self.fns.last().map(|f| f.deref_names.clone()).unwrap_or_default();
+        let parent_ref_binds = self.fns.last().map(|f| f.ref_binds.clone()).unwrap_or_default();
         let ret_swift = c.ret.clone().or_else(|| match expected.map(|t| &t.kind) {
             Some(TypeKind::Function { ret, .. }) => Some((**ret).clone()),
             _ => None,
@@ -9129,6 +9150,7 @@ impl<'a> Lcx<'a> {
             throws: closure_throws,
             ret: ret_swift.clone(),
             deref_names: parent_deref,
+            ref_binds: parent_ref_binds,
             comparator_params,
             locals,
             vars,
@@ -10050,7 +10072,7 @@ fn trailing_closure_label(base: &str, labels: &[Option<String>]) -> Option<&'sta
     Some(match (base, l.as_slice()) {
         ("sorted" | "sort" | "max" | "min" | "partition", []) => "by",
         ("first" | "last" | "firstIndex" | "lastIndex" | "contains" | "removeAll" | "count", []) => "where",
-        ("prefix" | "drop", []) => "while",
+        ("prefix" | "drop" | "trimmingPrefix" | "trimPrefix", []) => "while",
         ("split", []) => "whereSeparator",
         ("elementsEqual" | "lexicographicallyPrecedes", [None]) | ("starts", [Some("with")]) => "by",
         ("merge" | "merging", [None]) => "uniquingKeysWith",
@@ -10589,7 +10611,14 @@ fn place_root_name(e: &Expr) -> Option<String> {
 /// A named type as the expression that names it (`G<Int>.E` → `G<Int>.E`), to call its
 /// initializer.
 pub(super) fn type_as_expr(t: &Type, span: rustyswift_syntax::Span) -> Option<Expr> {
-    let TypeKind::Path(segs) = &t.kind else { return None };
+    // `[T]` and `[K: V]` are `Array<T>` and `Dictionary<K, V>` (`c = .init(repeating: x, count: n)`)
+    let sugar = |name: &str, args: Vec<Type>| Expr { kind: ExprKind::Ident(Ident { name: name.to_string(), span }, args), span };
+    let segs = match &t.kind {
+        TypeKind::Path(segs) => segs,
+        TypeKind::Array(el) => return Some(sugar("Array", vec![(**el).clone()])),
+        TypeKind::Dictionary(k, v) => return Some(sugar("Dictionary", vec![(**k).clone(), (**v).clone()])),
+        _ => return None,
+    };
     let (first, rest) = segs.split_first()?;
     let mut e = Expr { kind: ExprKind::Ident(Ident { name: first.name.name.clone(), span }, first.generic_args.clone()), span };
     for s in rest {

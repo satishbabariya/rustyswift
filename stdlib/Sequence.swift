@@ -533,6 +533,12 @@ extension Sequence {
         return []
     }
 
+    /// The elements after the longest prefix whose elements satisfy `predicate`
+    /// (the same as `drop(while:)`).
+    public func trimmingPrefix(while predicate: (Element) -> Bool) -> [Element] {
+        return drop(while: predicate)
+    }
+
     /// The elements in reverse order.
     public func reversed() -> [Element] {
         var result = Array(self)

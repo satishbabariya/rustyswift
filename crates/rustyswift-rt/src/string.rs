@@ -296,6 +296,8 @@ pub trait SwiftString: crate::sequence::SwiftElements<crate::sequence::kind::Tex
     fn prefix__while<F: FnMut(Character) -> bool>(&self, f: F) -> String;
     /// Swift `drop(while:)`.
     fn drop__while<F: FnMut(Character) -> bool>(&self, f: F) -> String;
+    /// Swift `trimmingPrefix(while:)`: the same as `drop(while:)`.
+    fn trimmingPrefix__while<F: FnMut(Character) -> bool>(&self, f: F) -> String;
     /// Swift `replacing(_:with:)`: every match replaced (whole clusters, canonical
     /// equivalence).
     fn replacing___with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String;
@@ -448,6 +450,9 @@ impl SwiftString for str {
         let n = self.prefix__while(f).len();
         self[n..].to_string()
     }
+    fn trimmingPrefix__while<F: FnMut(Character) -> bool>(&self, f: F) -> String {
+        self.drop__while(f)
+    }
     fn replacing___with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String {
         replace_matches(self, of, with, usize::MAX)
     }
@@ -570,6 +575,8 @@ pub trait SwiftStringMut {
     fn removeAll__where<F: FnMut(Character) -> bool>(&mut self, f: F);
     /// Swift `trimPrefix(_:)` (mutating `trimmingPrefix(_:)`).
     fn trimPrefix<P: StrPiece>(&mut self, p: P);
+    /// Swift `trimPrefix(while:)`.
+    fn trimPrefix__while<F: FnMut(Character) -> bool>(&mut self, f: F);
     /// Swift `removeFirst(_:)` (arity overload, renamed by the compiler).
     fn ts_removeFirst_1(&mut self, k: i64);
     /// Swift `removeLast(_:)` (arity overload, renamed by the compiler).
@@ -634,6 +641,9 @@ impl SwiftStringMut for String {
     }
     fn trimPrefix<P: StrPiece>(&mut self, p: P) {
         *self = self.trimmingPrefix(p);
+    }
+    fn trimPrefix__while<F: FnMut(Character) -> bool>(&mut self, f: F) {
+        *self = self.drop__while(f);
     }
     #[track_caller]
     fn ts_removeFirst_1(&mut self, k: i64) {

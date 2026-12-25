@@ -128,6 +128,9 @@ pub struct FnCtx {
     pub nested_outer_generics: HashMap<String, Vec<String>>,
     /// `inout`/`borrowing` parameters: uses are lowered as `(*name)`
     pub deref_names: HashSet<String>,
+    /// loop variables over a borrowed collection: a `T` that is not `Copy` is bound as `&T`,
+    /// so a comparison takes the operand through `CmpOperand` (`compare_operand`)
+    pub ref_binds: HashSet<String>,
     /// local `var`s an escaping closure shares (`boxes.rs`): name → Swift type; uses go
     /// through the box, `Rc<rustyswift_rt::Field<T>>`
     pub boxed_vars: HashMap<String, Option<Type>>,

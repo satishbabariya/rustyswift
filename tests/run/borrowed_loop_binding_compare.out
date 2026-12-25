@@ -1,0 +1,13 @@
+true
+true false
+false true
+dup a
+dup a
+5
+false false true
+true true false
+true false
+false true
+true true
+false false
+20 nil

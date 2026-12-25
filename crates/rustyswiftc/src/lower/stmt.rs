@@ -461,6 +461,11 @@ impl<'a> Lcx<'a> {
             let p = self.pat_irrefutable(pattern, false);
             self.unshadow(pattern);
             self.bind_pattern(pattern, elem.as_ref());
+            // a borrowed sequence's elements are `&T` where `T` is not `Copy`
+            if matches!(seq.kind, ExprKind::Ownership(OwnershipOp::Borrow, _)) && borrowed.is_none() {
+                let names: Vec<String> = super::expr::bound_idents_mut(pattern, false).into_iter().map(|(id, _)| id.name).collect();
+                self.fcx().ref_binds.extend(names);
+            }
             p
         };
         self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rl.clone(), kind: BreakKind::Loop });
