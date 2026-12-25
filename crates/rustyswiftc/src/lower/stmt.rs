@@ -871,6 +871,12 @@ impl<'a> Lcx<'a> {
                 if f.ret.is_none() {
                     self.fcx().local_void_fns.insert(f.name.name.clone());
                 }
+                {
+                    // (its own type parameters left to inference: `Set<_>`)
+                    let map: crate::fx::HashMap<String, Type> = f.generics.params.iter().map(|p| (p.name.name.clone(), super::tyenv::infer_ty())).collect();
+                    let ps = f.params.iter().map(|p| super::tyenv::subst(&p.ty, &map, None)).collect();
+                    self.fcx().local_fn_params.insert(f.name.name.clone(), ps);
+                }
                 // its result type, for `switch kind(x)` over a local function's optional (#317)
                 if let Some(r) = &f.ret
                     && f.generics.params.is_empty()

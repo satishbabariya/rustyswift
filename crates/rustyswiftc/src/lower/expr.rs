@@ -4830,9 +4830,45 @@ impl<'a> Lcx<'a> {
             return if throws { self.apply_try_inner(c, sp) } else { c };
         }
         self.generic_call_expected = expected.cloned();
-        let (name, mut lowered, info) = self.resolve_args(&id.name, args, Callee::Free);
+        // a nested function (not in the index): its collection-literal arguments take its
+        // parameters' types (a `Set` or a `Dictionary` from a literal), when those are fully
+        // known or are a `Set` (an `Array` of its own `T` keeps the literal's element type)
+        let mut retyped: Vec<(usize, Type)> = vec![];
+        if !self.ix.funcs_by_base.contains_key(&id.name)
+            && !self.ix.core_funcs.contains_key(&id.name)
+            && let Some(ps) = self.fns.iter().rev().find_map(|f| f.local_fn_params.get(&id.name)).cloned()
+            && ps.len() == args.len()
+        {
+            for (i, (a, t)) in args.iter().zip(&ps).enumerate() {
+                let set = matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Set");
+                // (a plain collection parameter: not `borrowing`, `inout` or optional)
+                let collection = set || matches!(t.kind, TypeKind::Array(_) | TypeKind::Dictionary(..));
+                let literal = collection && match a.value.kind {
+                    ExprKind::Array(..) => true,
+                    ExprKind::Dictionary(..) => !set,
+                    _ => false,
+                };
+                if literal && (set || !format!("{:?}", t.kind).contains("Infer")) {
+                    retyped.push((i, t.clone()));
+                }
+            }
+        }
+        // (those are lowered once, below: the call is resolved with a stand-in)
+        let stand_in: Vec<Arg>;
+        let resolve_with = if retyped.is_empty() {
+            args
+        } else {
+            stand_in = args.iter().enumerate().map(|(i, a)| if retyped.iter().any(|(j, _)| *j == i) { Arg { value: Expr { kind: ExprKind::Int("0".into()), ..a.value.clone() }, ..a.clone() } } else { a.clone() }).collect();
+            &stand_in[..]
+        };
+        let (name, mut lowered, info) = self.resolve_args(&id.name, resolve_with, Callee::Free);
         if info.is_none() {
             self.label_mismatch(&id.name, args, &Callee::Free, sp);
+        }
+        if lowered.len() == args.len() {
+            for (i, t) in &retyped {
+                lowered[*i] = self.expr_with(&args[*i].value, Some(t));
+            }
         }
         // `zip(object, xs)` with a class's object that is a sequence (#359)
         // (the standard library's; a call with a `borrow` argument had its arguments

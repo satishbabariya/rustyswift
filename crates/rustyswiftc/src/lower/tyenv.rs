@@ -477,7 +477,7 @@ impl<'a> Lcx<'a> {
     }
 
     pub fn scope_save(&self) -> ScopeSave {
-        self.fns.last().map(|f| ScopeSave { vars: f.vars.clone(), ref_captures: f.ref_captures.clone(), binding_gen: f.binding_gen.clone(), lifted_fns: f.lifted_fns.clone(), deref_names: f.deref_names.clone(), boxed_vars: f.boxed_vars.clone(), box_fns: f.box_fns.clone() }).unwrap_or_default()
+        self.fns.last().map(|f| ScopeSave { vars: f.vars.clone(), ref_captures: f.ref_captures.clone(), binding_gen: f.binding_gen.clone(), lifted_fns: f.lifted_fns.clone(), deref_names: f.deref_names.clone(), boxed_vars: f.boxed_vars.clone(), box_fns: f.box_fns.clone(), local_fn_params: f.local_fn_params.clone(), nested_outer_generics: f.nested_outer_generics.clone() }).unwrap_or_default()
     }
 
     /// Leaving a scope: its variable types go, and a `[weak x]` capture that an `if let x`
@@ -492,6 +492,8 @@ impl<'a> Lcx<'a> {
             f.deref_names.extend(saved.deref_names);
             f.boxed_vars = saved.boxed_vars;
             f.box_fns = saved.box_fns;
+            f.local_fn_params = saved.local_fn_params;
+            f.nested_outer_generics = saved.nested_outer_generics;
         }
     }
 
@@ -2533,6 +2535,10 @@ impl<'a> Lcx<'a> {
 #[derive(Default)]
 pub struct ScopeSave {
     vars: HashMap<String, Type>,
+    /// nested functions' signatures (`local_fn_params`, `nested_outer_generics`): one declared
+    /// in the scope ends with it
+    local_fn_params: HashMap<String, Vec<Type>>,
+    nested_outer_generics: HashMap<String, Vec<String>>,
     ref_captures: HashMap<String, super::RefOwnership>,
     binding_gen: HashMap<String, u32>,
     lifted_fns: HashMap<String, super::lifted::Lifted>,
