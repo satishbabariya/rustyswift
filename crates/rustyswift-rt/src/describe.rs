@@ -1195,14 +1195,15 @@ fn swift_type_name(rust: &str, qualified: bool) -> String {
         } else {
             let root = word.split("::").next().unwrap_or("");
             match (root, last.as_str()) {
-                ("alloc", "Rc" | "Box") | ("rustyswift_rt", "Field") => "\u{0}".to_string(),
+                ("alloc", "Rc" | "Box" | "Arc") | ("rustyswift_rt", "Field") => "\u{0}".to_string(),
                 ("alloc", "Vec") => std_name("Array"),
                 ("core" | "std", "Option") => std_name("Optional"),
                 ("std" | "indexmap", "HashMap" | "IndexMap") => std_name("Dictionary"),
                 ("std" | "indexmap", "HashSet" | "IndexSet") => std_name("Set"),
                 ("alloc" | "core" | "std" | "rustyswift_rt", n) => std_name(n),
-                (_, n) if qualified => format!("{MODULE_NAME}.{n}"),
-                (_, n) => n.to_string(),
+                // (a nested type, hoisted as `Outer__nested__Inner`: `Inner`, `main.Outer.Inner`)
+                (_, n) if qualified => format!("{MODULE_NAME}.{}", n.replace("__nested__", ".")),
+                (_, n) => n.rsplit("__nested__").next().unwrap_or(n).to_string(),
             }
         };
         out.push_str(&name);

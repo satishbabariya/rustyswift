@@ -12,3 +12,17 @@ let things: [Any] = [1, "s", 2.5, Dog(name: "a"), [1, 2]]
 print(things.map { "\(type(of: $0))" })
 let one: Animal = Lion(name: "z")
 print(type(of: one))
+protocol Q { func f() -> Int }
+struct Outer { struct Inner: Q { func f() -> Int { 1 } } }
+func dynamicType(_ value: Any) -> Any.Type { type(of: value) }
+func show(_ a: borrowing any Q) { print(type(of: a)) }
+let v2: Any = Outer.Inner()
+print(type(of: v2), dynamicType(3))
+let p2: any Q = Outer.Inner()
+print(type(of: p2))
+show(Outer.Inner())
+class Feline { }
+final class Tiger: Feline { }
+let base: Feline = Tiger()
+let anyv: Any = base
+print(type(of: anyv))

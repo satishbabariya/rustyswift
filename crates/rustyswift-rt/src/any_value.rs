@@ -88,7 +88,11 @@ impl<T: Any + Clone> SwiftAny for AnyValue<T> {
         self.object.clone()
     }
     fn ts_type_name(&self) -> &'static str {
-        std::any::type_name::<T>()
+        // (a class reference: its dynamic class's name, `main.Lion`)
+        match &self.object {
+            Some(o) => o.ts_class_name(),
+            None => std::any::type_name::<T>(),
+        }
     }
     fn ts_conforms(&self, proto: &str) -> Option<Box<dyn Any>> {
         self.conforms.and_then(|c| c(&self.value, proto))
