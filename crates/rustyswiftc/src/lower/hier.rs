@@ -1106,7 +1106,7 @@ impl<'a> Lcx<'a> {
         if self.plain_existential(src_el).is_some() || matches!(self.norm_cow(src_el).kind, TypeKind::Any(_) | TypeKind::Infer) || super::tyenv::mentions(src_el, &self.generic_names.iter().flatten().cloned().collect::<Vec<_>>()) {
             return None;
         }
-        let conforms = crate::index::type_head_name(src_el).is_some_and(|n| self.ix.owners_for(&n).iter().any(|q| *q == p));
+        let conforms = crate::index::type_head_name(src_el).is_some_and(|n| self.ix.owners_for(&n).contains(&p));
         if !conforms {
             return None;
         }
