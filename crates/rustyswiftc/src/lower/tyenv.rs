@@ -1907,10 +1907,20 @@ impl<'a> Lcx<'a> {
             return Some(self.norm_ty(&t));
         }
         // `xs.map { … }` / `compactMap`: the closure's result type, when it is known
-        if let (Some(el), [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }]) = (self.seq_elem(&o), args)
+        // (a Dictionary's elements are `(key: K, value: V)` pairs: `counts.map { ($1, $0) }`)
+        let pair = |o: &Type| match &o.kind {
+            TypeKind::Dictionary(k, v) => Some(mk(TypeKind::Tuple(vec![(**k).clone(), (**v).clone()], vec![Some("key".into()), Some("value".into())]))),
+            _ => None,
+        };
+        if let (Some(el), [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }]) = (self.seq_elem(&o).or_else(|| pair(&o)), args)
             && matches!(name, "map" | "compactMap")
         {
-            let r = self.closure_result_type(c, &[el])?;
+            // (`dict.map { ($1, $0) }`, `pairs.map { k, v in … }`: one parameter per component)
+            let params = match self.norm_ty(&el).kind {
+                TypeKind::Tuple(ts, _) if ts.len() >= 2 && closure_params_split(c) => ts,
+                _ => vec![el],
+            };
+            let r = self.closure_result_type(c, &params)?;
             let r = match (name, self.norm_ty(&r).kind) {
                 ("compactMap", TypeKind::Optional(i)) => *i,
                 ("compactMap", _) => return None,
@@ -2768,5 +2778,22 @@ fn class_metatype_arg(e: &Expr) -> Option<Type> {
     match segs.as_slice() {
         [s] if s.generic_args.is_empty() => Some(super::meta::metatype_of(&s.name.name)),
         _ => None,
+    }
+}
+
+/// Does the closure take a tuple element as separate parameters (`{ k, v in … }`, `{ ($1, $0) }`)?
+fn closure_params_split(c: &Closure) -> bool {
+    match &c.params {
+        Some(ps) => ps.len() >= 2,
+        None => {
+            let mut more = false;
+            super::class::walk_block(&c.body, &mut |e| {
+                if matches!(e.kind, ExprKind::Dollar(n, _) if n >= 1) {
+                    more = true;
+                }
+                !matches!(e.kind, ExprKind::Closure(_))
+            });
+            more
+        }
     }
 }

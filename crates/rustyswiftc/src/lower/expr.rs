@@ -933,6 +933,24 @@ impl<'a> Lcx<'a> {
             self.unboxed_fn = true;
             return Some(self.expr_with(&w, expected));
         }
+        // a method of a value stored as a function (`let f: (Int) -> Int = s.apply`): the
+        // closure `{ s.apply($0) }`
+        if !unboxed
+            && matches!(e.kind, ExprKind::Member(..))
+            && matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
+            && !self.type_of(e).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Function { .. }))
+            && let Some(mut w) = self.fn_value_wrapper(e, expected)
+        {
+            // (Swift's method value holds a copy of its receiver: `{ [s] in s.apply($0) }`)
+            if let ExprKind::Member(b, _) = &e.kind
+                && let ExprKind::Ident(id, g) = &b.kind
+                && g.is_empty()
+                && let ExprKind::Closure(c) = &mut w.kind
+            {
+                c.captures.push(Capture { ownership: None, name: id.clone() });
+            }
+            return Some(self.expr_with(&w, expected));
+        }
         if let Some(Type { kind: TypeKind::Optional(inner), .. }) = expected
             && (promotable(e, self) && !self.type_of(e).is_some_and(|t| matches!(self.norm_cow(&t).kind, TypeKind::Optional(_))) || self.type_of(e).is_some_and(|t| !matches!(t.kind, TypeKind::Optional(_))) && !matches!(e.kind, ExprKind::Nil | ExprKind::ImplicitMember(_)))
         {
@@ -7080,6 +7098,15 @@ impl<'a> Lcx<'a> {
                     _ => ts.into_iter().map(Some).collect(),
                 };
             }
+            // `groups.mapValues { $0.map(\.salary).reduce(0, +) }`: the closure takes a value
+            if matches!(base, "mapValues" | "compactMapValues")
+                && self.closure_param_hint.is_empty()
+                && matches!(value.kind, ExprKind::Closure(_))
+                && let Callee::Method(_, Some(t)) = callee
+                && let TypeKind::Dictionary(_, v) = self.norm_ty(t).kind
+            {
+                self.closure_param_hint = vec![Some(*v)];
+            }
             // `names.reduce("", +)`: the combining function over the initial value's type
             if base == "reduce"
                 && i == 1
@@ -10884,14 +10911,22 @@ impl<'a> Lcx<'a> {
         let own = self.type_of(e);
         // an unapplied method of `self` (`xs.map(encode)`, `xs.forEach(self.visit)`): the one
         // whose parameters are all unlabeled, called by `{ encode($0) }`
+        // (or of another value of a crate type: `xs.forEach(root.insert)`)
         let method = match &e.kind {
-            ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id) == Some(crate::index::MemberKind::Method) => Some(id.name.as_str()),
-            ExprKind::Member(b, n) if matches!(b.kind, ExprKind::SelfValue) => Some(n.name.as_str()),
+            ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id) == Some(crate::index::MemberKind::Method) => Some((id.name.as_str(), None)),
+            ExprKind::Member(b, n) if matches!(b.kind, ExprKind::SelfValue) => Some((n.name.as_str(), None)),
+            ExprKind::Member(b, n)
+                if let Some(owner) = self.type_of(b).and_then(|t| crate::index::type_head_name(&self.norm_ty(&t)))
+                    && self.ix.types.contains(&owner)
+                    && !self.ix.methods_on(&owner, &n.name).is_empty() =>
+            {
+                Some((n.name.as_str(), Some(owner)))
+            }
             _ => None,
         };
-        if let Some(m) = method
+        if let Some((m, recv_owner)) = method
             && !matches!(own.as_ref().map(|t| self.norm_ty(t).kind), Some(TypeKind::Function { .. }))
-            && let Some(ty) = self.self_types.last()
+            && let Some(ty) = recv_owner.as_ref().or(self.self_types.last())
         {
             let mut fs: Vec<usize> = self.ix.methods_on(ty, m).iter().filter(|f| !f.is_static && f.params.iter().all(|p| p.label.is_none())).map(|f| f.params.len()).collect();
             fs.sort_unstable();

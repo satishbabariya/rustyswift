@@ -1,0 +1,12 @@
+["amy=91.66666666666667"]
+["amy100", "amy85", "amy90"]
+[(key: 1, value: "a"), (key: 2, value: "b")]
+[(key: "x", value: 1), (key: "y", value: 12), (key: "z", value: 3)]
+["y", "z"] 2
+y 12
+16 [1, 3, 12] true
+y 12; z 3; 
+["a", "b", "c"]
+[(key: 1, value: "a"), (key: 2, value: "b")]
+[(key: 1, value: "a"), (key: 2, value: "b")]
+[(key: 1, value: "x"), (key: 2, value: "y")]
