@@ -1341,9 +1341,11 @@ impl<'a> Lcx<'a> {
     #[allow(unused_variables)]
     fn foundation_string_method_fix(&mut self, e: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
         let ExprKind::Call(callee, args) = &e.kind else { return None };
-        if let ExprKind::Member(_, name) = &callee.kind
+        if let ExprKind::Member(base, name) = &callee.kind
             && let Some(fix) = foundation_string_method(&name.name, args)
-            && !self.ix.methods_by_base.contains_key(&name.name) {
+            && !self.ix.methods_by_base.contains_key(&name.name)
+            // (a receiver known to be something else keeps its own method: a Rust type's `range(of:)`)
+            && self.type_of(base).is_none_or(|t| self.is_type_named(&t, "String") || self.is_type_named(&t, "Substring")) {
             return Some({
                 self.err_with_note(name.span, format!("`{}` is Foundation and is not available", foundation_signature(&name.name, args)), fix);
                 self.rb.err_expr(sp)
