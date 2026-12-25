@@ -100,7 +100,9 @@ impl<'a> Parser<'a> {
         let mut pat = match &tok.kind {
             TokenKind::Keyword(Keyword::Let | Keyword::Var) => {
                 let is_let = self.bump().is_kw(Keyword::Let);
+                let outer = std::mem::replace(&mut self.in_binding_pattern, true);
                 let inner = self.parse_pattern();
+                self.in_binding_pattern = outer;
                 return Pattern { kind: PatternKind::Binding { is_let, inner: Box::new(inner) }, span: lo.to(self.prev_span) };
             }
             TokenKind::Keyword(Keyword::Is) => {
@@ -136,8 +138,24 @@ impl<'a> Parser<'a> {
                     self.emit(d);
                     let payload = self.parse_pattern_payload_opt();
                     Pattern { kind: PatternKind::EnumCase { ty: None, case: id, payload }, span: lo.to(self.prev_span) }
-                } else {
+                } else if self.in_binding_pattern {
                     Pattern { kind: PatternKind::Ident(id), span: lo }
+                } else {
+                    // `case limit:`: the value of `limit`, compared with `==` (an undeclared
+                    // name gets the bare-identifier error from the lowering)
+                    Pattern { kind: PatternKind::Literal(Expr { kind: ExprKind::Ident(id, vec![]), span: lo }), span: lo }
+                }
+            }
+            // an expression pattern of an array literal: `case ([3, 2], _)` (matched by `==`)
+            TokenKind::LBracket => {
+                let e = self.parse_unary();
+                match e.kind {
+                    // `[7]?`: the optional's value (`.some([7])`)
+                    ExprKind::OptionalChain(inner) => {
+                        let lit = Pattern { span: inner.span, kind: PatternKind::Literal(*inner) };
+                        Pattern { span: e.span, kind: PatternKind::OptionalSome(Box::new(lit)) }
+                    }
+                    _ => Pattern { span: e.span, kind: PatternKind::Literal(e) },
                 }
             }
             TokenKind::Op(op @ (Op::HalfOpen | Op::Closed), Fixity::Prefix) => {

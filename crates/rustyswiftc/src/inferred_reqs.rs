@@ -15,6 +15,7 @@ use crate::module::Unit;
 type TypeBounds = HashMap<String, Vec<Vec<Type>>>;
 
 pub fn infer(units: &mut [Unit], externals: &mut [Unit]) {
+    implied_conformances(units, externals);
     let mut types = TypeBounds::default();
     for u in units.iter().chain(externals.iter()) {
         u.file.items.iter().for_each(|i| collect_types(i, &mut types));
@@ -189,5 +190,96 @@ fn hashed_uses(t: &Type, out: &mut Vec<String>) {
             hashed_uses(ret, out);
         }
         _ => {}
+    }
+}
+
+/// A conformance to `LosslessStringConvertible` (which refines `CustomStringConvertible`) is a
+/// conformance to `CustomStringConvertible` too, when the type doesn't state that one anywhere.
+fn implied_conformances(units: &mut [Unit], externals: &mut [Unit]) {
+    // (the core library declares `LosslessStringConvertible`; the program's or a library's own
+    // protocol of that name is just that protocol)
+    let is_core = |u: &Unit| u.path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.contains(crate::stdlib_core::CRATE));
+    let all = || units.iter().chain(externals.iter());
+    let declares = |name: &str, protocols_only: bool| {
+        all().filter(|u| !is_core(u)).flat_map(|u| u.file.items.iter()).any(|i| match &i.kind {
+            ItemKind::Protocol(p) => p.name.name == name,
+            ItemKind::Struct(d) | ItemKind::Class(d) if !protocols_only => d.name.name == name,
+            ItemKind::Enum(d) if !protocols_only => d.name.name == name,
+            _ => false,
+        })
+    };
+    if declares("LosslessStringConvertible", true) || declares("CustomStringConvertible", false) {
+        return;
+    }
+    // a type is known by its name, and by its file when it is `private` there (two files'
+    // private `Foo`s are different types)
+    let private_names = |u: &Unit| -> Vec<String> {
+        u.file
+            .items
+            .iter()
+            .filter(|i| matches!(i.vis, Visibility::Private | Visibility::FilePrivate))
+            .filter_map(|i| match &i.kind {
+                ItemKind::Struct(d) | ItemKind::Class(d) => Some(d.name.name.clone()),
+                ItemKind::Enum(d) => Some(d.name.name.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let key = |ui: usize, private: &[String], name: String| if private.contains(&name) { (Some(ui), name) } else { (None, name) };
+    let stated = |i: &Item| -> Option<(String, bool, bool)> {
+        let (name, inherits) = match &i.kind {
+            ItemKind::Struct(d) | ItemKind::Class(d) => (d.name.name.clone(), &d.inherits),
+            ItemKind::Enum(d) => (d.name.name.clone(), &d.inherits),
+            ItemKind::Extension(d) => (single(&d.ty)?.to_string(), &d.inherits),
+            _ => return None,
+        };
+        let has = |p: &str| inherits.iter().any(|t| single(t) == Some(p));
+        Some((name, has("LosslessStringConvertible"), has("CustomStringConvertible")))
+    };
+    let mut lossless = vec![];
+    let mut described = vec![];
+    for (ui, u) in all().enumerate() {
+        let private = private_names(u);
+        for i in &u.file.items {
+            let Some((name, l, d)) = stated(i) else { continue };
+            if l {
+                lossless.push(key(ui, &private, name.clone()));
+            }
+            if d {
+                described.push(key(ui, &private, name));
+            }
+        }
+    }
+    lossless.retain(|k| !described.contains(k));
+    if lossless.is_empty() {
+        return;
+    }
+    for (ui, u) in units.iter_mut().chain(externals.iter_mut()).enumerate() {
+        let private = private_names(u);
+        for i in &mut u.file.items {
+            let name = match &i.kind {
+                ItemKind::Struct(d) | ItemKind::Class(d) => d.name.name.clone(),
+                ItemKind::Enum(d) => d.name.name.clone(),
+                ItemKind::Extension(d) => match single(&d.ty) {
+                    Some(n) => n.to_string(),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            let k = key(ui, &private, name);
+            let inherits = match &mut i.kind {
+                ItemKind::Struct(d) | ItemKind::Class(d) => &mut d.inherits,
+                ItemKind::Enum(d) => &mut d.inherits,
+                ItemKind::Extension(d) => &mut d.inherits,
+                _ => continue,
+            };
+            if let Some(at) = inherits.iter().position(|t| single(t) == Some("LosslessStringConvertible"))
+                && let Some(pos) = lossless.iter().position(|x| x == &k)
+            {
+                lossless.remove(pos);
+                let span = inherits[at].span;
+                inherits.push(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "CustomStringConvertible".into(), span }, generic_args: vec![] }]), span });
+            }
+        }
     }
 }

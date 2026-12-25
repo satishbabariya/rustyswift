@@ -397,6 +397,7 @@ fn core() -> &'static Vec<(Option<String>, Symbol)> {
             include_str!("../../../../stdlib/FloatingPoint.swift"),
             include_str!("../../../../stdlib/Identifiable.swift"),
             include_str!("../../../../stdlib/InputStream.swift"),
+            include_str!("../../../../stdlib/LosslessStringConvertible.swift"),
             include_str!("../../../../stdlib/Integers.swift"),
             include_str!("../../../../stdlib/Math.swift"),
             include_str!("../../../../stdlib/Numeric.swift"),

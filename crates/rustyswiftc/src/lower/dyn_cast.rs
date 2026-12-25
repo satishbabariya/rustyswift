@@ -270,9 +270,11 @@ impl<'a> Lcx<'a> {
 
     /// Does `any P` answer conformance questions (`__ts_dyn_conforms`)?
     pub fn proto_has_conforms(&self, p: &str) -> bool {
+        // (the core's protocols are compiled without the glue)
         self.conformance_glue
             && self.cast_boxable(p)
             && (self.ix.types.contains(p) || self.ix.external.contains(p))
+            && !self.is_core_shared_protocol(p)
     }
 
     /// `Equatable`, `Hashable`, `Comparable`, `CustomStringConvertible` (not a protocol of

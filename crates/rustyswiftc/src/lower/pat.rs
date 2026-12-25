@@ -120,6 +120,19 @@ impl<'a> Lcx<'a> {
                     let lit = self.literal_for_pattern(e);
                     return self.text_pattern(lit, sp);
                 }
+                // `[3, 2]`: the value is compared with `==` (`Cmp(&[3, 2], …).ts_eq()`)
+                if let ExprKind::Array(_) = e.kind {
+                    return self.eq_pattern(e, expected, sp);
+                }
+                // `case limit:` with `limit` a value in scope: an expression pattern
+                if let ExprKind::Ident(id, _) = &e.kind {
+                    let known = self.type_of(e).is_some() || self.is_global(&id.name) || self.fns.last().is_some_and(|f| f.locals.contains(&id.name));
+                    if !known {
+                        let id = id.clone();
+                        return self.pat_refutable_inner(&Pattern { kind: PatternKind::Ident(id), span: p.span }, None, expected);
+                    }
+                    return self.eq_pattern(e, expected, sp);
+                }
                 // `case .num(1)` against a `Double` payload: a floating-point literal
                 let int_lit = |e: &Expr| matches!(e.kind, ExprKind::Int(_)) || matches!(&e.kind, ExprKind::Unary(UnOp::Neg, i) if matches!(i.kind, ExprKind::Int(_)));
                 if int_lit(e)
@@ -170,6 +183,31 @@ impl<'a> Lcx<'a> {
                 self.rb.pat_wild(sp)
             }
         }
+    }
+
+    /// An expression pattern matched by `==`: a binding of the value, and the guard
+    /// `Cmp(&e, &v).ts_eq()`.
+    fn eq_pattern(&mut self, e: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> Box<r::Pat> {
+        // text compares canonically, as `==` does (`"\u{E9}"` matches `"e\u{301}"`)
+        if expected.is_some_and(|t| self.is_type_named(t, "String") || self.is_type_named(t, "Substring") || self.is_type_named(t, "Character")) {
+            let v = self.expr_expect(e, expected);
+            return self.text_pattern(v, sp);
+        }
+        let v = self.expr_expect(e, expected);
+        let name = self.gensym("p");
+        let pat = if self.pat_depth == 1 { self.rb.pat_ident_ref(&name, sp) } else { self.rb.pat_ident(&name, false, sp) };
+        // `{ let __pv = e; Cmp(&__pv, ts_pattern_ref(&__pv, &v)).ts_eq() }`: the comparison `==`
+        // makes (canonical text inside arrays too)
+        let pv = self.gensym("pv");
+        let local = self.rb.local(self.rb.pat_ident(&pv, false, sp), None, Some(v), None, sp);
+        let pr = || self.rb.addr_of(false, self.rb.expr_ident(&pv, sp), sp);
+        let x = self.rb.addr_of(false, self.rb.expr_ident(&name, sp), sp);
+        let as_pattern = self.rb.call_global(&["rustyswift_rt", "ts_pattern_ref"], thin_vec::thin_vec![pr(), x], sp);
+        let cmp = self.rb.call_global(&["rustyswift_rt", "Cmp"], thin_vec::thin_vec![pr(), as_pattern], sp);
+        let eq = self.rb.method(cmp, "ts_eq", sp, thin_vec::ThinVec::new(), sp);
+        let b = self.rb.block(thin_vec::thin_vec![local, self.rb.tail(eq)], sp);
+        self.pat_guards.push(self.rb.block_expr(b, None));
+        pat
     }
 
     fn char_or_literal(&mut self, e: &Expr) -> Box<r::Expr> {

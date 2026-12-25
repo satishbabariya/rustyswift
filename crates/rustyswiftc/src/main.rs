@@ -250,7 +250,9 @@ impl RustySwiftCallbacks {
                         own.extend(module::declared_types(std::slice::from_ref(x)));
                     }
                     let mut shared = u.clone();
-                    shared.file.items.retain(|it| matches!(&it.kind, rustyswift_syntax::ast::ItemKind::Protocol(p) if stdlib_core::SHARED_PROTOCOLS.contains(&p.name.name.as_str()) && !own.contains(&p.name.name)));
+                    // (only the ones the program or its libraries name: each is lowered with it)
+                    let named = |n: &str| units.iter().chain(externals.iter()).any(|u| u.src.contains(n));
+                    shared.file.items.retain(|it| matches!(&it.kind, rustyswift_syntax::ast::ItemKind::Protocol(p) if stdlib_core::SHARED_PROTOCOLS.contains(&p.name.name.as_str()) && !own.contains(&p.name.name) && named(&p.name.name)));
                     core_shared = shared.file.items.iter().filter_map(|it| match &it.kind {
                         rustyswift_syntax::ast::ItemKind::Protocol(p) => Some(p.name.name.clone()),
                         _ => None,

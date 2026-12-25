@@ -214,11 +214,11 @@ non-exhaustive patterns: `Color.blue` not covered
 
 ### `bare identifier in a pattern`
 
-A plain name in a pattern would bind a new variable that matches everything. Write `let x` to bind,
-or `.x` for an enum case. See [Patterns](patterns.md).
+A plain name in a pattern is compared with the value of that name (`case target:`). When no
+value of that name is in scope, write `let x` to bind, or `.x` for an enum case. See
+[Patterns](patterns.md).
 
 ```swift,fail
-let target = 3
 switch 5 {
 case target: print("hit")
 default: print("miss")

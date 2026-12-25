@@ -154,7 +154,7 @@ default:
 [case (let x?): (break)] \
 [case (.some (lit nil)): (break)] \
 [case (is Int): (break)] \
-[case x: (break)] \
+[case (lit x): (break)] \
 [default: (return)])"
     );
 }

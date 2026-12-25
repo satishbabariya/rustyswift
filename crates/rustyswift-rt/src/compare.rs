@@ -242,6 +242,33 @@ pub trait SwiftPattern<V: ?Sized> {
     fn ts_matches(&self, value: &V) -> bool;
 }
 
+/// The matched value `v` as the type of `pattern` (`Cmp(&p, ts_pattern_ref(&p, &v)).ts_eq()`,
+/// the comparison `==` makes: canonical for text, element by element for arrays of it).
+pub fn ts_pattern_ref<'a, T: ?Sized, V: PatternOperand<T> + ?Sized>(_pattern: &T, value: &'a V) -> &'a T {
+    value.ts_pattern_operand()
+}
+
+/// A matched value as the pattern's type `T`: `T` itself, or a reference to it (one or two
+/// levels: a binding made through a borrowed subject).
+pub trait PatternOperand<T: ?Sized> {
+    fn ts_pattern_operand(&self) -> &T;
+}
+impl<T: ?Sized> PatternOperand<T> for T {
+    fn ts_pattern_operand(&self) -> &T {
+        self
+    }
+}
+impl<T: ?Sized> PatternOperand<T> for &T {
+    fn ts_pattern_operand(&self) -> &T {
+        self
+    }
+}
+impl<T: ?Sized> PatternOperand<T> for &&T {
+    fn ts_pattern_operand(&self) -> &T {
+        self
+    }
+}
+
 /// `pattern ~= value`; see [`SwiftPattern`].
 pub fn ts_matches<P: SwiftPattern<V> + ?Sized, V: ?Sized>(pattern: &P, value: &V) -> bool {
     pattern.ts_matches(value)

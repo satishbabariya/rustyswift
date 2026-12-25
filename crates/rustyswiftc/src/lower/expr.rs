@@ -7752,6 +7752,13 @@ impl<'a> Lcx<'a> {
         if f.throws && self.in_known_try() { self.apply_try_inner(v, sp) } else { v }
     }
 
+    /// (out of line: `construct_value` is on the recursion of nested expressions, and the
+    /// `FuncInfo` would add to its frame in a debug build)
+    #[inline(never)]
+    fn has_generic_init_req(&self, tname: &str, args: &[Arg]) -> bool {
+        self.generic_init_req(tname, args).is_some()
+    }
+
     fn construct_value(&mut self, t: &TypeRef, args: &[Arg], callee_span: rustyswift_syntax::Span, sp: rustc_span::Span) -> PExpr {
         let csp = self.sp(callee_span);
         let tname = self.type_ref_name(t);
@@ -8109,19 +8116,32 @@ impl<'a> Lcx<'a> {
                 let p = self.type_ref_path(t, csp);
                 self.rb.call(self.rb.expr_path(p), thin_vec![v], sp)
             }
-            [a] if a.label.is_none() => {
+            // (`T(text)` for `T: LosslessStringConvertible` is its `init?(_:)` requirement)
+            [a] if a.label.is_none() && !self.has_generic_init_req(&tname, args) => {
                 let v = self.expr_with(&a.value, Some(&infer_ty()));
                 let mut p = self.type_ref_path(t, csp);
                 p.segments.push(r::PathSegment::from_ident(self.rb.ident("from", csp)));
                 self.rb.call(self.rb.expr_path(p), thin_vec![v], sp)
             }
             _ => {
-                let (mname, lowered, _) = self.resolve_args("init", args, Callee::Static(tname.clone()));
+                // (a generic parameter's initializer requirement: its arguments resolved against
+                // the protocol that declares it, `T(1)` with `init?(_ value: Double)`)
+                let owner = self.generic_init_owner(&tname, args).unwrap_or_else(|| tname.clone());
+                let (mname, lowered, _) = self.resolve_args("init", args, Callee::Static(owner));
                 let mut p = self.type_ref_path(t, csp);
                 p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, csp)));
                 self.rb.call(self.rb.expr_path(p), lowered, sp)
             }
         }
+    }
+
+    #[inline(never)]
+    fn generic_init_owner(&self, tname: &str, args: &[Arg]) -> Option<String> {
+        if !self.is_generic_name(tname) {
+            return None;
+        }
+        let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+        self.generic_protocols(tname).iter().flat_map(|p| self.ix.owners_for(p)).find(|p| self.ix.inits.get(p).is_some_and(|v| v.iter().any(|f| f.labels == labels)))
     }
 
     fn memberwise(&mut self, t: &TypeRef, tname: &str, info: &crate::index::StructInfo, args: &[Arg], csp: rustc_span::Span, sp: rustc_span::Span) -> PExpr {
@@ -9866,7 +9886,8 @@ impl Lcx<'_> {
             return None;
         }
         let wraps = |p: &Pattern| match &p.kind {
-            PatternKind::Literal(e) => !matches!(e.kind, ExprKind::Nil),
+            // (a name whose value is optional already compares as an optional: `case expected:`)
+            PatternKind::Literal(e) => !matches!(e.kind, ExprKind::Nil) && !matches!(self.type_of(e).map(|t| self.norm_ty(&t).kind), Some(TypeKind::Optional(_))),
             PatternKind::Range { .. } => true,
             PatternKind::EnumCase { ty: None, case, .. } => !matches!(case.name.as_str(), "none" | "some"),
             _ => false,
@@ -10232,7 +10253,8 @@ pub fn through_subscript(e: &Expr) -> bool {
 /// Does the pattern contain a string literal (lowered with a `ts_matches` guard)?
 pub fn has_text_literal(p: &Pattern) -> bool {
     match &p.kind {
-        PatternKind::Literal(e) => matches!(e.kind, ExprKind::Str(_) | ExprKind::Char(_)),
+        // (and expression patterns, `case [1], [2]:`, `case a, b:`, matched by a guard too)
+        PatternKind::Literal(e) => matches!(e.kind, ExprKind::Str(_) | ExprKind::Char(_) | ExprKind::Array(_) | ExprKind::Ident(..)),
         PatternKind::Range { lo, hi, .. } => [lo, hi].iter().any(|b| b.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Str(_) | ExprKind::Char(_)))),
         PatternKind::Binding { inner, .. } | PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) => has_text_literal(inner),
         PatternKind::Tuple(ps) => ps.iter().any(has_text_literal),

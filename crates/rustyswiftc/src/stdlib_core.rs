@@ -18,7 +18,7 @@ include!(concat!(env!("OUT_DIR"), "/core_sources.rs"));
 
 /// The core's protocols that the program's own types conform to as they do to a library's
 /// protocol (the lowering sees them as declared by the library `rustyswift_core`).
-pub const SHARED_PROTOCOLS: &[&str] = &["Identifiable"];
+pub const SHARED_PROTOCOLS: &[&str] = &["Identifiable", "LosslessStringConvertible"];
 
 /// The core's crate name.
 pub const CRATE: &str = "rustyswift_core";

@@ -571,6 +571,12 @@ impl SwiftEmitter {
             let arg = arg.unwrap_or_else(|| "key".into());
             children.push(help(format!("`{arg}` is already a borrow (an element of a Rust collection): pass `{arg}` without `borrow`, and it is passed on as it is")));
         }
+        // `Date()`, `CharacterSet.letters`: a Foundation type, which rustyswift leaves out (#427)
+        // (out of line: errors are emitted deep in the lowering's recursion)
+        // (rustc's similar-name suggestions stay: `Date` for a program's own `Dates`)
+        if let Some(h) = foundation_type_help(&title) {
+            children.push(help(h));
+        }
         // `out.status` on a Rust value whose type the compiler did not know: read as a getter
         if title.starts_with("no method named `") && diag.span.span_labels_raw().iter().any(|(_, l)| fmt(l) == "field, not a method") {
             children.retain(|c| c.level != Sublevel::Help);
@@ -1658,4 +1664,33 @@ mod tests {
         assert_eq!(last_code_span("you can convert a `UInt8` to an `Int32`").as_deref(), Some("Int32"));
         assert_eq!(last_code_span("nothing"), None);
     }
+}
+
+/// The help for "cannot find type `Date`" and other Foundation types.
+#[inline(never)]
+fn foundation_type_help(title: &str) -> Option<String> {
+    let n = title.strip_prefix("cannot find type `").or_else(|| title.strip_prefix("use of undeclared type `"))?.split('`').next()?;
+    let alt = foundation_type_alternative(n)?;
+    Some(format!("`{n}` is Foundation, which rustyswift does not include; {alt}"))
+}
+
+/// What to use instead of a Foundation type that a program names, or `None` for any other name.
+fn foundation_type_alternative(n: &str) -> Option<&'static str> {
+    Some(match n {
+        "Date" | "TimeInterval" => "measure time with Rust's `std.time` (`import std.time.Instant`, `SystemTime`)",
+        "DateFormatter" | "ISO8601DateFormatter" | "Calendar" | "DateComponents" | "TimeZone" => {
+            "format dates and use calendars through a Rust date crate (such as `chrono`) as a dependency (rustyswift.toml)"
+        }
+        "CharacterSet" => "test characters with `Character` properties (`c.isLetter`, `c.isUppercase`, `c.isWhitespace`)",
+        "URL" | "URLComponents" => "use Rust's `std.path` (`import std.path.PathBuf`) for file paths, or a URL crate (such as `url`) as a dependency for web addresses",
+        "FileManager" | "FileHandle" => "use Rust's `std.fs` and `std.path` (`import std.path.PathBuf`)",
+        "Data" => "use `[UInt8]`",
+        "UUID" | "NumberFormatter" | "JSONEncoder" | "JSONDecoder" | "PropertyListEncoder" | "PropertyListDecoder" | "NSRegularExpression" | "Scanner" | "UserDefaults" | "Bundle" | "NotificationCenter" => {
+            "use a Rust crate as a dependency (rustyswift.toml), or the standard library"
+        }
+        "ProcessInfo" => "use Rust's `std.env` and `std.process`",
+        "DispatchQueue" | "DispatchGroup" | "DispatchSemaphore" | "OperationQueue" | "Timer" | "Thread" | "NSLock" => "use Swift concurrency (`Task`, `actor`, `async let`) or Rust's `std.sync`",
+        "NSString" | "NSNumber" | "NSArray" | "NSDictionary" | "NSObject" | "NSError" => "use the Swift types (`String`, `Int`, `[T]`, `[K: V]`, `Error`)",
+        _ => return None,
+    })
 }
