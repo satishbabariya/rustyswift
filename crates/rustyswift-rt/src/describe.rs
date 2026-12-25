@@ -1136,9 +1136,18 @@ pub struct ErasedMetatype(&'static str);
 
 impl SwiftDescription for ErasedMetatype {
     fn description(&self) -> String {
+        // (a class's `NAME`, `main.Cat`, from `ts_erased_type_named`: as [`ClassMetatype`])
+        if !self.0.contains("::")
+            && let Some((_, name)) = self.0.split_once('.')
+        {
+            return name.to_string();
+        }
         swift_type_name(self.0, false)
     }
     fn debugDescription(&self) -> String {
+        if !self.0.contains("::") && self.0.contains('.') {
+            return self.0.to_string();
+        }
         swift_type_name(self.0, true)
     }
 }
@@ -1146,6 +1155,11 @@ impl SwiftDescription for ErasedMetatype {
 /// `type(of: x)` for an `x` whose type is not known to be [`SwiftDescription`].
 pub fn ts_erased_type_of<T: ?Sized>(_: &T) -> ErasedMetatype {
     ErasedMetatype(std::any::type_name::<T>())
+}
+
+/// `type(of: x)` of an `any P`: the metatype named by the value's own Rust type.
+pub fn ts_erased_type_named(name: &'static str) -> ErasedMetatype {
+    ErasedMetatype(name)
 }
 
 /// `main::Stack<i64>` → `Stack<Int>`; `alloc::rc::Rc<main::Dog>` → `Dog` (a class reference).

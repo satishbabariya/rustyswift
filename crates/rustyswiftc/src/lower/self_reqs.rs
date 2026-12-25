@@ -263,6 +263,28 @@ impl Lcx<'_> {
         self.ix.classes.contains_key(&n).then_some(n)
     }
 
+    /// In each `impl P for Rc<dyn C__Class>` of a copyable `any P`: `__ts_dyn_type_name_P`, the
+    /// dynamic class's name (`type(of: x)`).
+    fn dyn_class_type_names(&mut self, items: &mut ThinVec<Box<r::Item>>) {
+        for it in items.iter_mut() {
+            let sp = it.span;
+            let r::ItemKind::Impl(im) = &mut it.kind else { continue };
+            let Some(tr) = &im.of_trait else { continue };
+            let Some(p) = tr.trait_ref.path.segments.last().map(|s| s.ident.name.to_string()) else { continue };
+            if !self.clone_protos.contains(&p) || Self::dyn_class_ref(&im.self_ty).is_none() {
+                continue;
+            }
+            let src = format!(
+                "impl X {{ fn __ts_dyn_type_name_{p}(&self) -> ::std::option::Option<&'static str> where Self: 'static {{ ::std::option::Option::Some(::rustyswift_rt::ClassObject::ts_class_name(self)) }} }}"
+            );
+            for parsed in crate::tokens::parse_items(&self.sess.psess, &src, sp) {
+                if let r::ItemKind::Impl(pi) = parsed.kind {
+                    im.items.extend(pi.items);
+                }
+            }
+        }
+    }
+
     /// The dispatch trait object of `Rc<dyn C__Class<…>>`, if `t` is one.
     /// `any P.Type` of a hierarchy's class (`exist_meta.rs`): in each `impl P for Rc<dyn
     /// C__Class>`, `__ts_meta_dyn_P`, the dynamic class's metatype (for `type(of: x)`); and once
@@ -395,6 +417,7 @@ impl Lcx<'_> {
     pub fn self_req_impls(&mut self, items: &mut ThinVec<Box<r::Item>>) {
         self.self_req_any_glue(items);
         self.existential_class_meta_impls(items);
+        self.dyn_class_type_names(items);
         self.extern_self_reqs();
         if self.self_reqs.is_empty() {
             return;

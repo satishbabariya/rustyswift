@@ -4804,6 +4804,43 @@ impl<'a> Lcx<'a> {
             let m = format!("__ts_meta_{p}");
             return self.rb.call(self.rb.expr_path(self.rb.path(&[&glue, &m], sp)), thin_vec![obj], sp);
         }
+        // of an `Any`: the boxed value's type (`SwiftAny::ts_type_name`)
+        if !erased
+            && !object
+            && self.type_of(&args[0].value).map(|t| self.norm_ty(&t)).is_some_and(|t| matches!(&t.kind, TypeKind::Path(segs) if matches!(segs.as_slice(), [s] if s.name.name == "Any" && s.generic_args.is_empty())))
+            && !self.ix.types.contains("Any")
+        {
+            let v = self.place(&args[0].value, false);
+            let vsp = v.span;
+            let r = self.rb.addr_of(false, v, vsp);
+            let dynp = self.rb.ty_dyn(thin_vec![self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "SwiftAny"], vsp), false)], vsp);
+            let mut f = self.rb.global_path(&["rustyswift_rt", "unref"], vsp);
+            f.segments.push(self.rb.segment("ts_box_ref", vsp, Some(thin_vec![dynp, self.rb.ty_infer(vsp)])));
+            let obj = self.rb.call(self.rb.expr_path(f), thin_vec![r], vsp);
+            let name = self.rb.call(self.rb.expr_path(self.rb.global_path(&["rustyswift_rt", "SwiftAny", "ts_type_name"], sp)), thin_vec![obj], sp);
+            return self.rb.call_global(&["rustyswift_rt", "ts_erased_type_named"], thin_vec![name], sp);
+        }
+        // of another `any P`: the name of the value's own type (`__ts_type_name_P`)
+        if !erased
+            && !object
+            && let Some(p) = self.type_of(&args[0].value).map(|t| self.norm_ty(&t)).and_then(|t| match &t.kind {
+                TypeKind::Any(ps) if ps.len() == 1 => crate::index::type_head_name(&ps[0]),
+                _ => self.plain_existential(&t),
+            })
+            && self.clone_protos.contains(&p)
+        {
+            let v = self.place(&args[0].value, false);
+            let vsp = v.span;
+            let r = self.rb.addr_of(false, v, vsp);
+            let dynp = self.rb.ty_dyn(thin_vec![self.rb.trait_bound(self.rb.path(&[&p], vsp), false)], vsp);
+            let mut f = self.rb.global_path(&["rustyswift_rt", "unref"], vsp);
+            f.segments.push(self.rb.segment("ts_box_ref", vsp, Some(thin_vec![dynp, self.rb.ty_infer(vsp)])));
+            let obj = self.rb.call(self.rb.expr_path(f), thin_vec![r], vsp);
+            let glue = format!("__TsClone_{p}");
+            let m = format!("__ts_type_name_{p}");
+            let name = self.rb.call(self.rb.expr_path(self.rb.path(&[&glue, &m], sp)), thin_vec![obj], sp);
+            return self.rb.call_global(&["rustyswift_rt", "ts_erased_type_named"], thin_vec![name], sp);
+        }
         let v = self.place(&args[0].value, false);
         let v = self.plain_operand(&args[0].value, v);
         let vsp = v.span;
@@ -7084,7 +7121,7 @@ impl<'a> Lcx<'a> {
             // `Dictionary(grouping: accounts, by: { $0.owner })`: the key closure takes an element
             let grouping_elem = match (callee, args) {
                 (Callee::Static(owner), [g, _]) if owner == "Dictionary" && i == 1 && g.label.as_ref().is_some_and(|l| l.name == "grouping") => {
-                    self.elem_type(&g.value).filter(|e| !matches!(self.recv_of(e), Recv::Unknown) || self.class_of_type(e).is_some())
+                    self.elem_type(&g.value).filter(|e| !matches!(self.recv_of(e), Recv::Unknown) || self.class_of_type(e).is_some() || matches!(e.kind, TypeKind::Any(_)))
                 }
                 _ => None,
             };

@@ -3496,6 +3496,16 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+        // (`type(of: x)` of an `any P` holding a hierarchy's reference: its dynamic class's
+        // name, `self_reqs.rs` `dyn_class_type_names`)
+        if clone_glue {
+            let src = format!("trait X {{ #[doc(hidden)] fn __ts_dyn_type_name_{pn}(&self) -> ::std::option::Option<&'static str> where Self: 'static {{ ::std::option::Option::None }} }}", pn = p.name.name);
+            for parsed in crate::tokens::parse_items(&self.sess.psess, &src, sp) {
+                if let r::ItemKind::Trait(t) = parsed.kind {
+                    items.extend(t.items);
+                }
+            }
+        }
         let name = self.ident(&p.name);
         // (`class_self.rs`: each one's hidden `__ts_self_m`, which the references forward too)
         if class_self_bad.is_none() && !class_self.is_empty() {
@@ -3565,8 +3575,8 @@ impl<'a> Lcx<'a> {
                 String::new()
             };
             let src = format!(
-                "#[doc(hidden)] #[allow(non_camel_case_types)] {pub_}trait {glue_name} {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static; fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static; fn __ts_to_any_{pn}(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> where Self: 'static {{ ::std::unreachable!() }} {meta_decl} }}\n\
-                 impl<__T: {pn} + ::std::clone::Clone> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} fn __ts_to_any_{pn}(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> where Self: 'static {{ {to_any} }} {meta_impl} }}\n\
+                "#[doc(hidden)] #[allow(non_camel_case_types)] {pub_}trait {glue_name} {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static; fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static; fn __ts_to_any_{pn}(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> where Self: 'static {{ ::std::unreachable!() }} fn __ts_type_name_{pn}(&self) -> &'static str where Self: 'static {{ ::std::any::type_name::<Self>() }} {meta_decl} }}\n\
+                 impl<__T: {pn} + ::std::clone::Clone> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} fn __ts_to_any_{pn}(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> where Self: 'static {{ {to_any} }} fn __ts_type_name_{pn}(&self) -> &'static str where Self: 'static {{ <__T as {pn}>::__ts_dyn_type_name_{pn}(self).unwrap_or_else(::std::any::type_name::<__T>) }} {meta_impl} }}\n\
                  impl ::std::clone::Clone for ::std::boxed::Box<dyn {pn}> {{ fn clone(&self) -> Self {{ (**self).__ts_clone_{pn}() }} }}\n\
                  impl dyn {pn} {{ #[doc(hidden)] #[allow(dead_code)] {pub_}fn __ts_dyn_any(&self) -> &dyn ::std::any::Any {{ self.__ts_as_any_{pn}() }} {dyn_conforms} }}\n"
             );
