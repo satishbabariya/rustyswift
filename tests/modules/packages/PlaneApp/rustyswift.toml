@@ -1,0 +1,5 @@
+[package]
+name = "PlaneApp"
+type = "bin"
+[dependencies]
+Plane = { path = "../Plane" }
