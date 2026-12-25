@@ -1,0 +1,12 @@
+root
+  a
+    c
+  b
+2 a root
+root/a/c
+2
+1
+0
+w 1
+w 0
+["0r", "1x1", "1b", "2c", "99x1"]

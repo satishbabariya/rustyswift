@@ -23,3 +23,6 @@ let (cheap, pricey) = orders.reduce(into: ([Int](), [Int]())) { acc, o in o.tota
 print(cheap, pricey)
 let firstBig = orders.lazy.filter { $0.total > 20 }.first
 print(firstBig?.id ?? -1, orders.lazy.map { $0.items.count }.max() ?? 0)
+let letters2: [Character] = ["q", "r"]
+print(letters2.lazy.first(where: { _ in true }) ?? "-", letters2.lazy.first ?? "-", letters2.lazy.filter { $0 > "z" }.first ?? "-")
+print([3, 1, 2].lazy.map { $0 * 2 }.max() ?? 0)

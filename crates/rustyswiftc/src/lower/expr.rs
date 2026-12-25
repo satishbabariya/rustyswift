@@ -6100,7 +6100,9 @@ impl<'a> Lcx<'a> {
                     if let [a, b] = f.param_types.as_slice()
                         && !found.iter().any(|(m, ..)| *m == f.mangled)
                     {
-                        found.push((f.mangled.clone(), super::tyenv::subst(a, &map, None), super::tyenv::subst(b, &map, None)));
+                        // (not the operator's own generic parameters)
+                        let own: crate::fx::HashMap<String, Type> = map.iter().filter(|(k, _)| !f.generics.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+                        found.push((f.mangled.clone(), super::tyenv::subst(a, &own, None), super::tyenv::subst(b, &own, None)));
                     }
                 }
             }
@@ -10995,9 +10997,35 @@ pub fn binop_text(op: BinOp) -> &'static str {
 impl<'a> Lcx<'a> {
     /// `f`, a function-typed (`impl FnMut`) parameter of the current function, lent instead of moved:
     /// `&mut f`, cast to `&mut dyn FnMut(A) -> B` when `dyn_cast`.
+    /// Is `name` a function-typed parameter of the function being lowered, or of the one
+    /// enclosing the closure being lowered (`children.forEach { $0.walk(visit) }`), not shadowed?
+    fn fn_param_in_scope(&self, name: &str) -> bool {
+        let n = self.fns.len();
+        for (i, f) in self.fns.iter().enumerate().rev() {
+            if f.fn_params.contains(name) {
+                return true;
+            }
+            // (a closure's frame starts with its parent's variables: the same entry there is
+            // the captured one)
+            let inherited = i > 0 && {
+                let p = &self.fns[i - 1];
+                p.locals.contains(name) == f.locals.contains(name)
+                    && p.vars.get(name).map(crate::overloads::type_text) == f.vars.get(name).map(crate::overloads::type_text)
+                    && p.deref_names.contains(name) == f.deref_names.contains(name)
+            };
+            if !inherited && (i + 1 < n || f.locals.contains(name) || f.vars.contains_key(name) || f.deref_names.contains(name)) {
+                return false;
+            }
+            if f.top_level {
+                return false;
+            }
+        }
+        false
+    }
+
     fn lend_fn_param(&mut self, e: &Expr, dyn_cast: bool, sp: rustc_span::Span) -> Option<PExpr> {
         let ExprKind::Ident(id, g) = &e.kind else { return None };
-        if !g.is_empty() || !self.fns.last().is_some_and(|f| f.fn_params.contains(&id.name)) {
+        if !g.is_empty() || !self.fn_param_in_scope(&id.name) {
             return None;
         }
         let Some(Type { kind: TypeKind::Function { params, effects, ret }, .. }) = self.var_type(&id.name).map(|t| self.norm_ty(&t)) else {

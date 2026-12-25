@@ -1269,6 +1269,7 @@ impl<'a> Lcx<'a> {
         // closures take an element)
         if name.name == "lazy"
             && !self.ix.types.contains("LazySequence")
+            && self.member_type(&bt, &name.name).is_none()
             && let Some(e) = self.seq_elem(&self.norm_ty(&bt))
         {
             return Some(lazy_sequence(e));
@@ -1416,6 +1417,10 @@ impl<'a> Lcx<'a> {
         let o = self.norm_cow(owner);
         if name == "description" {
             return Some(named_type("String"));
+        }
+        // `xs.lazy.first`: an optional element
+        if let Some(e) = lazy_elem(&o) {
+            return (name == "first").then(|| mk(TypeKind::Optional(Box::new(e))));
         }
         let t = match &o.kind {
             TypeKind::Tuple(ts, ls) => {
@@ -1901,6 +1906,15 @@ impl<'a> Lcx<'a> {
                 _ => {}
             }
         }
+        // a lazy view (`xs.lazy`): `filter` and `prefix` keep it lazy; `first(where:)`, `min()`
+        // and `max(by:)` give an element
+        if let Some(e) = lazy_elem(&o) {
+            return match name {
+                "filter" | "prefix" | "dropFirst" | "drop" => Some(o.clone()),
+                "first" | "min" | "max" => Some(mk(TypeKind::Optional(Box::new(e)))),
+                _ => None,
+            };
+        }
         let owner_name = match self.recv_of(&o) {
             Recv::Crate(n) | Recv::Builtin(n) => n,
             Recv::Unknown => return self.requirement_method_ret(&o, name, args),
@@ -2099,12 +2113,6 @@ impl<'a> Lcx<'a> {
             {
                 named_type("String")
             }
-            // a lazy view: `filter` and `prefix` keep it lazy; `first(where:)` is an element
-            (TypeKind::Path(_), _) if let Some(e) = lazy_elem(&o) => match name {
-                "filter" | "prefix" | "dropFirst" | "drop" => o.clone(),
-                "first" | "min" | "max" => mk(TypeKind::Optional(Box::new(e))),
-                _ => return None,
-            },
             // `s.first { … }`, `s.max(by:)`, `s.randomElement()`: a `Character?`
             (TypeKind::Path(_), "first" | "last" | "min" | "max" | "randomElement")
                 if (self.is_type_named(&o, "String") || self.is_type_named(&o, "Substring"))
