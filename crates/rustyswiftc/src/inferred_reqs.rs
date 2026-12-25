@@ -1,37 +1,124 @@
 //! Requirements Swift infers from a function's signature.
 //!
 //! `func count<K, V>(_ d: [K: V])` uses `K` as a Dictionary key, so Swift infers `K: Hashable`
-//! (a `Set<T>` element likewise). The pass adds that bound to the generic parameter, so the
-//! lowering sees the same requirement it would see written out.
+//! (a `Set<T>` element likewise). A parameter used as the argument of a generic type of the
+//! program's own takes that type's bounds: `func top<A, B>(_ ps: [Pair<A, B>])` with
+//! `struct Pair<A: Comparable, B>` has `A: Comparable`. The pass adds those bounds to the generic
+//! parameter, so the lowering sees the same requirements it would see written out.
 
 use rustyswift_syntax::ast::*;
 
+use crate::fx::HashMap;
 use crate::module::Unit;
 
+/// A generic type's parameters' written bounds (by position), by the type's name.
+type TypeBounds = HashMap<String, Vec<Vec<Type>>>;
+
 pub fn infer(units: &mut [Unit], externals: &mut [Unit]) {
+    let mut types = TypeBounds::default();
+    for u in units.iter().chain(externals.iter()) {
+        u.file.items.iter().for_each(|i| collect_types(i, &mut types));
+    }
     for u in units.iter_mut().chain(externals.iter_mut()) {
         for item in &mut u.file.items {
-            item_reqs(item);
+            item_reqs(item, &types);
         }
     }
 }
 
-fn item_reqs(item: &mut Item) {
+fn collect_types(item: &Item, out: &mut TypeBounds) {
+    let (name, g, members) = match &item.kind {
+        ItemKind::Struct(d) | ItemKind::Class(d) => (&d.name, &d.generics, &d.members),
+        ItemKind::Enum(d) => (&d.name, &d.generics, &d.members),
+        _ => return,
+    };
+    if g.params.iter().any(|p| !p.bounds.is_empty()) {
+        let bounds = g.params.iter().map(|p| p.bounds.iter().filter(|b| single(b).is_some()).cloned().collect()).collect();
+        // (two types of one name in different scopes: neither is used)
+        if out.insert(name.name.clone(), bounds).is_some() {
+            out.insert(name.name.clone(), vec![]);
+        }
+    }
+    members.iter().for_each(|m| collect_types(m, out));
+}
+
+fn item_reqs(item: &mut Item, types: &TypeBounds) {
     match &mut item.kind {
         ItemKind::Func(f) => {
             let tys: Vec<&Type> = f.params.iter().map(|p| &p.ty).chain(f.ret.as_ref()).collect();
             let hashed = hashed_params(&f.generics, &tys);
+            let inherited = inherited_bounds(&f.generics, &tys, types);
             add_hashable(&mut f.generics, &hashed);
+            add_bounds(&mut f.generics, inherited);
         }
         ItemKind::Init(i) => {
             let tys: Vec<&Type> = i.params.iter().map(|p| &p.ty).collect();
             let hashed = hashed_params(&i.generics, &tys);
+            let inherited = inherited_bounds(&i.generics, &tys, types);
             add_hashable(&mut i.generics, &hashed);
+            add_bounds(&mut i.generics, inherited);
         }
-        ItemKind::Struct(d) | ItemKind::Class(d) => d.members.iter_mut().for_each(item_reqs),
-        ItemKind::Enum(d) => d.members.iter_mut().for_each(item_reqs),
-        ItemKind::Extension(d) => d.members.iter_mut().for_each(item_reqs),
+        ItemKind::Struct(d) | ItemKind::Class(d) => d.members.iter_mut().for_each(|m| item_reqs(m, types)),
+        ItemKind::Enum(d) => d.members.iter_mut().for_each(|m| item_reqs(m, types)),
+        ItemKind::Extension(d) => d.members.iter_mut().for_each(|m| item_reqs(m, types)),
         _ => {}
+    }
+}
+
+/// The bounds `g`'s parameters take from the generic types whose arguments they are in `tys`.
+fn inherited_bounds(g: &Generics, tys: &[&Type], types: &TypeBounds) -> Vec<(String, Type)> {
+    if g.params.is_empty() || types.is_empty() {
+        return vec![];
+    }
+    let mut out = vec![];
+    for t in tys {
+        bound_uses(t, types, &mut out);
+    }
+    out.retain(|(n, _)| g.params.iter().any(|p| &p.name.name == n));
+    out
+}
+
+fn bound_uses(t: &Type, types: &TypeBounds, out: &mut Vec<(String, Type)>) {
+    match &t.kind {
+        TypeKind::Path(segs) => {
+            for s in segs {
+                if let Some(bs) = types.get(&s.name.name)
+                    && bs.len() == s.generic_args.len()
+                {
+                    for (a, b) in s.generic_args.iter().zip(bs) {
+                        if let Some(n) = single(a) {
+                            out.extend(b.iter().map(|b| (n.to_string(), b.clone())));
+                        }
+                    }
+                }
+                s.generic_args.iter().for_each(|a| bound_uses(a, types, out));
+            }
+        }
+        TypeKind::Dictionary(k, v) => {
+            bound_uses(k, types, out);
+            bound_uses(v, types, out);
+        }
+        TypeKind::Array(e) | TypeKind::Optional(e) => bound_uses(e, types, out),
+        TypeKind::Tuple(ts, _) => ts.iter().for_each(|t| bound_uses(t, types, out)),
+        TypeKind::Function { params, ret, .. } => {
+            params.iter().for_each(|t| bound_uses(t, types, out));
+            bound_uses(ret, types, out);
+        }
+        _ => {}
+    }
+}
+
+/// Adds each `(param, bound)` the parameter (or a `where` requirement on it) doesn't name yet.
+fn add_bounds(g: &mut Generics, bounds: Vec<(String, Type)>) {
+    for (n, b) in bounds {
+        let Some(bn) = single(&b).map(str::to_string) else { continue };
+        let in_where = g.where_clause.iter().any(|r| matches!(r, Requirement::Conforms(t, bs) if single(t) == Some(n.as_str()) && bs.iter().any(|x| single(x) == Some(bn.as_str()))));
+        if let Some(p) = g.params.iter_mut().find(|p| p.name.name == n)
+            && !in_where
+            && !p.bounds.iter().any(|x| single(x) == Some(bn.as_str()))
+        {
+            p.bounds.push(b);
+        }
     }
 }
 

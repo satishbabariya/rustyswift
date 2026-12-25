@@ -1907,10 +1907,20 @@ impl<'a> Lcx<'a> {
             return Some(self.norm_ty(&t));
         }
         // `xs.map { … }` / `compactMap`: the closure's result type, when it is known
-        if let (Some(el), [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }]) = (self.seq_elem(&o), args)
+        // (a Dictionary's elements are `(key: K, value: V)` pairs: `counts.map { ($1, $0) }`)
+        let pair = |o: &Type| match &o.kind {
+            TypeKind::Dictionary(k, v) => Some(mk(TypeKind::Tuple(vec![(**k).clone(), (**v).clone()], vec![Some("key".into()), Some("value".into())]))),
+            _ => None,
+        };
+        if let (Some(el), [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }]) = (self.seq_elem(&o).or_else(|| pair(&o)), args)
             && matches!(name, "map" | "compactMap")
         {
-            let r = self.closure_result_type(c, &[el])?;
+            // (`dict.map { ($1, $0) }`, `pairs.map { k, v in … }`: one parameter per component)
+            let params = match self.norm_ty(&el).kind {
+                TypeKind::Tuple(ts, _) if ts.len() >= 2 && closure_params_split(c) => ts,
+                _ => vec![el],
+            };
+            let r = self.closure_result_type(c, &params)?;
             let r = match (name, self.norm_ty(&r).kind) {
                 ("compactMap", TypeKind::Optional(i)) => *i,
                 ("compactMap", _) => return None,
@@ -1927,6 +1937,18 @@ impl<'a> Lcx<'a> {
         {
             // a failable initializer gives optionals: a number from text, or a crate type's
             // `init?` taking one unlabeled value
+            // `rows.map(Array.init)`: an Array of each element's elements
+            let bare = match &t.kind {
+                TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() => Some(segs[0].name.name.clone()),
+                _ => None,
+            };
+            if let Some(tname) = bare.filter(|n| matches!(n.as_str(), "Array" | "Set") && !self.ix.structs.contains_key(n) && !self.ix.classes.contains_key(n)) {
+                let el = self.seq_elem(&o)?;
+                let text = self.is_type_named(&el, "String") || self.is_type_named(&el, "Substring");
+                let inner = if text { named_type("Character") } else { self.seq_elem(&el)? };
+                let t = if tname == "Array" { mk(TypeKind::Array(Box::new(inner))) } else { set_of(inner) };
+                return Some(mk(TypeKind::Array(Box::new(t))));
+            }
             let t = self.norm_ty(&t);
             let tname = crate::index::type_head_name(&t).unwrap_or_default();
             let from_text = self.seq_elem(&o).is_some_and(|e| self.is_type_named(&e, "String") || self.is_type_named(&e, "Substring") || self.is_type_named(&e, "Character"));
@@ -2464,7 +2486,7 @@ impl<'a> Lcx<'a> {
                 "Result" if matches!(args, [a] if a.label.as_ref().is_none_or(|l| l.name == "catching")) => {
                     let ExprKind::Closure(c) = &args[0].value.kind else { return None };
                     let ok = self.body_result_type(c)?;
-                    let err = mk(TypeKind::Any(vec![named_type("Error")]));
+                    let err = self.do_body_error_type(&c.body).unwrap_or_else(|| mk(TypeKind::Any(vec![named_type("Error")])));
                     Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Result".into(), span: Span::DUMMY }, generic_args: vec![ok, err] }]), span: Span::DUMMY })
                 }
                 "Array" | "Set" | "Dictionary" | "Optional" | "Result" => None,
@@ -2769,4 +2791,30 @@ fn class_metatype_arg(e: &Expr) -> Option<Type> {
         [s] if s.generic_args.is_empty() => Some(super::meta::metatype_of(&s.name.name)),
         _ => None,
     }
+}
+
+/// Does the closure take a tuple element as separate parameters (`{ k, v in … }`, `{ ($1, $0) }`)?
+fn closure_params_split(c: &Closure) -> bool {
+    match &c.params {
+        Some(ps) => ps.len() >= 2,
+        None => {
+            // (the whole body is walked: a nested closure's `$1` is its own, but an outer `$1`
+            // after it still counts)
+            let (mut nested, mut dollars) = (vec![], vec![]);
+            super::class::walk_block(&c.body, &mut |e| {
+                match e.kind {
+                    ExprKind::Closure(_) => nested.push(e.span),
+                    ExprKind::Dollar(n, _) if n >= 1 => dollars.push(e.span),
+                    _ => {}
+                }
+                true
+            });
+            dollars.iter().any(|d| !nested.iter().any(|s| s.lo <= d.lo && d.hi <= s.hi))
+        }
+    }
+}
+
+/// `Set<T>`.
+fn set_of(t: Type) -> Type {
+    Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Set".into(), span: Span::DUMMY }, generic_args: vec![t] }]), span: Span::DUMMY }
 }

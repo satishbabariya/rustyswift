@@ -1303,6 +1303,8 @@ impl<'a> Lcx<'a> {
                 "unreachable_code",
                 "unused_braces",
                 "redundant_semicolons",
+                // (a binding named like an enum case is a binding: `{ s in … }` beside `case s`)
+                "bindings_with_variant_name",
                 "clippy::all",
             ],
             true,
