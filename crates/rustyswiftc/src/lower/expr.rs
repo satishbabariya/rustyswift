@@ -8917,6 +8917,25 @@ impl<'a> Lcx<'a> {
                         }
                     }
                 }
+                // one tuple element received by `$0`, `$1`, …(`|(__dollar0, __dollar1)|`): each
+                // is an element of the tuple (`dict.sorted(by: <).map { "\($0)=\($1)" }`)
+                if tuple_param
+                    && let Some(TypeKind::Tuple(ts, _)) = vars.get("__dollar0").map(|t| self.norm_ty(t).kind)
+                    && ts.len() >= 2
+                {
+                    let mut max = 0u32;
+                    super::class::walk_block(&c.body, &mut |e| {
+                        if let ExprKind::Dollar(n, _) = &e.kind {
+                            max = max.max(*n);
+                        }
+                        true
+                    });
+                    if max >= 1 {
+                        for (i, t) in ts.iter().enumerate() {
+                            vars.insert(format!("__dollar{i}"), self.norm_ty(t));
+                        }
+                    }
+                }
             }
         }
         let mut parent_deref = parent_deref;
