@@ -5466,6 +5466,8 @@ impl<'a> Lcx<'a> {
         if name.name == "contains"
             && args.len() == 1
             && args[0].label.is_none()
+            // (a trailing closure is `contains(where:)`)
+            && !matches!(args[0].value.kind, ExprKind::Closure(_))
             && let Some(TypeKind::Path(segs)) = self.type_of(base).map(|t| self.norm_ty(&t).kind)
             && let [seg] = segs.as_slice()
             && matches!(seg.name.name.as_str(), "Range" | "ClosedRange")

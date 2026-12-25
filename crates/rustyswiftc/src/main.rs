@@ -296,6 +296,8 @@ impl RustySwiftCallbacks {
         // Int` uses `Int` for `Element` (#304)
         // `func f() where First == Second` inside `Pair`: the member moves to a constrained
         // extension (`member_where.rs`)
+        // `let ledger: Ledger` (a protocol without `any`): `any Ledger`, as in Swift 5
+        file_private::bare_protocol_existentials(&mut units, &mut externals);
         diags.extend(member_where::hoist(&mut units, &mut externals));
         same_type::rewrite(&mut units, &mut externals);
         // `func f<K, V>(_ d: [K: V])`: `K: Hashable`, as Swift infers it from the signature

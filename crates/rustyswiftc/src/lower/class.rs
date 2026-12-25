@@ -1777,6 +1777,8 @@ impl<'a> Lcx<'a> {
         // `--implicit-copies`: a `move` closure gets its own copy of a capture that is used
         // after it is created (`copies.rs`)
         if is_move && self.implicit_copies {
+            // (a copy the closure changes, `cur = cur?.next`, is its own `var`)
+            let changed = super::lifted::changed_in(&c.body, self);
             for (n, id, lifetime) in self.capture_copy_stmts(c) {
                 let why = if lifetime {
                     format!("the closure gets its own copy of `{n}`, so that `{n}` keeps its object alive until its scope ends, as in Swift")
@@ -1787,7 +1789,7 @@ impl<'a> Lcx<'a> {
                 let v = self.place(&id, false);
                 let r = self.rb.addr_of(false, v, sp);
                 let val = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp);
-                pre.push(self.rb.local(self.rb.pat_ident(&n, false, sp), None, Some(val), None, sp));
+                pre.push(self.rb.local(self.rb.pat_ident(&n, changed.contains(&n), sp), None, Some(val), None, sp));
             }
         }
         // an escaping closure that uses `self` keeps the object alive (a strong capture, as

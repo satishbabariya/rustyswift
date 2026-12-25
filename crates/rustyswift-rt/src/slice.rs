@@ -252,6 +252,13 @@ impl<T: Clone> SubscriptGet<i64> for ArraySlice<T> {
         self.elems[self.offset(i)].clone()
     }
 }
+impl<T: Clone> SubscriptGet<&i64> for ArraySlice<T> {
+    type Value = T;
+    #[track_caller]
+    fn ts_get(&self, i: &i64) -> T {
+        self.elems[self.offset(*i)].clone()
+    }
+}
 impl<T> SubscriptSet<i64, T> for ArraySlice<T> {
     #[track_caller]
     fn ts_set(&mut self, i: i64, v: T) {

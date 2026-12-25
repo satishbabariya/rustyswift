@@ -2,7 +2,8 @@
 // `.some(.minus)`, not `..some(minus)` (#317).
 enum Token { case minus, plus }
 let ts = [Token.minus]
-let m = ts.map { $0 }.last.map { $0 }
+func same<T>(_ x: T) -> T { x }
+let m = ts.map { $0 }.last.map(same)
 switch m {
 case .minus: print("m")
 default: print("d")
