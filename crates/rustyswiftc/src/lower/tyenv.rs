@@ -2441,7 +2441,11 @@ impl<'a> Lcx<'a> {
                     Some(mk(TypeKind::Dictionary(Box::new(k), Box::new(mk(TypeKind::Array(Box::new(el)))))))
                 }
                 // `Dictionary(uniqueKeysWithValues: zip(keys, values))`: the pairs' types
-                "Dictionary" if matches!(args, [a] if a.label.as_ref().is_some_and(|l| l.name == "uniqueKeysWithValues")) => {
+                // (`Dictionary(pairs, uniquingKeysWith: { a, _ in a })` too)
+                "Dictionary"
+                    if matches!(args, [a] if a.label.as_ref().is_some_and(|l| l.name == "uniqueKeysWithValues"))
+                        || matches!(args, [a, b] if a.label.is_none() && b.label.as_ref().is_some_and(|l| l.name == "uniquingKeysWith")) =>
+                {
                     let el = self.elem_type(&args[0].value)?;
                     let TypeKind::Tuple(ts, _) = self.norm_ty(&el).kind else { return None };
                     let [k, v] = <[Type; 2]>::try_from(ts).ok()?;

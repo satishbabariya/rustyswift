@@ -3809,17 +3809,17 @@ impl<'a> Lcx<'a> {
             (a, b)
         };
         if is_comparison(op) {
-            let a = self.compare_operand(l, a);
-            let b = self.compare_operand(r_, b);
+            let a = self.plain_operand(l, a);
+            let b = self.plain_operand(r_, b);
             return self.compare(op, a, b, op_sp, sp);
         }
         self.rb.binary(bin_op(op), op_sp, a, b, sp)
     }
 
-    /// A comparison operand naming a loop variable over a borrowed collection (`ref_binds`):
+    /// An operand naming a loop variable over a borrowed collection (`ref_binds`):
     /// `(*::rustyswift_rt::CmpOperand(&p).ts_operand())`, the `T` whether `p` is a `T` or a
-    /// `&T` (`for p in ps { if p == target … }` with `ps` borrowed).
-    fn compare_operand(&mut self, e: &Expr, v: PExpr) -> PExpr {
+    /// `&T` (`for p in ps { if p == target … }`, `type(of: p)`, with `ps` borrowed).
+    fn plain_operand(&mut self, e: &Expr, v: PExpr) -> PExpr {
         let ExprKind::Ident(id, _) = &e.kind else { return v };
         if !self.fns.last().is_some_and(|f| f.ref_binds.contains(&id.name)) {
             return v;
@@ -4753,6 +4753,7 @@ impl<'a> Lcx<'a> {
             return self.rb.call(self.rb.expr_path(self.rb.path(&[&glue, &m], sp)), thin_vec![obj], sp);
         }
         let v = self.place(&args[0].value, false);
+        let v = self.plain_operand(&args[0].value, v);
         let vsp = v.span;
         let r = self.rb.addr_of(false, v, vsp);
         let f = if erased {
@@ -8893,7 +8894,12 @@ impl<'a> Lcx<'a> {
         let annotate = std::mem::take(&mut self.closure_annotate) || returned;
         // a closure that escapes through `return` owns its captures (Rust core: no shared boxes)
         let escapes = std::mem::take(&mut self.closure_escaping) || escaping_async || returned;
-        let parent_deref = self.fns.last().map(|f| f.deref_names.clone()).unwrap_or_default();
+        let mut parent_deref = self.fns.last().map(|f| f.deref_names.clone()).unwrap_or_default();
+        // a closure's own `$0` hides an enclosing closure's borrowed `$0` (`xss.map { $0.map(String.init) }`,
+        // whose `String.init` is `{ String($0) }`)
+        if c.params.is_none() {
+            parent_deref.retain(|n| !n.starts_with("__dollar"));
+        }
         let parent_ref_binds = self.fns.last().map(|f| f.ref_binds.clone()).unwrap_or_default();
         let ret_swift = c.ret.clone().or_else(|| match expected.map(|t| &t.kind) {
             Some(TypeKind::Function { ret, .. }) => Some((**ret).clone()),
@@ -8959,7 +8965,6 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
-        let mut parent_deref = parent_deref;
         // an element closure whose parameter is lent (`element_ref.rs`)
         if let Some(n) = std::mem::take(&mut self.closure_ref_param)
             && !n.is_empty()
