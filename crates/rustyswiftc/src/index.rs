@@ -203,6 +203,12 @@ pub struct ProtocolInfo {
     /// whether it has a subscript requirement (its trait then refines the runtime's
     /// `SubscriptGet`, whose associated `Value` a projection `Self::Value` would also name)
     pub has_subscript: bool,
+    /// operator requirements whose left operand is another type than `Self`
+    /// (`static func * (lhs: Double, rhs: Self) -> Self`): operator → that operand's type
+    pub lhs_ops: Vec<(String, Type)>,
+    /// whether it has an operator requirement, whose Rust operator supertrait (`Add`, the
+    /// runtime's `TsLMul`) has an associated `Output`
+    pub has_operator: bool,
 }
 
 impl ProtocolInfo {
@@ -712,6 +718,20 @@ impl Index {
                     match &m.kind {
                         ItemKind::Func(f) => {
                             info.methods.insert(mangle(&f.name.name, &param_labels(&f.params)));
+                            let is_self = |t: &Type| matches!(t.kind, TypeKind::SelfType) || matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Self");
+                            if m.mods.is_static && f.body.is_none() && f.name.name.chars().all(|c| "+-*/%&|^<>=!~".contains(c)) {
+                                info.has_operator = true;
+                            }
+                            if m.mods.is_static
+                                && f.ret.as_ref().is_some_and(is_self)
+                                && f.body.is_none()
+                                && matches!(f.name.name.as_str(), "+" | "-" | "*" | "/" | "%")
+                                && let [a, b] = f.params.as_slice()
+                                && !is_self(&a.ty)
+                                && is_self(&b.ty)
+                            {
+                                info.lhs_ops.push((f.name.name.clone(), a.ty.clone()));
+                            }
                         }
                         ItemKind::Init(i) => {
                             info.methods.insert(mangle("init", &param_labels(&i.params)));
@@ -857,7 +877,7 @@ impl Index {
         if decl.next().is_some() {
             return None;
         }
-        chain.iter().any(|p| self.protocols.get(p).is_none_or(|i| i.has_subscript)).then_some(d)
+        chain.iter().any(|p| self.protocols.get(p).is_none_or(|i| i.has_subscript || i.has_operator)).then_some(d)
     }
 
     /// `name` and every protocol it conforms to, transitively (for member lookup).

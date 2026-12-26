@@ -3822,7 +3822,7 @@ impl<'a> Lcx<'a> {
             BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul | BinOp::MaskShl | BinOp::MaskShr => self.binary_op_wrap_add(op, l, r_, expected, sp),
             BinOp::RangeHalfOpen | BinOp::RangeClosed => self.binary_op_range_half_open(op, l, r_, expected, sp),
             BinOp::Add if self.is_array_operand(l) || self.is_array_operand(r_) => self.binary_op_add(op, l, r_, expected, sp),
-            BinOp::Add if self.is_string_operand(l) || self.is_string_operand(r_) => self.binary_op_string_concat(op, l, r_, sp, op_sp),
+            BinOp::Add if (self.is_string_operand(l) || self.is_string_operand(r_)) && !self.program_type_operand(l) && !self.program_type_operand(r_) => self.binary_op_string_concat(op, l, r_, sp, op_sp),
             _ => self.binary_op_other(op, l, r_, expected, sp, op_sp),
         }
     }
@@ -3839,6 +3839,11 @@ impl<'a> Lcx<'a> {
         }
         if matches!(op, BinOp::Identical | BinOp::NotIdentical) {
             return Some(self.class_identity(op, l, r_, sp));
+        }
+        // `k * v` through a protocol's mixed-operand requirement (before a `String` `+`'s
+        // concatenation: `static func + (lhs: String, rhs: Self) -> Self`)
+        if let Some(v) = self.lhs_mixed_operator(op, l, r_, sp) {
+            return Some(v);
         }
         // `pattern ~= value`: a range pattern contains the value (`::rustyswift_rt::ts_pattern_match`);
         // any other pattern is compared with `==`, as Swift's `~=` for `Equatable` does
@@ -3967,7 +3972,13 @@ impl<'a> Lcx<'a> {
                 // borrowed in place, not copied
                 let v = if self.implicit_copies && plain_place(r_) { self.place(r_, false) } else { self.expr(r_) };
                 let vsp = v.span;
-                self.rb.addr_of(false, v, vsp)
+                // a `String` as `&str` explicitly (`s.as_str()`): a program's own `+` on
+                // `String` (`impl Add<Tag> for String`) leaves `String + &String` no coercion
+                if self.type_of(r_).is_some_and(|t| self.is_type_named(&t, "String")) {
+                    self.rb.method(v, "as_str", vsp, ThinVec::new(), vsp)
+                } else {
+                    self.rb.addr_of(false, v, vsp)
+                }
             }
         };
         self.rb.binary(bin_op(op), op_sp, a, b, sp)
@@ -3998,6 +4009,85 @@ impl<'a> Lcx<'a> {
             return self.compare(op, a, b, op_sp, sp);
         }
         self.rb.binary(bin_op(op), op_sp, a, b, sp)
+    }
+
+    /// `k * v` with a generic `v: V` whose protocol requires
+    /// `static func * (lhs: Double, rhs: Self) -> Self`: a supertrait `TsLMul<f64>` the call goes
+    /// through (`op_lhs.rs`), as Rust finds no `f64: Mul<V>` for a type parameter. `k` is typed
+    /// as that operand (a literal `1.0` too), not as `V`.
+    #[inline(never)]
+    fn lhs_mixed_operator(&mut self, op: BinOp, l: &Expr, r_: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
+        let (t, sym) = match op {
+            BinOp::Add => ("TsLAdd", "+"),
+            BinOp::Sub => ("TsLSub", "-"),
+            BinOp::Mul => ("TsLMul", "*"),
+            BinOp::Div => ("TsLDiv", "/"),
+            BinOp::Rem => ("TsLRem", "%"),
+            _ => return None,
+        };
+        // (`Self` in a protocol's extension: `k * self`)
+        let proto_self = |this: &Self, e: &Expr| {
+            this.self_types.last().is_some_and(|p| this.ix.protocols.contains_key(p))
+                && (matches!(e.kind, ExprKind::SelfValue)
+                    || this.type_of(e).is_some_and(|t| matches!(&t.kind, TypeKind::SelfType) || matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Self")))
+        };
+        // (or an operand whose type is not known there, `xs.reduce(.zero, +)`, beside a
+        // left operand of the requirement's type: the runtime's trait holds for any `L * R`)
+        let in_proto = self.self_types.last().is_some_and(|p| self.ix.protocols.contains_key(p));
+        let self_rhs = proto_self(self, r_) || (in_proto && !is_literalish(r_) && self.type_of(r_).is_none() && self.type_of(l).is_some());
+        if !(self_rhs || self.is_generic_value(r_)) || self.is_generic_value(l) || proto_self(self, l) {
+            return None;
+        }
+        let (g, protos) = if self_rhs {
+            ("Self".to_string(), vec![self.self_types.last().cloned().unwrap_or_default()])
+        } else {
+            let rt = self.type_of(r_)?;
+            let TypeKind::Path(segs) = &self.norm_cow(&rt).kind else { return None };
+            let g = segs.first()?.name.name.clone();
+            let ps = self.generic_protocols(&g);
+            (g, ps)
+        };
+        // every such requirement of the operator, across the bounds and what they refine
+        let mut cands: Vec<Type> = vec![];
+        for p in protos {
+            let Some(ix) = self.protocol_index(&p) else { continue };
+            for o in ix.owners_for(&p) {
+                if let Some(i) = ix.protocols.get(&o) {
+                    cands.extend(i.lhs_ops.iter().filter(|(s, _)| s == sym).map(|(_, t)| t.clone()));
+                }
+            }
+        }
+        // the one for the left operand's type (`(Int, Self)` beside `(Double, Self)`); a
+        // literal is typed by the requirement its kind fits
+        let head = |t: &Type| crate::index::type_head_name(&self.norm_ty(t));
+        let want = if is_literalish(l) {
+            Some(if has_float_literal(l) { "Double".to_string() } else { "Int".to_string() })
+        } else {
+            self.type_of(l).and_then(|t| head(&t))
+        };
+        let pick = cands.iter().find(|t| want.is_some() && head(t) == want);
+        let lhs_ty = match pick {
+            Some(t) => t.clone(),
+            // (an integer literal fits a floating-point requirement too)
+            None if is_literalish(l) && !has_float_literal(l) => cands.iter().find(|t| head(t).as_deref() == Some("Double")).or(cands.first())?.clone(),
+            None if want.is_none() => cands.first()?.clone(),
+            None => return None,
+        };
+        // (an operand of the generic's own type uses Rust's operator: `a * b`)
+        if self.is_generic_value(l) || self.type_of(l).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Path(s) if s.first().is_some_and(|s| s.name.name == g))) {
+            return None;
+        }
+        let a = self.expr_with(l, Some(&lhs_ty));
+        let self_ty = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Self".into(), span: r_.span }, generic_args: vec![] }]), span: r_.span };
+        let b = if self_rhs { self.expr_with(r_, Some(&self_ty)) } else { self.expr(r_) };
+        let b = if is_place_like(r_) { self.rb.method(b, "clone", sp, ThinVec::new(), sp) } else { b };
+        // `<V as ::rustyswift_rt::TsLMul<_>>::ts_l(k, v)`: the right operand's type picks the impl
+        let rty = if g == "Self" { self.rb.ty_name("Self", sp) } else { self.ty(&Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: g.clone(), span: r_.span }, generic_args: vec![] }]), span: r_.span }, TyPos::Other) };
+        let lty = self.ty(&lhs_ty, TyPos::Other);
+        let mut tp = self.rb.global_path(&["rustyswift_rt"], sp);
+        tp.segments.push(self.rb.segment(t, sp, Some(thin_vec![lty])));
+        let f = self.rb.expr_qpath(rty, tp, "ts_l", sp);
+        Some(self.rb.call(f, thin_vec![a, b], sp))
     }
 
     /// A `map` call's closure whose result is literals (`{ $0 ? "#" : "." }`): its result type is
@@ -4371,6 +4461,13 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// An operand of one of the program's types (`"#" + tag` with a user
+    /// `static func + (lhs: String, rhs: Tag) -> Tag`): not a `String` concatenation.
+    #[inline(never)]
+    fn program_type_operand(&self, e: &Expr) -> bool {
+        self.type_of(e).and_then(|t| crate::index::type_head_name(&self.norm_ty(&t))).is_some_and(|n| n != "String" && n != "Substring" && self.ix.types.contains(&n))
+    }
+
     fn is_string_operand(&self, e: &Expr) -> bool {
         matches!(e.kind, ExprKind::Str(_)) || self.type_of(e).is_some_and(|t| self.is_type_named(&t, "String") || self.is_type_named(&t, "Substring"))
     }
@@ -4424,7 +4521,7 @@ impl<'a> Lcx<'a> {
         if let Some((labels, wrap)) = self.tuple_labels_of(e) {
             return self.describe_labeled(e, &labels, wrap, sp);
         }
-        if (self.describe_any && self.param_rooted(e)) || self.protocol_assoc_rooted(e) {
+        if (self.describe_any && self.param_rooted(e)) || self.protocol_assoc_rooted(e) || self.opaque_assoc_rooted(e) {
             let v = self.expr(e);
             let r = self.rb.addr_of(false, v, sp);
             return self.rb.call_global(&["rustyswift_rt", "ts_describe_any"], thin_vec![r], sp);
@@ -4476,6 +4573,27 @@ impl<'a> Lcx<'a> {
         let mut path = self.rb.global_path(&["std", "iter", "Iterator"], sp);
         path.segments.push(self.rb.segment("collect", sp, Some(thin_vec![opt])));
         Some(self.rb.call(self.rb.expr_path(path), thin_vec![it], sp))
+    }
+
+    /// `make().render(s)` with `make() -> some Renderer`: a requirement's result of an opaque
+    /// receiver is an associated type known only to the compiler, printed through
+    /// `ts_describe_any` (its concrete type's description).
+    pub(super) fn opaque_assoc_rooted(&self, e: &Expr) -> bool {
+        let recv = match &e.kind {
+            ExprKind::Call(f, _) => match &f.kind {
+                ExprKind::Member(r, _) => r,
+                _ => return false,
+            },
+            ExprKind::Member(r, _) => r,
+            ExprKind::Ident(id, _) => return self.fns.last().is_some_and(|f| f.opaque_assoc_locals.contains(&id.name)),
+            _ => return false,
+        };
+        let Some(rt) = self.type_of(recv) else { return false };
+        if !matches!(self.norm_cow(&rt).kind, TypeKind::Some(_)) {
+            return false;
+        }
+        // (a result the requirement declares concretely, `-> String`, prints as usual)
+        self.type_of(e).is_none_or(|t| super::key_path::has_infer(&t))
     }
 
     /// Is the type whose member is being lowered a struct or an enum (a value `self`)?
@@ -7051,6 +7169,8 @@ impl<'a> Lcx<'a> {
                 // initial value (#123)
                 TypeKind::Array(e) if base == "reduce" && matches!(self.norm_ty(&e).kind, TypeKind::Any(_)) => None,
                 TypeKind::Array(e) => Some(*e),
+                // `xs.lazy.map(\.area).reduce(0, +)`: a lazy view's element
+                _ if base == "reduce" && let Some(e) = super::tyenv::lazy_elem(&self.norm_ty(t)) => Some(e),
                 // `seen.contains(.bold)` on a `Set<Style>`
                 TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Set" && segs[0].generic_args.len() == 1 => {
                     Some(segs[0].generic_args[0].clone())
@@ -8478,6 +8598,13 @@ impl<'a> Lcx<'a> {
         let mut fields = vec![];
         let mut ai = 0;
         for (fname, fty) in &info.fields {
+            // `var x = 0.0`: an unannotated field with a literal default is typed by it, so
+            // `A(x: 1)` gives a `Double`
+            let inferred = fty.is_none().then(|| info.field_defaults.get(fname)).flatten().and_then(|d| match &d.kind {
+                ExprKind::Float(_) | ExprKind::Int(_) | ExprKind::Bool(_) => self.type_of(d),
+                _ => None,
+            });
+            let fty = if inferred.is_some() { &inferred } else { fty };
             // a trailing closure is the closure-typed field it is written for
             // (`Builtin(name: "len") { … }`)
             let trailing = |a: &Arg| {
@@ -11442,6 +11569,29 @@ impl<'a> Lcx<'a> {
                     && self.type_of(b).and_then(|t| crate::index::type_head_name(&self.norm_ty(&t))).is_some_and(|h| self.is_generic_name(&h)) =>
             {
                 return Some(call_wrapper(e, params.len()));
+            }
+            // (a requirement of a generic value passed to a standard-library method:
+            // `xs.map(r.render)` with `r: R`, `R: Renderer`)
+            ExprKind::Member(b, n)
+                if names_value(b)
+                    && matches!(expected.map(|t| &t.kind), None | Some(TypeKind::Infer))
+                    && !matches!(own.as_ref().map(|t| self.norm_ty(t).kind), Some(TypeKind::Function { .. }))
+                    && let Some(h) = self.type_of(b).and_then(|t| crate::index::type_head_name(&self.norm_ty(&t)))
+                    && self.is_generic_name(&h) =>
+            {
+                let mut ks: Vec<usize> = self
+                    .generic_protocols(&h)
+                    .iter()
+                    .filter(|p| self.ix.protocols.contains_key(*p))
+                    .flat_map(|p| self.ix.owners_for(p))
+                    .flat_map(|p| self.ix.methods_on(&p, &n.name).iter().filter(|f| !f.is_static && f.params.iter().all(|p| p.label.is_none())).map(|f| f.params.len()).collect::<Vec<_>>())
+                    .collect();
+                ks.sort_unstable();
+                ks.dedup();
+                if let [k] = ks.as_slice() {
+                    return Some(call_wrapper(e, *k));
+                }
+                None
             }
             _ => None,
         };
