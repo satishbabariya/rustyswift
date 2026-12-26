@@ -717,3 +717,62 @@ impl Lcx<'_> {
         key_path_subscript(c).is_some() && !self.class_of_expr(c).is_some()
     }
 }
+
+impl Lcx<'_> {
+    /// `x.name` on a `@dynamicMemberLookup` type that has no member `name`: its subscript,
+    /// `x[dynamicMember: "name"]`, or `x[dynamicMember: \Root.name]` when that subscript takes a
+    /// key path.
+    pub fn dyn_member_rewrite(&self, e: &Expr) -> Option<Expr> {
+        if self.ix.dyn_member_types.is_empty() {
+            return None;
+        }
+        let ExprKind::Member(b, n) = &e.kind else { return None };
+        if n.name.parse::<usize>().is_ok() || matches!(b.kind, ExprKind::SelfType) {
+            return None;
+        }
+        let bt = self.norm_ty(&self.type_of(b)?);
+        let TypeKind::Path(segs) = &bt.kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        let owner = &seg.name.name;
+        // (the attributed type or a subclass of it)
+        let chain: Vec<String> = std::iter::once(owner.clone()).chain(self.ix.hierarchy.ancestors(owner)).collect();
+        if !chain.iter().any(|c| self.ix.dyn_member_types.contains(c)) || self.declares_member(owner, &n.name) {
+            return None;
+        }
+        let sub = chain.iter().find_map(|c| self.ix.subscripts.get(c)?.iter().find(|s| matches!(s.params.as_slice(), [p] if p.label.as_ref().is_some_and(|l| l.name == "dynamicMember"))))?;
+        let pty = &sub.params[0].ty;
+        let value = match self.key_path_type(pty) {
+            Some((_, root, _)) => {
+                let map = self.owner_subst(&bt, |_| true);
+                let root = super::tyenv::subst(&root, &map, Some(&bt));
+                let gps = self.ix.structs.get(owner).map(|i| i.generic_params.clone()).unwrap_or_default();
+                let root = (!super::tyenv::mentions(&root, &gps) && !matches!(&root.kind, TypeKind::Path(r) if r.len() == 1 && self.is_generic_name(&r[0].name.name))).then_some(root);
+                let rid = Ident { name: "__key_path_root".into(), span: n.span };
+                let recv = match &root {
+                    Some(_) => mk(ExprKind::Ident(rid.clone(), vec![]), n.span),
+                    None => mk(ExprKind::Dollar(0, n.span), n.span),
+                };
+                let body_e = mk(ExprKind::Member(Box::new(recv), n.clone()), n.span);
+                let kp = KeyPathExpr { root: root.clone(), components: vec![KeyPathComponent::Member(n.clone())], call_arg: false, span: n.span };
+                let params = root.map(|t| vec![ClosureParam { name: Some(rid), mode: ParamMode::Owned, ty: Some(t), span: n.span }]);
+                let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(body_e), span: n.span }], span: n.span };
+                let c = Closure { key_path: Some(Box::new(kp)), global_actor: None, sendable: false, captures: vec![], params, effects: Default::default(), ret: None, body };
+                mk(ExprKind::Closure(Box::new(c)), n.span)
+            }
+            None => mk(ExprKind::Str(vec![StrPart::Lit(n.name.clone())]), n.span),
+        };
+        let label = Ident { name: "dynamicMember".into(), span: n.span };
+        Some(mk(ExprKind::Subscript(b.clone(), vec![Arg { label: Some(label), value, span: n.span }]), e.span))
+    }
+
+    /// Does type `owner` (or a superclass, or a protocol it conforms to) declare a member `name`?
+    fn declares_member(&self, owner: &str, name: &str) -> bool {
+        let chain: Vec<String> = std::iter::once(owner.to_string()).chain(self.ix.hierarchy.ancestors(owner)).collect();
+        chain.iter().any(|c| {
+            self.ix.structs.get(c).is_some_and(|i| i.fields.iter().any(|(f, _)| f == name))
+                || self.ix.property_type(c, name).is_some()
+                || !self.ix.methods_on(c, name).is_empty()
+                || self.ix.owners_for(c).iter().any(|o| self.ix.member_types.get(o).is_some_and(|m| m.contains_key(name)))
+        })
+    }
+}

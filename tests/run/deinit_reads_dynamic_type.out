@@ -1,0 +1,13 @@
+deinit Node node 1
+leaf
+leaf deinit 2 leaf
+deinit Leaf leaf 2
+end
+vehicle with 4 wheels at 8.0
+bike with 2 wheels at 8.0
+ebike with 2 wheels at 10.0 battery 95%
+bye vehicle Vehicle
+bye bike Bike
+ebike battery 95 ebike
+bye ebike EBike
+fleet gone

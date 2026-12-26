@@ -286,6 +286,12 @@ pub fn bare_protocol_existentials(units: &mut [Unit], externals: &mut [Unit]) {
         collect(&u.file.items, &mut protos, &mut other);
     }
     protos.retain(|n, _| !other.contains(n));
+    // `any CustomStringConvertible` (`[CustomStringConvertible]`): an `Any`, which prints the
+    // value it holds, and whose `description` is that text
+    const CSC: &str = "CustomStringConvertible";
+    if !protos.contains_key(CSC) && !other.contains(CSC) && units.iter().chain(externals.iter()).any(|u| u.src.contains(CSC)) {
+        protos.insert(CSC.into(), Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Any".into(), span: rustyswift_syntax::Span::DUMMY }, generic_args: vec![] }]), span: rustyswift_syntax::Span::DUMMY });
+    }
     if protos.is_empty() {
         return;
     }
@@ -609,7 +615,26 @@ impl Renamer<'_> {
             && seg.generic_args.is_empty()
             && let Some(to) = types.get(&seg.name.name)
         {
+            let sp = t.span;
             *t = to.clone();
+            if matches!(t.kind, TypeKind::Path(_)) {
+                t.span = sp;
+            }
+            return;
+        }
+        // `any P` written out, where P's existential is another type (`Any`)
+        if self.existential
+            && let Some(types) = self.types
+            && let TypeKind::Any(ps) = &t.kind
+            && let [Type { kind: TypeKind::Path(segs), .. }] = ps.as_slice()
+            && let [seg] = segs.as_slice()
+            && seg.generic_args.is_empty()
+            && let Some(to) = types.get(&seg.name.name)
+            && matches!(to.kind, TypeKind::Path(_))
+        {
+            let sp = t.span;
+            *t = to.clone();
+            t.span = sp;
             return;
         }
         if let TypeKind::Path(segs) = &mut t.kind

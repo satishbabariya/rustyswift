@@ -1170,6 +1170,11 @@ impl<'a> Parser<'a> {
                         let t = self.bump();
                         self.bump();
                         t.ident_name().map(|n| Ident { name: n.to_string(), span: t.span })
+                    } else if matches!(self.tok().kind, TokenKind::Keyword(k) if !matches!(k, Keyword::Inout | Keyword::Let | Keyword::Var)) && self.nth(1).kind == TokenKind::Colon {
+                        // a keyword as a label: `case variable(String, default: String?)`
+                        let id = self.bump_name();
+                        self.bump();
+                        Some(id)
                     } else {
                         None
                     };

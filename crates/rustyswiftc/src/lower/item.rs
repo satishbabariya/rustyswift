@@ -2998,6 +2998,42 @@ impl<'a> Lcx<'a> {
         if hier_only { hier } else { all }
     }
 
+    /// The Rust operator trait a protocol's operator requirement on `Self` alone is: `+ (Self,
+    /// Self) -> Self` is `Add<Self, Output = Self>`, prefix `- (Self) -> Self` is
+    /// `Neg<Output = Self>`, `+= (inout Self, Self)` is `AddAssign<Self>`, `== / <` are
+    /// `PartialEq` / `PartialOrd`.
+    fn self_operator_bound(&mut self, m: &Item, f: &FuncDecl, sp: rustc_span::Span) -> Option<r::GenericBound> {
+        if !m.mods.is_static || !f.generics.params.is_empty() || f.effects.throws.is_some() || f.effects.is_async {
+            return None;
+        }
+        let (path, _, kind) = operator_trait(&f.name.name, m.mods.is_prefix)?;
+        let is_self = |t: &Type| matches!(t.kind, TypeKind::SelfType) || matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Self" && s[0].generic_args.is_empty());
+        let ret_self = f.ret.as_ref().is_some_and(is_self);
+        let ret_bool = f.ret.as_ref().is_some_and(|t| matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Bool"));
+        let owned = |p: &Param| matches!(p.mode, ParamMode::Owned | ParamMode::Borrowing) && is_self(&p.ty);
+        let ok = match (kind, f.params.as_slice()) {
+            (OpKind::Binary, [a, b]) => owned(a) && owned(b) && ret_self,
+            (OpKind::Prefix, [a]) => owned(a) && ret_self,
+            (OpKind::Compound, [a, b]) => matches!(a.mode, ParamMode::Inout) && is_self(&a.ty) && owned(b) && f.ret.is_none(),
+            (OpKind::Eq | OpKind::Lt, [a, b]) => owned(a) && owned(b) && ret_bool,
+            _ => false,
+        };
+        if !ok {
+            return None;
+        }
+        let me = || self.rb.ty_name("Self", sp);
+        let (args, eqs): (ThinVec<Box<r::Ty>>, Vec<(String, Box<r::Ty>)>) = match kind {
+            OpKind::Binary => (thin_vec![me()], vec![("Output".into(), me())]),
+            OpKind::Prefix => (ThinVec::new(), vec![("Output".into(), me())]),
+            OpKind::Compound => (thin_vec![me()], vec![]),
+            _ => (ThinVec::new(), vec![]),
+        };
+        let (last, init) = path.split_last()?;
+        let mut p = self.rb.global_path(init, sp);
+        p.segments.push(self.rb.segment_with_constraints(last, sp, args, eqs));
+        Some(self.rb.trait_bound(p, false))
+    }
+
     fn protocol(&mut self, it: &Item, p: &ProtocolDecl, exts: Vec<&Item>) -> ThinVec<Box<r::Item>> {
         let sp = self.sp(it.span);
         self.self_types.push(p.name.name.clone());
@@ -3056,6 +3092,8 @@ impl<'a> Lcx<'a> {
             }
         }
         let mut items = ThinVec::new();
+        // (`Sized` added for the operator supertraits)
+        let mut op_sized = false;
         let mut subscript_bounds = ThinVec::new();
         let mut existential_subs = vec![];
         for m in &p.members {
@@ -3168,6 +3206,17 @@ impl<'a> Lcx<'a> {
                             items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
                         }
                     }
+                }
+                // `static func + (lhs: Self, rhs: Self) -> Self`: Rust's operator trait, as a
+                // supertrait, which the conformers' own operators (and the numbers) implement
+                ItemKind::Func(f) if f.body.is_none() && member_key(m).is_none_or(|k| !defaults.contains_key(&k)) && let Some(b) = self.self_operator_bound(m, f, msp) => {
+                    if !op_sized {
+                        op_sized = true;
+                        bounds.push(self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false));
+                    }
+                    bounds.push(b);
+                    forwardable = false;
+                    class_forwardable = false;
                 }
                 ItemKind::Func(f) => {
                     let mut f = f.clone();

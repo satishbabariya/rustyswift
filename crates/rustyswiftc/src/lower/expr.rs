@@ -1032,6 +1032,7 @@ impl<'a> Lcx<'a> {
     #[inline(never)]
     fn expr_kind(&mut self, e: &Expr, expected: Option<&Type>, unboxed: bool, sp: rustc_span::Span) -> PExpr {
         match &e.kind {
+            ExprKind::Member(..) if let Some(r) = self.dyn_member_rewrite(e) => self.dyn_member_value(&r, expected, unboxed, sp),
             ExprKind::Int(t) => self.int_lit(t, expected, sp),
             // `#vec(1, 2)`, `#line` (#427)
             ExprKind::Call(callee, args) if let ExprKind::Macro(m) = &callee.kind => self.rust_macro_call(m, args, callee.span, sp),
@@ -1125,9 +1126,12 @@ impl<'a> Lcx<'a> {
             ExprKind::Unary(..) if let Some(v) = self.expr_kind_unary(e, sp) => v,
             ExprKind::Unary(_, _) => self.unary_op(e, expected, sp),
             ExprKind::Binary(op, l, r_) => self.binary(*op, l, r_, expected, sp),
+            ExprKind::Assign(op, l, rhs) if let Some(l2) = self.dyn_member_rewrite(l) => self.dyn_member_assign(e, *op, l2, rhs, expected, unboxed, sp),
             ExprKind::Assign(AssignOp::Assign, l, rhs) if let Some(v) = self.tuple_assign_split(l, rhs, sp) => v,
             ExprKind::Assign(_, l, _) if self.task_local_assign(l) => self.rb.err_expr(sp),
             ExprKind::Assign(AssignOp::Assign, l, rhs) if let Some(v) = self.stream_assign(l, rhs, sp) => v,
+            // `xs[i] &+= 1` on a subscript of the program's: `xs[i] = xs[i] &+ 1`
+            ExprKind::Assign(op @ (AssignOp::WrapAdd | AssignOp::WrapSub | AssignOp::WrapMul), l, rhs) if let ExprKind::Subscript(sb, sa) = &l.kind && self.user_subscript(sb, sa).is_some() => self.wrapping_subscript_assign(e, *op, l, rhs, expected, unboxed, sp),
             ExprKind::Assign(op, l, rhs) if let Some(v) = self.generic_subscript_assign(*op, l, rhs, sp) => v,
             ExprKind::Assign(..) if let Some(v) = self.expr_kind_assign(e, sp) => v,
             ExprKind::Assign(op, l, rhs) if let Some(v) = self.class_assign(*op, l, rhs, sp) => v,
@@ -1718,6 +1722,48 @@ impl<'a> Lcx<'a> {
     }
 
     #[inline(never)]
+    fn dyn_member_value(&mut self, r: &Expr, expected: Option<&Type>, unboxed: bool, sp: rustc_span::Span) -> PExpr {
+        self.expr_kind(r, expected, unboxed, sp)
+    }
+
+    /// `x.name op= v` for a dynamic member: its subscript (`l2`) assigned.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn dyn_member_assign(&mut self, e: &Expr, op: AssignOp, l2: Expr, rhs: &Expr, expected: Option<&Type>, unboxed: bool, sp: rustc_span::Span) -> PExpr {
+        // (`pick().volume += 1`: the receiver once, for the getter and the setter)
+        if op != AssignOp::Assign
+            && let ExprKind::Subscript(b, args) = &l2.kind
+            && !is_place_like(b)
+        {
+            let mut st = ThinVec::new();
+            let bt = self.type_of(b);
+            let bv = self.expr(b);
+            let h = self.hoist_value(bv, bt, &mut st, b.span);
+            let l3 = Expr { kind: ExprKind::Subscript(Box::new(h), args.clone()), span: l2.span };
+            let a = Expr { kind: ExprKind::Assign(op, Box::new(l3), Box::new(rhs.clone())), span: e.span };
+            let v = self.expr_kind(&a, expected, unboxed, sp);
+            st.push(self.rb.tail(v));
+            return self.rb.block_expr(self.rb.block(st, sp), None);
+        }
+        let a = Expr { kind: ExprKind::Assign(op, Box::new(l2), Box::new(rhs.clone())), span: e.span };
+        self.expr_kind(&a, expected, unboxed, sp)
+    }
+
+    /// `xs[i] &+= 1` on a subscript of the program's: `xs[i] = xs[i] &+ 1`.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn wrapping_subscript_assign(&mut self, e: &Expr, op: AssignOp, l: &Expr, rhs: &Expr, expected: Option<&Type>, unboxed: bool, sp: rustc_span::Span) -> PExpr {
+        let bop = match op {
+            AssignOp::WrapAdd => BinOp::WrapAdd,
+            AssignOp::WrapSub => BinOp::WrapSub,
+            _ => BinOp::WrapMul,
+        };
+        let v = Expr { kind: ExprKind::Binary(bop, Box::new(l.clone()), Box::new(rhs.clone())), span: e.span };
+        let a = Expr { kind: ExprKind::Assign(AssignOp::Assign, Box::new(l.clone()), Box::new(v)), span: e.span };
+        self.expr_kind(&a, expected, unboxed, sp)
+    }
+
+    #[inline(never)]
     #[allow(unused_variables)]
     fn user_subscript_assign(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
         let ExprKind::Assign(op, l, rhs) = &e.kind else { unreachable!() };
@@ -1731,9 +1777,13 @@ impl<'a> Lcx<'a> {
         let iv = self.rb.method(self.rb.expr_ident(&ni, sp), "clone", sp, ThinVec::new(), sp);
         let get = self.rb.call_global(&["rustyswift_rt", "SubscriptGet", "ts_get"], thin_vec![br, iv], sp);
         st.push(self.rb.local(self.rb.pat_ident(&nv, true, sp), None, Some(get), None, sp));
-        let et = self.type_of(l).unwrap_or_else(infer_ty);
-        let v = self.expr_with(rhs, Some(&et));
-        st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
+        // (the change as Swift's own `__v += v`: `[Int] += [Int]`, `String += String`)
+        let et = self.type_of(l);
+        self.fcx().locals.insert(nv.clone());
+        self.bind_var(&nv, et);
+        let cur = Expr { kind: ExprKind::Ident(Ident { name: nv.clone(), span: l.span }, vec![]), span: l.span };
+        let change = self.expr(&Expr { kind: ExprKind::Assign(*op, Box::new(cur), rhs.clone()), span: e.span });
+        st.push(self.rb.semi(change));
         let bmr = self.subscript_recv(base, true, sp);
         let set = self.rb.call_global(&["rustyswift_rt", "SubscriptSet", "ts_set"], thin_vec![bmr, self.rb.expr_ident(&ni, sp), self.rb.expr_ident(&nv, sp)], sp);
         st.push(self.rb.semi(set));
@@ -3354,6 +3404,10 @@ impl<'a> Lcx<'a> {
     }
 
     fn place_unguarded(&mut self, e: &Expr, mutable: bool) -> PExpr {
+        if let Some(r) = self.dyn_member_rewrite(e) {
+            // (read: the getter's value; a program's subscript is no runtime `Subscript`)
+            return if mutable { self.place_unguarded(&r, mutable) } else { self.expr(&r) };
+        }
         let sp = self.sp(e.span);
         // `x[keyPath: kp]` is the getter's value (a change below it is written back, `writeback.rs`)
         if super::key_path::key_path_subscript(e).is_some() {
@@ -9323,7 +9377,7 @@ impl<'a> Lcx<'a> {
         let ret_swift = ret_swift.or_else(|| (is_async && c.body.stmts.len() > 1 && super::task::returns_value(&c.body.stmts)).then(super::tyenv::infer_ty));
         // `xs.compactMap { x in guard … else { return nil }; return f(x) }`: an optional result
         let ret_swift = ret_swift.or_else(|| {
-            (c.body.stmts.len() > 1 && super::task::returns_nil(&c.body.stmts)).then(|| Type { kind: TypeKind::Optional(Box::new(super::tyenv::infer_ty())), span: c.body.span })
+            (!c.body.stmts.is_empty() && super::task::returns_nil(&c.body.stmts)).then(|| Type { kind: TypeKind::Optional(Box::new(super::tyenv::infer_ty())), span: c.body.span })
         });
         let (parent_locals, parent_static, mut vars) = self.fns.last().map(|f| (f.locals.clone(), f.is_static, f.vars.clone())).unwrap_or_default();
         let mut locals = parent_locals;

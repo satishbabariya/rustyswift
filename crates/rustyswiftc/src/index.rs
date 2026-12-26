@@ -279,6 +279,9 @@ pub struct Index {
     pub hierarchy: crate::inherit::Hierarchy,
     /// type name → its `subscript` declarations
     pub subscripts: HashMap<String, Vec<SubscriptInfo>>,
+    /// the `@dynamicMemberLookup` types: `x.name`, for a member `name` they lack, is
+    /// `x[dynamicMember: "name"]` or `x[dynamicMember: \Root.name]` (`lower/expr.rs`)
+    pub dyn_member_types: HashSet<String>,
     /// type name → properties assigned through `ts_set_<name>` (computed setters, observed stored properties)
     pub setters: HashMap<String, HashSet<String>>,
     /// (type, name) of the `static` computed properties with a setter (`T.s = v` calls
@@ -455,6 +458,11 @@ impl Index {
     }
 
     fn item(&mut self, item: &Item, owner: Option<&str>) {
+        if item.attrs.iter().any(|a| a.path.len() == 1 && a.name.name == "dynamicMemberLookup")
+            && let ItemKind::Struct(StructDecl { name, .. }) | ItemKind::Class(StructDecl { name, .. }) | ItemKind::Enum(EnumDecl { name, .. }) = &item.kind
+        {
+            self.dyn_member_types.insert(name.name.clone());
+        }
         match &item.kind {
             ItemKind::Func(f) if owner.is_some() => {
                 let k = if item.mods.is_static { MemberKind::StaticMethod } else { MemberKind::Method };

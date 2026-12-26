@@ -222,7 +222,14 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
             let is_case = self.eat_kw(Keyword::Case);
+            let var_lo = self.span();
+            // `for var x in xs`: each element bound to a variable
+            let is_var = !is_case && self.eat_kw(Keyword::Var);
             let mut pattern = if is_case { self.parse_pattern() } else { self.parse_irrefutable_pattern() };
+            if is_var {
+                let span = var_lo.to(pattern.span);
+                pattern = Pattern { kind: PatternKind::Binding { is_let: false, inner: Box::new(pattern) }, span };
+            }
             // `for case let k as Key in events`
             if is_case && self.eat_kw(Keyword::As) {
                 let ty = self.parse_type();

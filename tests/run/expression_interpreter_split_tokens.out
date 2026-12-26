@@ -1,0 +1,9 @@
+7.0
+20.0, 10.0
+512.0
+error: unexpected '$'
+error: expected )
+error: undefined z
+error: bad number '1..2'
+true true 1
+false false 2
