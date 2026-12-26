@@ -1,0 +1,8 @@
+2 3
+61
+[1, 4, 9, 16, 25]
+[10, 20, 30]
+["err:notFound(3)", "item1", "item2", "item4"]
+30 true 16 true
+caught odd(7)
+[1, 2, 3]

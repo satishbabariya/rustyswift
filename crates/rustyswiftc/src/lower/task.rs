@@ -943,8 +943,23 @@ impl Lcx<'_> {
                 let b = self.expr(base);
                 Some(self.rb.method(b, "cancelAll", nsp, ThinVec::new(), sp))
             }
+            // a group is an `AsyncSequence`: its consuming algorithms run over the remaining
+            // results, read in completion order (`await group.reduce(into: []) { … }`)
+            "reduce" | "contains" | "allSatisfy" | "first" | "min" | "max" if !args.is_empty() || matches!(name.name.as_str(), "contains" | "min" | "max") => {
+                let b = self.expr(base);
+                let c = self.rb.method(b, "ts_collect", nsp, ThinVec::new(), sp);
+                let c = self.awaited(c, true, sp);
+                let c = self.task_try(c, throws, sp);
+                let elems = self.group_child_type(base).map(|t| Type { kind: TypeKind::Array(Box::new(t)), span: Span::DUMMY });
+                let mut st = ThinVec::new();
+                let all = self.hoist_value(c, elems, &mut st, base.span);
+                let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Member(Box::new(all), name.clone()), span: name.span }), args.to_vec()), span: name.span };
+                let v = self.expr(&call);
+                st.push(self.rb.tail(v));
+                Some(self.rb.block_expr(self.rb.block(st, sp), None))
+            }
             _ => {
-                self.err(name.span, format!("`{}` is not supported on a task group (rustyswift has `addTask`, `next`, `waitForAll`, `cancelAll`, `isEmpty`, `isCancelled`)", name.name));
+                self.err(name.span, format!("`{}` is not supported on a task group (rustyswift has `addTask`, `next`, `waitForAll`, `cancelAll`, `isEmpty`, `isCancelled`, and `reduce`, `contains`, `allSatisfy`, `first(where:)`, `min`, `max`)", name.name));
                 Some(self.rb.err_expr(sp))
             }
         }

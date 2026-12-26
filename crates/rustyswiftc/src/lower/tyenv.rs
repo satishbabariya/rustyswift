@@ -966,7 +966,16 @@ impl<'a> Lcx<'a> {
     fn type_of_ternary(&self, e: &Expr) -> Option<Type> {
         let ExprKind::Ternary(_, a, b) = &e.kind else { unreachable!() };
         let pick = |x: &Expr| if is_literalish(x) { None } else { self.type_of(x) };
-        pick(a).or_else(|| pick(b)).or_else(|| self.type_of(a))
+        let ta = pick(a);
+        // `c ? self : kids.first`: an optional branch makes the whole `T?`
+        if let Some(t) = &ta
+            && !matches!(t.kind, TypeKind::Optional(_))
+            && !is_literalish(b)
+            && let Some(tb) = self.type_of(b).filter(|tb| matches!(tb.kind, TypeKind::Optional(_)))
+        {
+            return Some(tb);
+        }
+        ta.or_else(|| pick(b)).or_else(|| self.type_of(a))
     }
 
     #[inline(never)]
@@ -1963,6 +1972,11 @@ impl<'a> Lcx<'a> {
             return match name {
                 "filter" | "prefix" | "dropFirst" | "drop" => Some(o.clone()),
                 "first" | "min" | "max" => Some(mk(TypeKind::Optional(Box::new(e)))),
+                // (`xs.lazy.compactMap { … }`: a lazy view of the array's result elements)
+                "map" | "compactMap" => match self.method_ret(&mk(TypeKind::Array(Box::new(e))), name, args).map(|t| t.kind) {
+                    Some(TypeKind::Array(r)) => Some(lazy_sequence(*r)),
+                    _ => None,
+                },
                 _ => None,
             };
         }
@@ -2018,6 +2032,16 @@ impl<'a> Lcx<'a> {
                 "isSubset" | "isSuperset" | "isDisjoint" => return Some(named_type("Bool")),
                 _ => {}
             }
+        }
+        // `r.get()` of a `Result<T, E>`: its success value
+        if name == "get"
+            && args.is_empty()
+            && let TypeKind::Path(segs) = &o.kind
+            && let [seg] = segs.as_slice()
+            && seg.name.name == "Result"
+            && let [ok, _] = seg.generic_args.as_slice()
+        {
+            return Some(ok.clone());
         }
         let first = args.first().map(|a| &a.value);
         // `s.reduce(into: [Character: Int]()) { … }`: the accumulator's type, on any sequence
