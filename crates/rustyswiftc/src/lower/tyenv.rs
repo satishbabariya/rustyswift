@@ -1100,6 +1100,23 @@ impl<'a> Lcx<'a> {
                 return self.user_collection_elem(&bt);
             }
             if let Some(info) = self.user_subscript(base, args) {
+                // `subscript<U>(dynamicMember kp: WritableKeyPath<T, U>) -> U`: `U` is the key
+                // path's value type
+                if !info.generics.is_empty() {
+                    let mut gmap: HashMap<String, Type> = HashMap::default();
+                    for (p, a) in info.params.iter().zip(args) {
+                        if let Some((_, _, TypeKind::Path(vs))) = self.key_path_type(&p.ty).map(|(k, r, v)| (k, r, v.kind))
+                            && let [v] = vs.as_slice()
+                            && info.generics.contains(&v.name.name)
+                            && let Some((_, _, at)) = self.type_of(&a.value).and_then(|t| self.key_path_type(&t))
+                        {
+                            gmap.insert(v.name.name.clone(), at);
+                        }
+                    }
+                    if !gmap.is_empty() && let TypeKind::Path(rs) = &info.ret.kind && let [r] = rs.as_slice() && let Some(t) = gmap.get(&r.name.name) {
+                        return Some(self.norm_ty(t));
+                    }
+                }
                 // `g[0, 0]` of a `Grid<Double>`: `T` is `Double`; when the receiver's
                 // arguments are not known, the type's parameters are left to rustc
                 if let Some(bt) = self.type_of(base).map(|t| self.norm_ty(&t))

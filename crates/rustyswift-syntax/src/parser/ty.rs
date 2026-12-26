@@ -257,6 +257,11 @@ impl<'a> Parser<'a> {
                 }
                 self.bump();
                 had_label = true;
+            } else if matches!(self.tok().kind, TokenKind::Keyword(k) if !matches!(k, Keyword::Inout | Keyword::Let | Keyword::Var)) && self.nth(1).kind == TokenKind::Colon {
+                // a keyword as a label: `case variable(String, default: String?)`
+                label = Some(self.bump_name().name);
+                self.bump();
+                had_label = true;
             } else if matches!(self.tok().kind, TokenKind::Ident { .. } | TokenKind::Underscore)
                 && matches!(self.nth(1).kind, TokenKind::Ident { .. })
                 && self.nth(2).kind == TokenKind::Colon

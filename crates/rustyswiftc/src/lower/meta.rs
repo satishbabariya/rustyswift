@@ -564,7 +564,7 @@ impl Lcx<'_> {
                 self.rb.field(v, "0", sp, sp)
             }
             MetaRecv::Generic(v, c) => self.rb.call(self.rb.expr_path(self.rb.path(&[v, &format!("__ts_meta_{c}")], sp)), ThinVec::new(), sp),
-            MetaRecv::Leaf(e, c) if matches!(e.kind, ExprKind::SelfValue) => self.rb.addr_of(false, self.rb.expr_ident(&format!("{c}__Type"), sp), sp),
+            MetaRecv::Leaf(e, c) if matches!(e.kind, ExprKind::SelfValue) && matches!(self.class_self(), Some(ClassSelf::Strong(n)) if n == "self") => self.rb.addr_of(false, self.rb.expr_ident(&format!("{c}__Type"), sp), sp),
             MetaRecv::Leaf(e, c) => {
                 let v = if super::expr::is_place_like(e) { self.place(e, false) } else { self.expr(e) };
                 let st = self.rb.local(self.rb.pat_wild(sp), None, Some(self.rb.addr_of(false, v, sp)), None, sp);

@@ -734,10 +734,12 @@ impl Lcx<'_> {
         let TypeKind::Path(segs) = &bt.kind else { return None };
         let [seg] = segs.as_slice() else { return None };
         let owner = &seg.name.name;
-        if !self.ix.dyn_member_types.contains(owner) || self.member_type(&bt, &n.name).is_some() || !self.ix.methods_on(owner, &n.name).is_empty() {
+        // (the attributed type or a subclass of it)
+        let chain: Vec<String> = std::iter::once(owner.clone()).chain(self.ix.hierarchy.ancestors(owner)).collect();
+        if !chain.iter().any(|c| self.ix.dyn_member_types.contains(c)) || self.declares_member(owner, &n.name) {
             return None;
         }
-        let sub = self.ix.subscripts.get(owner)?.iter().find(|s| matches!(s.params.as_slice(), [p] if p.label.as_ref().is_some_and(|l| l.name == "dynamicMember")))?;
+        let sub = chain.iter().find_map(|c| self.ix.subscripts.get(c)?.iter().find(|s| matches!(s.params.as_slice(), [p] if p.label.as_ref().is_some_and(|l| l.name == "dynamicMember"))))?;
         let pty = &sub.params[0].ty;
         let value = match self.key_path_type(pty) {
             Some((_, root, _)) => {
@@ -761,5 +763,16 @@ impl Lcx<'_> {
         };
         let label = Ident { name: "dynamicMember".into(), span: n.span };
         Some(mk(ExprKind::Subscript(b.clone(), vec![Arg { label: Some(label), value, span: n.span }]), e.span))
+    }
+
+    /// Does type `owner` (or a superclass, or a protocol it conforms to) declare a member `name`?
+    fn declares_member(&self, owner: &str, name: &str) -> bool {
+        let chain: Vec<String> = std::iter::once(owner.to_string()).chain(self.ix.hierarchy.ancestors(owner)).collect();
+        chain.iter().any(|c| {
+            self.ix.structs.get(c).is_some_and(|i| i.fields.iter().any(|(f, _)| f == name))
+                || self.ix.property_type(c, name).is_some()
+                || !self.ix.methods_on(c, name).is_empty()
+                || self.ix.owners_for(c).iter().any(|o| self.ix.member_types.get(o).is_some_and(|m| m.contains_key(name)))
+        })
     }
 }

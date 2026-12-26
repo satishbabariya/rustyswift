@@ -69,6 +69,14 @@ impl Lcx<'_> {
         if self.is_key_path_writeback(c) {
             return true;
         }
+        // a dynamic member (`bag.items`), or a subscript of the program's (`rows[i]`), with a
+        // setter, on a value: its getter's copy is changed and set back
+        if let Some(r) = self.dyn_member_rewrite(c) {
+            return self.is_user_subscript_writeback(&r);
+        }
+        if matches!(c.kind, ExprKind::Subscript(..)) {
+            return self.is_user_subscript_writeback(c);
+        }
         // a `static` computed property with a setter (`T.s`, a bare `s` in a static member)
         if self.static_setter_target(c).is_some() {
             return self.class_of_expr(c).is_none();
@@ -82,6 +90,13 @@ impl Lcx<'_> {
             return false;
         }
         self.setter_target(c).is_some()
+    }
+
+    fn is_user_subscript_writeback(&self, c: &Expr) -> bool {
+        let ExprKind::Subscript(b, args) = &c.kind else { return false };
+        super::key_path::key_path_subscript(c).is_none()
+            && !self.type_of(b).is_some_and(|t| self.is_class_ref(&t))
+            && self.user_subscript(b, args).is_some_and(|i| i.settable)
     }
 
     /// The component of `e`'s chain nearest its root that is written back through a setter

@@ -744,7 +744,8 @@ impl<'a> Lcx<'a> {
                     .map(|a| {
                         // (a dictionary's `default:` is an autoclosure, evaluated only for a
                         // missing key, and typed by the dictionary's values: `[k, default: .zero]`)
-                        if self.simple_operand(&a.value) || a.label.as_ref().is_some_and(|l| l.name == "default") {
+                        // (a key path literal has no effects: made again for the set)
+                        if self.simple_operand(&a.value) || a.label.as_ref().is_some_and(|l| l.name == "default") || matches!(&a.value.kind, ExprKind::Closure(c) if c.key_path.is_some()) {
                             return a.clone();
                         }
                         let ty = self.type_of(&a.value);
