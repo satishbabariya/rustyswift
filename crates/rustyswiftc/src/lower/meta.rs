@@ -26,7 +26,7 @@ use rustc_ast as r;
 use thin_vec::{ThinVec, thin_vec};
 use rustyswift_syntax::ast::*;
 
-use super::Lcx;
+use super::{ClassSelf, Lcx};
 use super::expr::{Callee, TypeRef, rename_method};
 use super::item::FnKind;
 use crate::rb::PExpr;
@@ -546,6 +546,12 @@ impl Lcx<'_> {
         match recv {
             MetaRecv::Type(x) => self.rb.addr_of(false, self.rb.expr_ident(&format!("{x}__Type"), sp), sp),
             MetaRecv::Meta => self.rb.expr_ident("__meta", sp),
+            // `Self.x` / `type(of: self)` in a member: the storage itself, without a new strong
+            // reference (which a `deinit` cannot make)
+            MetaRecv::Object(e, c) if matches!(e.kind, ExprKind::SelfValue) && matches!(self.class_self(), Some(ClassSelf::Strong(n)) if n == "self") => {
+                let p = self.rb.path(&[&format!("{c}__Class"), &format!("__meta_{c}")], sp);
+                self.rb.call(self.rb.expr_path(p), thin_vec![self.rb.expr_ident("self", sp)], sp)
+            }
             MetaRecv::Object(e, c) => {
                 let v = if super::expr::is_place_like(e) { self.place(e, false) } else { self.expr(e) };
                 let p = self.rb.path(&[&format!("{c}__Class"), &format!("__meta_{c}")], sp);
@@ -558,6 +564,7 @@ impl Lcx<'_> {
                 self.rb.field(v, "0", sp, sp)
             }
             MetaRecv::Generic(v, c) => self.rb.call(self.rb.expr_path(self.rb.path(&[v, &format!("__ts_meta_{c}")], sp)), ThinVec::new(), sp),
+            MetaRecv::Leaf(e, c) if matches!(e.kind, ExprKind::SelfValue) => self.rb.addr_of(false, self.rb.expr_ident(&format!("{c}__Type"), sp), sp),
             MetaRecv::Leaf(e, c) => {
                 let v = if super::expr::is_place_like(e) { self.place(e, false) } else { self.expr(e) };
                 let st = self.rb.local(self.rb.pat_wild(sp), None, Some(self.rb.addr_of(false, v, sp)), None, sp);

@@ -1032,6 +1032,7 @@ impl<'a> Lcx<'a> {
     #[inline(never)]
     fn expr_kind(&mut self, e: &Expr, expected: Option<&Type>, unboxed: bool, sp: rustc_span::Span) -> PExpr {
         match &e.kind {
+            ExprKind::Member(..) if let Some(r) = self.dyn_member_rewrite(e) => self.expr_kind(&r, expected, unboxed, sp),
             ExprKind::Int(t) => self.int_lit(t, expected, sp),
             // `#vec(1, 2)`, `#line` (#427)
             ExprKind::Call(callee, args) if let ExprKind::Macro(m) = &callee.kind => self.rust_macro_call(m, args, callee.span, sp),
@@ -1125,6 +1126,10 @@ impl<'a> Lcx<'a> {
             ExprKind::Unary(..) if let Some(v) = self.expr_kind_unary(e, sp) => v,
             ExprKind::Unary(_, _) => self.unary_op(e, expected, sp),
             ExprKind::Binary(op, l, r_) => self.binary(*op, l, r_, expected, sp),
+            ExprKind::Assign(op, l, rhs) if let Some(l2) = self.dyn_member_rewrite(l) => {
+                let a = Expr { kind: ExprKind::Assign(*op, Box::new(l2), rhs.clone()), span: e.span };
+                self.expr_kind(&a, expected, unboxed, sp)
+            }
             ExprKind::Assign(AssignOp::Assign, l, rhs) if let Some(v) = self.tuple_assign_split(l, rhs, sp) => v,
             ExprKind::Assign(_, l, _) if self.task_local_assign(l) => self.rb.err_expr(sp),
             ExprKind::Assign(AssignOp::Assign, l, rhs) if let Some(v) = self.stream_assign(l, rhs, sp) => v,
@@ -3354,6 +3359,9 @@ impl<'a> Lcx<'a> {
     }
 
     fn place_unguarded(&mut self, e: &Expr, mutable: bool) -> PExpr {
+        if let Some(r) = self.dyn_member_rewrite(e) {
+            return self.place_unguarded(&r, mutable);
+        }
         let sp = self.sp(e.span);
         // `x[keyPath: kp]` is the getter's value (a change below it is written back, `writeback.rs`)
         if super::key_path::key_path_subscript(e).is_some() {

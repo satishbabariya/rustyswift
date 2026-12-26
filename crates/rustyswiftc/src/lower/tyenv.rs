@@ -627,6 +627,9 @@ impl<'a> Lcx<'a> {
     }
 
     pub(super) fn type_of_uncached(&self, e: &Expr) -> Option<Type> {
+        if let Some(r) = self.dyn_member_rewrite(e) {
+            return self.type_of_uncached(&r);
+        }
         // too deep to look into: unknown (`expr_with` reports the expression, #84)
         let d = &self.depth_guard.ty;
         if d.get() >= MAX_EXPR_DEPTH {
@@ -2209,6 +2212,8 @@ impl<'a> Lcx<'a> {
                 mk(TypeKind::Array(Box::new(named_type(if self.substring_members() { "Substring" } else { "String" }))))
             }
             (TypeKind::Array(_), "joined") => named_type("String"),
+            // the standard library's `split(separator:)` / `split(whereSeparator:)`: Arrays
+            (TypeKind::Array(e), "split" | "chunks") => mk(TypeKind::Array(Box::new(mk(TypeKind::Array(e.clone()))))),
             // `(offset: Int, element: T)`
             (TypeKind::Array(e), "enumerated") if args.is_empty() => mk(TypeKind::Array(Box::new(mk(TypeKind::Tuple(
                 vec![named_type("Int"), (**e).clone()],
