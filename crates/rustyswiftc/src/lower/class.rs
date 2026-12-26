@@ -655,7 +655,18 @@ impl<'a> Lcx<'a> {
             return None;
         }
         let projected = mk(ExprKind::Member(Box::new(base.clone()), name.clone()), name.span);
-        Some(self.class_access(&pbase, &class, &prop, &pname, "read", sp, |this| this.expr(&projected)))
+        // (inside `o?.xs.count`'s chain, the projection is a step of that chain, not a new one)
+        let in_chain = !self.chain_labels.is_empty();
+        Some(self.class_access(&pbase, &class, &prop, &pname, "read", sp, |this| {
+            if in_chain {
+                this.chain_tops.push((projected.span.lo, projected.span.hi));
+            }
+            let v = this.expr(&projected);
+            if in_chain {
+                this.chain_tops.pop();
+            }
+            v
+        }))
     }
 
     /// [`Lcx::as_member`] for other modules.

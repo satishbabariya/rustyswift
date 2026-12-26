@@ -277,6 +277,29 @@ impl<'a> Lcx<'a> {
                 .collect();
             return self.rb.tuple(vs, sp);
         }
+        // `switch (self, cmd)` with `cmd` a parameter passed by reference (`(*cmd)`): the tuple
+        // holds a copy, as Swift's does, instead of moving out of the reference
+        if let ExprKind::Tuple(args) = &e.kind
+            && args.iter().all(|a| a.label.is_none())
+            && args.iter().any(|a| matches!(&a.value.kind, ExprKind::Ident(id, g) if g.is_empty() && self.fns.last().is_some_and(|f| f.deref_names.contains(&id.name))))
+        {
+            let sp = self.sp(e.span);
+            let vs: ThinVec<PExpr> = args
+                .iter()
+                .map(|a| {
+                    let v = self.expr(&a.value);
+                    match &a.value.kind {
+                        ExprKind::Ident(id, g) if g.is_empty() && self.fns.last().is_some_and(|f| f.deref_names.contains(&id.name)) => {
+                            let vsp = v.span;
+                            self.rb.method(v, "clone", vsp, ThinVec::new(), vsp)
+                        }
+                        _ => v,
+                    }
+                })
+                .collect();
+            self.last_subject_by_value = true;
+            return self.rb.tuple(vs, sp);
+        }
         let v = self.expr(e);
         self.last_subject_by_value = true;
         v
@@ -3974,6 +3997,23 @@ impl<'a> Lcx<'a> {
         let (lc, rc) = match user.then(|| self.user_op_params(l, r_, binop_text(op))).flatten() {
             Some((pl, pr)) => (Some(pl), Some(pr)),
             None => (lc, rc),
+        };
+        // `let c: V = xs.reduce(.zero) { … } * 0.5`: an operand of no known type, and the expected
+        // type declares one such operator, `(V, Double) -> V`: its parameter types type the
+        // operands
+        let (lc, rc) = match expected {
+            Some(t) if !user && is_arith(op) && [l, r_].iter().any(|e| self.type_of(e).is_none()) => match self.recv_of(t) {
+                Recv::Crate(o) => {
+                    let fs: Vec<(Type, Type)> =
+                        self.ix.methods_on(&o, binop_text(op)).iter().filter(|f| f.param_types.len() == 2).map(|f| (f.param_types[0].clone(), f.param_types[1].clone())).collect();
+                    match <[_; 1]>::try_from(fs) {
+                        Ok([(a, b)]) => (Some(a), Some(b)),
+                        Err(_) => (lc, rc),
+                    }
+                }
+                _ => (lc, rc),
+            },
+            _ => (lc, rc),
         };
         // `($0.team, $0.n) < ($1.team, $1.n)`: Swift compares copies; the elements that are
         // places on both sides are compared through borrows instead of moved out (#137)

@@ -689,8 +689,26 @@ impl<C: Collection + ?Sized> std::fmt::Debug for Slice<C>
 where
     C::Element: std::fmt::Debug,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    default fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list().entries(&self.elems).finish()
+    }
+}
+
+/// A slice of characters (a `SubSequence` of a String in an `extension Collection`) prints as
+/// the text it holds, like a Substring.
+impl<C: Collection<Element = crate::character::Character> + ?Sized> std::fmt::Debug for Slice<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s: String = self.elems.iter().map(|c| c.as_str()).collect();
+        std::fmt::Debug::fmt(&s, f)
+    }
+}
+
+impl<C: Collection + ?Sized> crate::describe::CharacterSequence for Slice<C>
+where
+    [C::Element]: crate::describe::CharacterSequence,
+{
+    fn ts_push_chars(&self, out: &mut String) {
+        self.elems.as_slice().ts_push_chars(out)
     }
 }
 

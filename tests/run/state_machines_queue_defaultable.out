@@ -1,0 +1,5 @@
+[R, Y, G, R, Y] G [G, Y, Y, R, R] [Y, G]
+10 2
+[20, 30, 99] -1 true
+a ?
+[false, true, true, false, false, true, true] open
