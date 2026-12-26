@@ -9584,9 +9584,10 @@ impl<'a> Lcx<'a> {
             // a call whose result is discarded where the closure returns `Void`
             // (`hub.start(onReading: { continuation.yield($0) })`)
             // (or where the closure's type comes from the standard library: `xs.forEach { continuation.yield($0) }`)
+            // (and an optional chain's `Void?`: `{ self?.log.append(x) }`, `{ handlers[k]?(v) }`)
             let discard = (ret_swift.as_ref().is_some_and(|t| is_void(Some(t))) || ret_swift.is_none() && void_ret)
-                && matches!(e.kind, ExprKind::Call(..))
-                && self.type_of(e).is_some_and(|t| !is_void(Some(&t)) && !matches!(t.kind, TypeKind::Infer));
+                && ((matches!(e.kind, ExprKind::Call(..)) && self.type_of(e).is_some_and(|t| !is_void(Some(&t)) && !matches!(t.kind, TypeKind::Infer)))
+                    || (matches!(e.kind, ExprKind::Call(..) | ExprKind::OptionalChain(_)) && chain_spine_has_optional(e)));
             let v = if discard { self.rb.block_expr(self.rb.block(thin_vec![self.rb.semi(v)], sp), None) } else { v };
             if closure_throws { self.ok(v) } else { v }
         } else {
