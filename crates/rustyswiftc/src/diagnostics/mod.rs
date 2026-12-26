@@ -1669,6 +1669,15 @@ mod tests {
 /// The help for "cannot find type `Date`" and other Foundation types.
 #[inline(never)]
 fn foundation_type_help(title: &str) -> Option<String> {
+    // `exit(1)`, `sleep(2)`: Glibc/Foundation functions
+    if let Some(f) = title.strip_prefix("cannot find function `").and_then(|t| t.split('`').next()) {
+        return Some(match f {
+            "exit" => "`exit` comes from Foundation (or Glibc), which rustyswift does not include; use Rust's `std.process.exit(code)`".into(),
+            "sleep" | "usleep" => format!("`{f}` comes from Foundation (or Glibc), which rustyswift does not include; use `try await Task.sleep(nanoseconds:)` or Rust's `std.thread.sleep`"),
+            "arc4random" | "arc4random_uniform" => format!("`{f}` comes from Foundation (or Glibc), which rustyswift does not include; use `Int.random(in:)`"),
+            _ => return None,
+        });
+    }
     let n = title.strip_prefix("cannot find type `").or_else(|| title.strip_prefix("use of undeclared type `"))?.split('`').next()?;
     let alt = foundation_type_alternative(n)?;
     Some(format!("`{n}` is Foundation, which rustyswift does not include; {alt}"))

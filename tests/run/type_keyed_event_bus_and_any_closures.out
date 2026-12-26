@@ -1,0 +1,11 @@
+["in:ann", "audit:3", "out:ann:idle"]
+int 1
+str two
+dbl 3.0
+login z
+arr 2
+other
+a 10
+b 5
+got 3
+got s

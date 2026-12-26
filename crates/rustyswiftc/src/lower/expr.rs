@@ -1616,7 +1616,9 @@ impl<'a> Lcx<'a> {
     fn subscript_assign(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
         let ExprKind::Assign(AssignOp::Assign, l, rhs) = &e.kind else { unreachable!() };
         let ExprKind::Subscript(base, args) = &l.kind else { unreachable!() };
-        if let Some(d) = default_arg(args) {
+        if let Some(d) = default_arg(args)
+            && self.user_subscript(base, args).is_none()
+        {
             // `d[k, default: v] = x`
             let p = self.subscript_default_place(base, &args[0].value, d, sp);
             let v = self.expr(rhs);
@@ -3283,7 +3285,10 @@ impl<'a> Lcx<'a> {
         }
         match &e.kind {
             ExprKind::Subscript(base, args) => {
-                if let Some(d) = default_arg(args) {
+                // (not a program type's own `subscript(_:default:)`)
+                if let Some(d) = default_arg(args)
+                    && self.user_subscript(base, args).is_none()
+                {
                     return self.subscript_default_place(base, &args[0].value, d, sp);
                 }
                 // a class's subscript returns a value (a class has no `Subscript` impl to borrow
@@ -3570,7 +3575,9 @@ impl<'a> Lcx<'a> {
             let r_ = self.expr_with(&a.value, Some(&range));
             return self.rb.call_global(&["rustyswift_rt", "ts_byte_slice"], thin_vec![br, r_], sp);
         }
-        if let Some(d) = default_arg(args) {
+        if let Some(d) = default_arg(args)
+            && self.user_subscript(base, args).is_none()
+        {
             let kt = self.key_type(base);
             let b = self.place(base, false);
             let br = self.rb.addr_of(false, b, sp);
@@ -5632,12 +5639,29 @@ impl<'a> Lcx<'a> {
             || matches!(&callee.kind, ExprKind::ForceUnwrap(i) if is_place_like(i));
         // a stored async closure (`ops[i](x)`, `(f ?? g)(x)`): its future is awaited, and a
         // throwing one's `Result` propagates
-        let async_fn = match self.type_of(callee).map(|t| self.norm_ty(&t).kind) {
+        let callee_ty = self.type_of(callee).map(|t| self.norm_ty(&t).kind);
+        let async_fn = match &callee_ty {
             Some(TypeKind::Function { effects, .. }) if effects.is_async => Some(effects.throws.is_some()),
             _ => None,
         };
+        // (`handlers[k]?.forEach { $0(e) }` with `(Any) -> Void` elements: an argument for an
+        // `Any` or `any P` parameter is boxed as one)
+        let existential_params: Vec<Option<Type>> = match &callee_ty {
+            Some(TypeKind::Function { params, .. }) => params
+                .iter()
+                .map(|p| (super::tyenv::is_bare_any(p) || matches!(self.norm_cow(p).kind, TypeKind::Any(_))).then(|| p.clone()))
+                .collect(),
+            _ => vec![],
+        };
         let f = if in_place { self.place(callee, false) } else { self.expr(callee) };
-        let a = args.iter().map(|a| self.expr_with(&a.value, Some(&infer_ty()))).collect();
+        let a = args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| match existential_params.get(i).cloned().flatten() {
+                Some(p) => self.expr_with(&a.value, Some(&p)),
+                None => self.expr_with(&a.value, Some(&infer_ty())),
+            })
+            .collect();
         let c = self.rb.call(f, a, sp);
         match async_fn {
             Some(throws) => {
