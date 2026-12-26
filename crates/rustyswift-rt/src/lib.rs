@@ -114,6 +114,8 @@ pub mod key_path;
 pub mod labeled;
 pub mod numeric;
 pub mod numeric_protocols;
+pub mod op_lhs;
+pub use op_lhs::{TsLAdd, TsLDiv, TsLMul, TsLRem, TsLSub};
 pub mod optional;
 pub mod convert;
 pub mod promote;

@@ -203,6 +203,9 @@ pub struct ProtocolInfo {
     /// whether it has a subscript requirement (its trait then refines the runtime's
     /// `SubscriptGet`, whose associated `Value` a projection `Self::Value` would also name)
     pub has_subscript: bool,
+    /// operator requirements whose left operand is another type than `Self`
+    /// (`static func * (lhs: Double, rhs: Self) -> Self`): operator → that operand's type
+    pub lhs_ops: Vec<(String, Type)>,
 }
 
 impl ProtocolInfo {
@@ -712,6 +715,16 @@ impl Index {
                     match &m.kind {
                         ItemKind::Func(f) => {
                             info.methods.insert(mangle(&f.name.name, &param_labels(&f.params)));
+                            let is_self = |t: &Type| matches!(t.kind, TypeKind::SelfType) || matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Self");
+                            if m.mods.is_static
+                                && f.body.is_none()
+                                && matches!(f.name.name.as_str(), "+" | "-" | "*" | "/" | "%")
+                                && let [a, b] = f.params.as_slice()
+                                && !is_self(&a.ty)
+                                && is_self(&b.ty)
+                            {
+                                info.lhs_ops.push((f.name.name.clone(), a.ty.clone()));
+                            }
                         }
                         ItemKind::Init(i) => {
                             info.methods.insert(mangle("init", &param_labels(&i.params)));

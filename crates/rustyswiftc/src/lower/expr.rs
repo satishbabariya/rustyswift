@@ -3976,6 +3976,9 @@ impl<'a> Lcx<'a> {
     #[inline(never)]
     #[allow(unused_variables)]
     fn binary_op_other(&mut self, op: BinOp, l: &Expr, r_: &Expr, expected: Option<&Type>, sp: rustc_span::Span, op_sp: rustc_span::Span) -> PExpr {
+        if let Some(v) = self.lhs_mixed_operator(op, l, r_, sp) {
+            return v;
+        }
         let (lc, rc, user) = match self.binary_operands(op, l, r_, expected, sp, op_sp) {
             Ok(v) => v,
             Err(v) => return v,
@@ -3998,6 +4001,72 @@ impl<'a> Lcx<'a> {
             return self.compare(op, a, b, op_sp, sp);
         }
         self.rb.binary(bin_op(op), op_sp, a, b, sp)
+    }
+
+    /// `k * v` with a generic `v: V` whose protocol requires
+    /// `static func * (lhs: Double, rhs: Self) -> Self`: a supertrait `TsLMul<f64>` the call goes
+    /// through (`op_lhs.rs`), as Rust finds no `f64: Mul<V>` for a type parameter. `k` is typed
+    /// as that operand (a literal `1.0` too), not as `V`.
+    #[inline(never)]
+    fn lhs_mixed_operator(&mut self, op: BinOp, l: &Expr, r_: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
+        let (t, sym) = match op {
+            BinOp::Add => ("TsLAdd", "+"),
+            BinOp::Sub => ("TsLSub", "-"),
+            BinOp::Mul => ("TsLMul", "*"),
+            BinOp::Div => ("TsLDiv", "/"),
+            BinOp::Rem => ("TsLRem", "%"),
+            _ => return None,
+        };
+        // (`Self` in a protocol's extension: `k * self`)
+        let proto_self = |this: &Self, e: &Expr| {
+            this.self_types.last().is_some_and(|p| this.ix.protocols.contains_key(p))
+                && (matches!(e.kind, ExprKind::SelfValue)
+                    || this.type_of(e).is_some_and(|t| matches!(&t.kind, TypeKind::SelfType) || matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Self")))
+        };
+        // (or an operand whose type is not known there, `xs.reduce(.zero, +)`, beside a
+        // left operand of the requirement's type: the runtime's trait holds for any `L * R`)
+        let in_proto = self.self_types.last().is_some_and(|p| self.ix.protocols.contains_key(p));
+        let self_rhs = proto_self(self, r_) || (in_proto && !is_literalish(r_) && self.type_of(r_).is_none() && self.type_of(l).is_some());
+        if !(self_rhs || self.is_generic_value(r_)) || self.is_generic_value(l) || proto_self(self, l) {
+            return None;
+        }
+        let (g, protos) = if self_rhs {
+            ("Self".to_string(), vec![self.self_types.last().cloned().unwrap_or_default()])
+        } else {
+            let rt = self.type_of(r_)?;
+            let TypeKind::Path(segs) = &self.norm_cow(&rt).kind else { return None };
+            let g = segs.first()?.name.name.clone();
+            let ps = self.generic_protocols(&g);
+            (g, ps)
+        };
+        let mut lhs_ty = None;
+        'find: for p in protos {
+            let Some(ix) = self.protocol_index(&p) else { continue };
+            for o in ix.owners_for(&p) {
+                if let Some(i) = ix.protocols.get(&o)
+                    && let Some((_, ty)) = i.lhs_ops.iter().find(|(s, _)| s == sym)
+                {
+                    lhs_ty = Some(ty.clone());
+                    break 'find;
+                }
+            }
+        }
+        let lhs_ty = lhs_ty?;
+        // (an operand of the generic's own type uses Rust's operator: `a * b`)
+        if self.is_generic_value(l) || self.type_of(l).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Path(s) if s.first().is_some_and(|s| s.name.name == g))) {
+            return None;
+        }
+        let a = self.expr_with(l, Some(&lhs_ty));
+        let self_ty = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Self".into(), span: r_.span }, generic_args: vec![] }]), span: r_.span };
+        let b = if self_rhs { self.expr_with(r_, Some(&self_ty)) } else { self.expr(r_) };
+        let b = if is_place_like(r_) { self.rb.method(b, "clone", sp, ThinVec::new(), sp) } else { b };
+        // `<V as ::rustyswift_rt::TsLMul<_>>::ts_l(k, v)`: the right operand's type picks the impl
+        let rty = if g == "Self" { self.rb.ty_name("Self", sp) } else { self.ty(&Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: g.clone(), span: r_.span }, generic_args: vec![] }]), span: r_.span }, TyPos::Other) };
+        let lty = self.ty(&lhs_ty, TyPos::Other);
+        let mut tp = self.rb.global_path(&["rustyswift_rt"], sp);
+        tp.segments.push(self.rb.segment(t, sp, Some(thin_vec![lty])));
+        let f = self.rb.expr_qpath(rty, tp, "ts_l", sp);
+        Some(self.rb.call(f, thin_vec![a, b], sp))
     }
 
     /// A `map` call's closure whose result is literals (`{ $0 ? "#" : "." }`): its result type is
@@ -8478,6 +8547,13 @@ impl<'a> Lcx<'a> {
         let mut fields = vec![];
         let mut ai = 0;
         for (fname, fty) in &info.fields {
+            // `var x = 0.0`: an unannotated field with a literal default is typed by it, so
+            // `A(x: 1)` gives a `Double`
+            let inferred = fty.is_none().then(|| info.field_defaults.get(fname)).flatten().and_then(|d| match &d.kind {
+                ExprKind::Float(_) | ExprKind::Int(_) | ExprKind::Bool(_) => self.type_of(d),
+                _ => None,
+            });
+            let fty = if inferred.is_some() { &inferred } else { fty };
             // a trailing closure is the closure-typed field it is written for
             // (`Builtin(name: "len") { … }`)
             let trailing = |a: &Arg| {

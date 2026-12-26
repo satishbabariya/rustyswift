@@ -3011,8 +3011,30 @@ impl<'a> Lcx<'a> {
         let ret_self = f.ret.as_ref().is_some_and(is_self);
         let ret_bool = f.ret.as_ref().is_some_and(|t| matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Bool"));
         let owned = |p: &Param| matches!(p.mode, ParamMode::Owned | ParamMode::Borrowing) && is_self(&p.ty);
+        // another operand (`Double` in `static func * (lhs: Double, rhs: Self) -> Self`): a plain
+        // named type, not `Self`, an associated type or a generic (a supertrait cannot name them)
+        let proto = self.self_types.last().cloned().unwrap_or_default();
+        let plain = |this: &Self, p: &Param| {
+            matches!(p.mode, ParamMode::Owned | ParamMode::Borrowing)
+                && matches!(&p.ty.kind, TypeKind::Path(s) if s.len() == 1 && s[0].generic_args.is_empty()
+                    && s[0].name.name != "Self"
+                    && !this.ix.protocols.get(&proto).is_some_and(|i| i.assoc_types.contains(&s[0].name.name))
+                    && !this.is_generic_name(&s[0].name.name)
+                    && !this.ix.protocols.contains_key(&s[0].name.name))
+        };
+        // which operand is the other type: `(Self, X)` is Rust's `Mul<X>`; `(X, Self)` is the
+        // runtime's `TsLMul<X>` (`op_lhs.rs`), for the arithmetic operators
+        let mut other: Option<(usize, Type)> = None;
         let ok = match (kind, f.params.as_slice()) {
-            (OpKind::Binary, [a, b]) => owned(a) && owned(b) && ret_self,
+            (OpKind::Binary, [a, b]) if owned(a) && owned(b) => ret_self,
+            (OpKind::Binary, [a, b]) if ret_self && owned(a) && plain(self, b) => {
+                other = Some((1, b.ty.clone()));
+                true
+            }
+            (OpKind::Binary, [a, b]) if ret_self && plain(self, a) && owned(b) && matches!(f.name.name.as_str(), "+" | "-" | "*" | "/" | "%") => {
+                other = Some((0, a.ty.clone()));
+                true
+            }
             (OpKind::Prefix, [a]) => owned(a) && ret_self,
             (OpKind::Compound, [a, b]) => matches!(a.mode, ParamMode::Inout) && is_self(&a.ty) && owned(b) && f.ret.is_none(),
             (OpKind::Eq | OpKind::Lt, [a, b]) => owned(a) && owned(b) && ret_bool,
@@ -3021,14 +3043,21 @@ impl<'a> Lcx<'a> {
         if !ok {
             return None;
         }
+        let other_ty = other.as_ref().map(|(_, t)| self.ty(t, TyPos::Other));
         let me = || self.rb.ty_name("Self", sp);
         let (args, eqs): (ThinVec<Box<r::Ty>>, Vec<(String, Box<r::Ty>)>) = match kind {
-            OpKind::Binary => (thin_vec![me()], vec![("Output".into(), me())]),
+            OpKind::Binary => (thin_vec![other_ty.clone().unwrap_or_else(me)], vec![("Output".into(), me())]),
             OpKind::Prefix => (ThinVec::new(), vec![("Output".into(), me())]),
             OpKind::Compound => (thin_vec![me()], vec![]),
             _ => (ThinVec::new(), vec![]),
         };
         let (last, init) = path.split_last()?;
+        if let Some((0, _)) = other {
+            let name = format!("TsL{last}");
+            let mut p = self.rb.global_path(&["rustyswift_rt"], sp);
+            p.segments.push(self.rb.segment_with_constraints(&name, sp, args, eqs));
+            return Some(self.rb.trait_bound(p, false));
+        }
         let mut p = self.rb.global_path(init, sp);
         p.segments.push(self.rb.segment_with_constraints(last, sp, args, eqs));
         Some(self.rb.trait_bound(p, false))
@@ -3213,6 +3242,10 @@ impl<'a> Lcx<'a> {
                     if !op_sized {
                         op_sized = true;
                         bounds.push(self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false));
+                        // (and copyable, as every value Swift's operators take is: a default
+                        // implementation copies `Self` values, `xs.reduce(.zero, +)`)
+                        bounds.push(self.rb.trait_bound(self.rb.global_path(&["std", "clone", "Clone"], msp), false));
+                        bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, msp) }));
                     }
                     bounds.push(b);
                     forwardable = false;
@@ -3810,6 +3843,10 @@ impl<'a> Lcx<'a> {
             for p in &protos {
                 let n = &p.name.name;
                 if self.ix.class_protocols.contains(n) || !p.primary.is_empty() || !statics(p) {
+                    continue;
+                }
+                // (an operator requirement makes the trait `Sized`: no `dyn P`)
+                if p.members.iter().any(|m| m.mods.is_static && matches!(&m.kind, ItemKind::Func(f) if f.body.is_none() && operator_trait(&f.name.name, m.mods.is_prefix).is_some())) {
                     continue;
                 }
                 let head = format!("Type {{ kind: Path([PathSegment {{ name: Ident {{ name: {n:?}, ");
