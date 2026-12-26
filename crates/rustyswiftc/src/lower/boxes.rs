@@ -544,7 +544,33 @@ impl Lcx<'_> {
             }
             scan.stmt(s);
         }
-        let found = std::mem::take(&mut scan.found);
+        let mut found = std::mem::take(&mut scan.found);
+        // a local closure that changes a variable, called again after the enclosing code used
+        // that variable (`let inc = { n += 1 }; inc(); print(n); inc()`): Rust would hold `n`
+        // borrowed by the closure all along, so the two share it in a box, as for an escaping one
+        for (j, s) in stmts.iter().enumerate() {
+            let StmtKind::Item(it) = &s.kind else { continue };
+            let ItemKind::Var(v) = &it.kind else { continue };
+            let (Some(n), Some(Expr { kind: ExprKind::Closure(c), .. })) = (super::globals::simple_binding(&v.pattern), &v.init) else { continue };
+            if c.key_path.is_some() || found.iter().any(|(_, b)| matches!(b, Escaping::Closure(f) if std::ptr::eq(*f, &**c))) {
+                continue;
+            }
+            let interleaved = candidates.iter().filter(|(i, _)| *i < j).any(|(_, x)| {
+                let x = x.name.as_str();
+                if !self.changes(|f| deep_block(&c.body, f), x) {
+                    return false;
+                }
+                let names_in = |s: &Stmt, y: &str| {
+                    let mut hit = false;
+                    deep_stmt(s, &mut |e| hit |= matches!(&e.kind, ExprKind::Ident(id, _) if id.name == y));
+                    hit
+                };
+                stmts[j + 1..].iter().position(|s| names_in(s, x)).is_some_and(|k| stmts[j + 1 + k..].iter().any(|s| names_in(s, &n.name)))
+            });
+            if interleaved {
+                found.push((j, Escaping::Closure(c)));
+            }
+        }
         let mut boxed = vec![];
         let mut escaping = vec![];
         for (i, id) in candidates {

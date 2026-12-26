@@ -100,7 +100,7 @@ pub fn mangle(units: &mut [Unit]) {
         if map.is_empty() {
             continue;
         }
-        let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &HashSet::default(), stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false };
+        let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &HashSet::default(), stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false, labeled_subs: None };
         for it in &mut u.file.items {
             r.item(it, false);
         }
@@ -111,7 +111,7 @@ pub fn mangle(units: &mut [Unit]) {
 pub(crate) fn rename_scoped(stmts: &mut [Stmt], items: &mut [Item], map: &HashMap<String, String>) {
     let members = HashMap::default();
     let strip = HashSet::default();
-    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false };
+    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false, labeled_subs: None };
     for s in stmts {
         r.stmt(s);
     }
@@ -143,6 +143,9 @@ struct Renamer<'a> {
     /// `types` holds the protocols written as types without `any`: they are left alone where
     /// a protocol is a constraint (conformance lists, bounds, `where`, extension heads, casts)
     existential: bool,
+    /// labeled subscripts of extensions of standard types (`subscript(safe i: Index)`), by their
+    /// labels: the method each became (`labeled_extension_subscripts`)
+    labeled_subs: Option<&'a HashMap<Vec<Option<String>>, String>>,
 }
 
 /// class → the subscripts of its superclass: (index labels, getter method, setter method)
@@ -168,7 +171,7 @@ pub fn strip_module_qualifiers(file: &mut File, libraries: &[String], taken: &Ha
     }
     let modules = &modules;
     let (map, members) = (HashMap::default(), HashMap::default());
-    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: modules, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false };
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: modules, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false, labeled_subs: None };
     for it in &mut file.items {
         r.item(it, false);
     }
@@ -179,7 +182,7 @@ pub fn strip_module_qualifiers(file: &mut File, libraries: &[String], taken: &Ha
 /// (`same_type.rs`, #296).
 pub fn rename_in(it: &mut Item, map: &HashMap<String, String>) {
     let (members, strip) = (HashMap::default(), HashSet::default());
-    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false };
+    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false, labeled_subs: None };
     r.item(it, true);
 }
 
@@ -189,7 +192,7 @@ pub fn rename_in(it: &mut Item, map: &HashMap<String, String>) {
 pub fn rename_stored_in_init(init: &mut InitDecl, map: &HashMap<String, String>) {
     let (members, strip) = (HashMap::default(), HashSet::default());
     let skip: HashSet<String> = init.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
-    let mut r = Renamer { map, members: &members, skip, strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: Some(map), super_subs: None, existential: false };
+    let mut r = Renamer { map, members: &members, skip, strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: Some(map), super_subs: None, existential: false, labeled_subs: None };
     if let Some(b) = &mut init.body {
         r.block(b);
     }
@@ -199,7 +202,7 @@ pub fn rename_stored_in_init(init: &mut InitDecl, map: &HashMap<String, String>)
 /// `skip` (the observer's own `newValue`/`oldValue`) (`observed_props.rs`).
 pub fn rename_stored_in_block(b: &mut Block, map: &HashMap<String, String>, skip: HashSet<String>) {
     let (members, strip) = (HashMap::default(), HashSet::default());
-    let mut r = Renamer { map, members: &members, skip, strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: Some(map), super_subs: None, existential: false };
+    let mut r = Renamer { map, members: &members, skip, strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: Some(map), super_subs: None, existential: false, labeled_subs: None };
     r.block(b);
 }
 
@@ -207,7 +210,7 @@ pub fn rename_stored_in_block(b: &mut Block, map: &HashMap<String, String>, skip
 /// in the classes of `subs` (`inherit::subscripts_to_methods`).
 pub fn super_subscripts_in(items: &mut [Item], subs: &SuperSubscripts) {
     let (map, members, strip) = (HashMap::default(), HashMap::default(), HashSet::default());
-    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: Some(subs), existential: false };
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: Some(subs), existential: false, labeled_subs: None };
     for it in items {
         r.item(it, false);
     }
@@ -217,7 +220,7 @@ pub fn super_subscripts_in(items: &mut [Item], subs: &SuperSubscripts) {
 /// inherits (`inherit::redirect_statics`).
 pub fn redirect_statics_in(items: &mut [Item], statics: &HashMap<String, HashMap<String, String>>) {
     let (map, members, strip) = (HashMap::default(), HashMap::default(), HashSet::default());
-    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: Some(statics), self_ty: vec![], self_members: None, super_subs: None, existential: false };
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: Some(statics), self_ty: vec![], self_members: None, super_subs: None, existential: false, labeled_subs: None };
     for it in items {
         r.item(it, false);
     }
@@ -228,7 +231,7 @@ pub fn redirect_statics_in(items: &mut [Item], statics: &HashMap<String, HashMap
 /// some items and requirements (`same_type.rs`, #304).
 pub fn substitute_in(items: &mut [Item], reqs: &mut [Requirement], map: &HashMap<String, String>, types: &HashMap<String, Type>) {
     let (members, strip) = (HashMap::default(), HashSet::default());
-    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: Some(types), statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false };
+    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: Some(types), statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false, labeled_subs: None };
     for it in items {
         r.item(it, true);
     }
@@ -272,7 +275,65 @@ pub fn bare_protocol_existentials(units: &mut [Unit], externals: &mut [Unit]) {
         return;
     }
     let (map, members, strip) = (HashMap::default(), HashMap::default(), HashSet::default());
-    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: Some(&protos), statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: true };
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: Some(&protos), statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: true, labeled_subs: None };
+    for u in units.iter_mut().chain(externals.iter_mut()) {
+        for it in &mut u.file.items {
+            r.item(it, false);
+        }
+    }
+}
+
+/// A subscript with a labeled index that the program's extension of a standard type declares
+/// (`extension Collection { subscript(safe i: Index) -> Element? { … } }`), read-only: a method
+/// `__subscript_safe(safe:)`, and each `x[safe: i]` its call. (The standard types' own
+/// subscripts take one unlabeled index, so the label tells the program's apart.)
+pub fn labeled_extension_subscripts(units: &mut [Unit], externals: &mut [Unit]) {
+    let mut own: HashSet<String> = HashSet::default();
+    for u in units.iter().chain(externals.iter()) {
+        for it in &u.file.items {
+            if let Some(n) = declared(it) {
+                own.insert(n.to_string());
+            }
+        }
+    }
+    let mut subs: HashMap<Vec<Option<String>>, String> = HashMap::default();
+    let mut other: HashSet<Vec<Option<String>>> = HashSet::default();
+    for u in units.iter_mut().chain(externals.iter_mut()) {
+        for it in &mut u.file.items {
+            let foreign = match &it.kind {
+                ItemKind::Extension(x) => match &x.ty.kind {
+                    TypeKind::Path(segs) => segs.len() == 1 && !own.contains(&segs[0].name.name),
+                    _ => true,
+                },
+                _ => false,
+            };
+            let members: &mut Vec<Item> = match &mut it.kind {
+                ItemKind::Extension(x) => &mut x.members,
+                ItemKind::Struct(s) | ItemKind::Class(s) => &mut s.members,
+                ItemKind::Enum(e) => &mut e.members,
+                ItemKind::Protocol(p) => &mut p.members,
+                _ => continue,
+            };
+            for m in members.iter_mut() {
+                let ItemKind::Subscript(d) = &m.kind else { continue };
+                let labels: Vec<Option<String>> = d.params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect();
+                if !foreign || labels.first().is_none_or(|l| l.is_none()) || d.setter.is_some() || d.getter.is_none() {
+                    other.insert(labels);
+                    continue;
+                }
+                let name = format!("__subscript_{}", labels.iter().map(|l| l.as_deref().unwrap_or("_")).collect::<Vec<_>>().join("_"));
+                let ItemKind::Subscript(d) = std::mem::replace(&mut m.kind, ItemKind::Deinit(Block { stmts: vec![], span: m.span })) else { unreachable!() };
+                m.kind = ItemKind::Func(FuncDecl { name: Ident { name: name.clone(), span: d.kw_span }, generics: d.generics, params: d.params, effects: Effects::default(), ret: Some(d.ret), body: d.getter });
+                subs.insert(labels, name);
+            }
+        }
+    }
+    subs.retain(|l, _| !other.contains(l));
+    if subs.is_empty() {
+        return;
+    }
+    let (map, members, strip) = (HashMap::default(), HashMap::default(), HashSet::default());
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None, existential: false, labeled_subs: Some(&subs) };
     for u in units.iter_mut().chain(externals.iter_mut()) {
         for it in &mut u.file.items {
             r.item(it, false);
@@ -669,6 +730,13 @@ impl Renamer<'_> {
                 }
                 _ => {}
             }
+        }
+        if let Some(subs) = self.labeled_subs
+            && let ExprKind::Subscript(b, args) = &e.kind
+            && let Some(name) = subs.get(&args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>())
+        {
+            let callee = Expr { kind: ExprKind::Member(b.clone(), Ident { name: name.clone(), span: b.span }), span: b.span };
+            e.kind = ExprKind::Call(Box::new(callee), args.clone());
         }
         if let Some(m) = self.self_members
             && let ExprKind::Member(b, n) = &mut e.kind

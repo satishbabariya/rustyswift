@@ -3290,6 +3290,13 @@ impl<'a> Lcx<'a> {
                 {
                     return self.subscript_get(base, args, sp);
                 }
+                // `(0..<7)[2..<4]` / `r[i]` of a `Range<Int>` computes its value: no element to borrow
+                if !mutable
+                    && (is_range_expr(base)
+                        || self.type_of(base).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(p) if p.len() == 1 && p[0].name.name == "Range")))
+                {
+                    return self.subscript_get(base, args, sp);
+                }
                 // `ring[a..<b]` of the program's own collection is a new `Slice` value, not a place
                 // (and so is an element of a `Slice`)
                 if !mutable

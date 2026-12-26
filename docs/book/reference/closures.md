@@ -400,8 +400,22 @@ print(greet())
 hi ann
 ```
 
-While a closure that does not escape and changes `count` is alive, `count` itself is borrowed by
-it: reading `count` between two calls of `increment` is a borrow error.
+Reading `count` between two calls of `increment` sees each change, as in Swift: the closure and
+the code around it share `count` in a box ([below](#escaping-closures-share-the-variables-they-change)).
+
+```swift
+var total = 0
+let add = { total += 5 }
+add()
+print(total)
+add()
+print(total)
+```
+
+```output
+5
+10
+```
 
 ## Escaping closures share the variables they change
 
