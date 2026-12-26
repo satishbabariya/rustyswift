@@ -3682,7 +3682,8 @@ impl<'a> Lcx<'a> {
         // `any P` (`Box<dyn P>`) is subscripted through its object (#206)
         // (an inherited associated type counts: `protocol Child: Parent` has no `dyn Child`)
         let has_assoc = self.ix.owners_for(&p.name.name).iter().any(|o| self.ix.protocols.get(o).is_some_and(|i| !i.assoc_types.is_empty()));
-        if !class_proto && !has_assoc {
+        // (nor a protocol with operator requirements, a `Sized` trait with no `dyn P`)
+        if !class_proto && !has_assoc && !op_sized {
             for (idx, ret, settable, msp) in existential_subs {
                 let dynp = self.rb.ty_dyn(thin_vec![self.rb.trait_bound(self.rb.path(&[&p.name.name], msp), false)], msp);
                 let boxed = self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec![dynp], msp);

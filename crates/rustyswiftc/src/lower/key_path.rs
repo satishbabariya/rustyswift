@@ -113,7 +113,7 @@ fn type_description(t: &Type) -> String {
 }
 
 /// Does `t` mention `_` (a type left to rustc)?
-fn has_infer(t: &Type) -> bool {
+pub(crate) fn has_infer(t: &Type) -> bool {
     match &t.kind {
         TypeKind::Infer => true,
         TypeKind::Path(segs) => segs.iter().any(|s| s.generic_args.iter().any(has_infer)),

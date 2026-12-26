@@ -131,6 +131,9 @@ pub struct FnCtx {
     /// loop variables over a borrowed collection: a `T` that is not `Copy` is bound as `&T`,
     /// so a comparison takes the operand through `CmpOperand` (`compare_operand`)
     pub ref_binds: HashSet<String>,
+    /// locals holding a requirement's result of an opaque `some P` receiver
+    /// (`let v = make().render(s)`): printed through `ts_describe_any` (`opaque_assoc_rooted`)
+    pub opaque_assoc_locals: HashSet<String>,
     /// local `var`s an escaping closure shares (`boxes.rs`): name → Swift type; uses go
     /// through the box, `Rc<rustyswift_rt::Field<T>>`
     pub boxed_vars: HashMap<String, Option<Type>>,

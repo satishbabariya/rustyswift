@@ -1212,6 +1212,15 @@ impl<'a> Lcx<'a> {
                 let known = |t: Option<Type>| t.filter(|t| !matches!(t.kind, TypeKind::Infer));
                 let lt = if is_literalish(l) { None } else { known(self.type_of(l)) };
                 let rt = if is_literalish(r) { None } else { known(self.type_of(r)) };
+                // `k * v` with a concrete `k` and a generic (or protocol `Self`) `v`: a
+                // requirement `static func * (lhs: Double, rhs: Self) -> Self` gives `v`'s type
+                let generic = |t: &Type| matches!(t.kind, TypeKind::SelfType) || matches!(&self.norm_cow(t).kind, TypeKind::Path(s) if s.len() == 1 && (s[0].name.name == "Self" || self.is_generic_name(&s[0].name.name)));
+                if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem)
+                    && let Some(r_ty) = rt.as_ref().filter(|t| generic(t))
+                    && !lt.as_ref().is_some_and(generic)
+                {
+                    return Some(r_ty.clone());
+                }
                 lt.or(rt).or_else(|| {
                     if !(is_literalish(l) && is_literalish(r)) {
                         None

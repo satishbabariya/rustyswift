@@ -727,6 +727,16 @@ impl<'a> Lcx<'a> {
                     self.async_let(item, v, out);
                     return;
                 }
+                if let PatternKind::Ident(id) = &v.pattern.kind {
+                    let opaque = v.ty.is_none() && v.init.as_ref().is_some_and(|e| self.opaque_assoc_rooted(e));
+                    if let Some(f) = self.fns.last_mut() {
+                        if opaque {
+                            f.opaque_assoc_locals.insert(id.name.clone());
+                        } else {
+                            f.opaque_assoc_locals.remove(&id.name);
+                        }
+                    }
+                }
                 // `weak var w = obj` / `unowned let o = obj`: a `WeakRef` / `Unowned` local
                 if let Some(o) = item.mods.ownership {
                     self.ref_local(item, v, o, out);
