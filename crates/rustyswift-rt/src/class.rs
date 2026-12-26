@@ -1404,3 +1404,22 @@ impl<T: ?Sized + ClassObject> TsObjectOf for Rc<T> {
 pub fn ts_object_of<T: ?Sized>(value: &T) -> Option<Rc<dyn ClassObject>> {
     value.ts_object_of()
 }
+
+/// The identity of a type (`ObjectIdentifier(Login.self)`): a hash of its `TypeId`, or of a
+/// class's name for a class metatype value (types live forever, as Swift's metadata does).
+fn ts_type_identity<H: std::hash::Hash + ?Sized>(key: &H) -> ObjectIdentifier {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    ObjectIdentifier(h.finish() as usize)
+}
+impl<T: ?Sized + 'static> ObjectRef for crate::Metatype<T> {
+    fn ts_object_id(&self) -> Option<ObjectIdentifier> {
+        Some(ts_type_identity(&std::any::TypeId::of::<T>()))
+    }
+}
+impl<M: ?Sized + ClassMeta> ObjectRef for ClassType<M> {
+    fn ts_object_id(&self) -> Option<ObjectIdentifier> {
+        Some(ts_type_identity(self.0.ts_class_name()))
+    }
+}

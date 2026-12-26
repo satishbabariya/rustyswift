@@ -436,7 +436,7 @@ impl<'a> Lcx<'a> {
                 })
                 // (and one the body copies, `let first = copy change`: a second reference to the
                 // shared closure, as Swift closures are reference values, #396)
-                .filter(|(n, _, is_async)| if *is_async { used_in_closure(b, n) || used_as_value(b, n) } else { used_in_nested_closure(b, n) || copied_in(b, n) || self.implicitly_copied_in(b, n) })
+                .filter(|(n, _, is_async)| if *is_async { used_in_closure(b, n) || used_as_value(b, n) } else { used_in_nested_closure(b, n) || used_in_closure(b, n) || copied_in(b, n) || self.implicitly_copied_in(b, n) })
                 .collect(),
             None => vec![],
         };
