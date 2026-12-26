@@ -740,7 +740,10 @@ impl<'a> Lcx<'a> {
         for (i, seg) in segs.iter().enumerate() {
             let ssp = self.sp(seg.name.span);
             let args: ThinVec<_> = seg.generic_args.iter().map(|t| self.ty(t, TyPos::Other)).collect();
-            let builtin = if i == 0 { builtin_type(&seg.name.name) } else { None };
+            // (a program's own `SystemRandomNumberGenerator`, or a generic parameter so named,
+            // is not the runtime's)
+            let shadowed = seg.name.name == "SystemRandomNumberGenerator" && (self.ix.types.contains(&seg.name.name) || self.is_generic_name(&seg.name.name));
+            let builtin = if i == 0 && !shadowed { builtin_type(&seg.name.name) } else { None };
             // `fs.File` after `import std.fs`: the module by its full path (#427)
             if i == 0
                 && builtin.is_none()

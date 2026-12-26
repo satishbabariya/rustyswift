@@ -4035,7 +4035,19 @@ impl<'a> Lcx<'a> {
             .filter(|m| !member_key(m).is_some_and(|k| conform_keys.contains(&k)))
             .filter(|m| !matches!(&m.kind, ItemKind::TypeAlias(t) if conform_assoc.contains(&t.name.name)))
             .collect();
-        if !members.is_empty() {
+        // a library's extension with `public` members and others: the public ones go in the
+        // exported trait, the others in a trait of the library's own, so clients reach only the
+        // public ones
+        let groups: Vec<Vec<&Item>> = if self.library && self.with_core && members.iter().any(|m| m.vis == Visibility::Public) && members.iter().any(|m| m.vis != Visibility::Public) {
+            let (public, own): (Vec<&Item>, Vec<&Item>) = members.into_iter().partition(|m| m.vis == Visibility::Public);
+            vec![public, own]
+        } else {
+            vec![members]
+        };
+        for members in groups {
+            if members.is_empty() {
+                continue;
+            }
             // the standard library's (`stdlib/`) extension traits are public, for programs'
             // `use ::rustyswift_core::*;`, and named apart from a program's own `__Ext_…`, which would
             // shadow the glob's

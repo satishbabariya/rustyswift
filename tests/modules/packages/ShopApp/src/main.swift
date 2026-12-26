@@ -11,3 +11,4 @@ for (s, n) in [("apple", 2), ("apple", 2), ("kiwi", 1)] {
 print(receipt([apple, pear], discount: Percent(20)), receipt([apple], discount: Discount()))
 let ds: [Discount] = [Discount(), Percent(50)]
 print(ds.map { $0.apply(10) }, ds.map(\.name))
+print(spread([apple, pear]))

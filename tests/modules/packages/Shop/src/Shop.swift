@@ -21,7 +21,12 @@ public final class Warehouse {
     }
 }
 open class Discount { public init() {}; open func apply(_ x: Double) -> Double { x }; open var name: String { "none" } }
-public extension Array where Element: Priced { var cheapest: Element? { self.min { $0.price < $1.price } } }
+public extension Array where Element: Priced {
+    var cheapest: Element? { self.min { $0.price < $1.price } }
+    // `internal`: stays inside Shop
+    internal var priciest: Element? { self.max { $0.price < $1.price } }
+}
+public func spread(_ xs: [Item]) -> Double { (xs.priciest?.price ?? 0.0) - (xs.cheapest?.price ?? 0.0) }
 public func receipt<T: Priced>(_ xs: [T], discount: Discount) -> String {
     let sum = xs.reduce(0.0) { $0 + $1.price }
     return "\(discount.name): \(discount.apply(sum))"

@@ -7214,12 +7214,14 @@ impl<'a> Lcx<'a> {
             if base == "reduce"
                 && i == 1
                 && args[0].label.is_none()
-                && self.closure_param_hint.is_empty()
+                && self.closure_param_hint.first().is_none_or(|h| h.is_none())
                 && matches!(value.kind, ExprKind::Closure(_))
                 && let Some(t) = self.type_of(&args[0].value)
                 && self.is_type_named(&t, "String")
             {
-                self.closure_param_hint = vec![Some(t.clone()), recv_elem.clone()];
+                // (keeping an element hint already there: a Dictionary's `(key:, value:)` pair)
+                let el = self.closure_param_hint.get(1).cloned().flatten().or_else(|| recv_elem.clone());
+                self.closure_param_hint = vec![Some(t.clone()), el];
             }
             // `xs.reduce(into: [String: Money]()) { acc, x in acc[k, default: .zero] += … }`: the
             // accumulator has the initial value's type
