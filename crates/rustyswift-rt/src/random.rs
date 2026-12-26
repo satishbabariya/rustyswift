@@ -32,6 +32,10 @@ impl SystemRandomNumberGenerator {
     pub fn init() -> Self {
         SystemRandomNumberGenerator
     }
+    /// Swift `SystemRandomNumberGenerator()` (the lowering of a standard type's `T()`).
+    pub fn new() -> Self {
+        SystemRandomNumberGenerator
+    }
 }
 
 thread_local! {

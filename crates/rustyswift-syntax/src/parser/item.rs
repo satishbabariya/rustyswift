@@ -447,7 +447,17 @@ impl<'a> Parser<'a> {
                 if ctx != DeclCtx::Local {
                     self.error(tok.span, "declaration is only valid at file scope");
                 }
-                let e = self.parse_extension();
+                let mut e = self.parse_extension();
+                // `public extension X { func f() }`: a member without its own access level has
+                // the extension's (`private extension`: `fileprivate`, as in Swift)
+                if vis != Visibility::Default {
+                    let member_vis = if vis == Visibility::Private { Visibility::FilePrivate } else { vis };
+                    for m in &mut e.members {
+                        if m.vis == Visibility::Default {
+                            m.vis = member_vis;
+                        }
+                    }
+                }
                 let mut mods = mods;
                 mods.unchecked_sendable = self.unchecked.take();
                 vec![item(self, ItemKind::Extension(e), attrs, mods)]
