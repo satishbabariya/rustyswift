@@ -756,6 +756,11 @@ impl Index {
                         _ => {}
                     }
                 }
+                // (an undeclared primary associated type is an error: `protocol.rs` reports it)
+                if p.inherits.is_empty() {
+                    let declared = info.assoc_types.clone();
+                    info.primary.retain(|n| declared.contains(n));
+                }
                 self.protocols.insert(name.clone(), info);
                 for m in &p.members {
                     self.item(m, Some(&name));

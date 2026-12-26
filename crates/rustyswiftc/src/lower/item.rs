@@ -81,6 +81,24 @@ impl<'a> Lcx<'a> {
                 ext_by_type.entry(n).or_default().push(it);
             }
         }
+        // requirements without a default (`proto_plain_reqs`)
+        for it in &items {
+            if let ItemKind::Protocol(p) = &it.kind {
+                let defaults: HashSet<String> = ext_by_type
+                    .get(&p.name.name)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| match &x.kind {
+                        ItemKind::Extension(x) if x.where_clause.is_empty() => Some(x.members.iter().filter_map(member_key).collect::<Vec<_>>()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect();
+                let reqs: Vec<Item> = p.members.iter().filter(|m| member_key(m).is_some_and(|k| !defaults.contains(&k))).cloned().collect();
+                self.proto_plain_reqs.insert(p.name.name.clone(), reqs);
+            }
+        }
+        self.builtin_witness_aliases(&items);
         // members of a refined protocol's extension that shadow a parent protocol's member (#121)
         for it in &items {
             if let ItemKind::Protocol(p) = &it.kind {
@@ -3093,6 +3111,13 @@ impl<'a> Lcx<'a> {
             self.requirement(req, &mut preds);
         }
         let generics = self.rb.generics(ThinVec::new(), preds, sp);
+        // `protocol P<Item>` names a declared associated type
+        for a in &p.primary {
+            let declared = self.ix.owners_for(&p.name.name).iter().any(|o| self.ix.protocols.get(o).is_some_and(|pi| pi.assoc_types.contains(&a.name)));
+            if !declared {
+                self.err(a.span, format!("an associated type named '{}' must be declared in the protocol '{}' or a protocol it inherits", a.name, p.name.name));
+            }
+        }
         // default implementations from protocol extensions, keyed by member key
         let mut defaults: HashMap<String, &Item> = HashMap::default();
         let mut extra: Vec<(&Item, &Vec<_>)> = vec![];
@@ -3448,6 +3473,17 @@ impl<'a> Lcx<'a> {
             );
             self.member_into(m, &mut lowered, FnKind::TraitItem, false);
             self.assoc_bounds = saved_assoc;
+            // (`func allEqual(to other: Self)`: a `Self` by value needs `Self: Sized`)
+            for a in lowered.iter_mut() {
+                if let r::AssocItemKind::Fn(f) = &mut a.kind
+                    && f.sig.decl.has_self()
+                    && f.sig.decl.inputs.iter().skip(1).any(|p| matches!(&p.ty.kind, r::TyKind::Path(None, path) if path.segments.len() == 1 && path.segments[0].ident.name.as_str() == "Self"))
+                {
+                    let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], f.sig.span), false);
+                    f.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", f.sig.span), thin_vec![sized], f.sig.span));
+                    f.generics.where_clause.has_where_token = true;
+                }
+            }
             if !wc.is_empty() {
                 let mut preds = ThinVec::new();
                 for req in wc.iter() {
@@ -3997,6 +4033,8 @@ impl<'a> Lcx<'a> {
         // the standard library's (`stdlib/`) `extension Array` extends `[Element]`, one autoderef
         // step past `Vec`: a program's own member of the same name, on `Vec`, is found first and
         // shadows it, as in Swift; mutable slices (`a[lo..<hi]`) get the members too
+        // (a program protocol's conformance is `Vec`'s: a `Vec` is what generic code passes)
+        let conformer_ty = self_ty.clone();
         let self_ty = if !self.with_core && head == "Array" && !seq_ext && !subst.contains_key("Element") {
             self.rb.ty_slice(self.rb.ty_name("Element", sp), sp)
         } else {
@@ -4099,10 +4137,15 @@ impl<'a> Lcx<'a> {
                         ));
                     }
                 }
+                // (`extension Array: Container {}`: the requirements Array's own members meet)
+                let conf_ty = if coll_ext.is_none() && num_ext.is_none() && !seq_ext { conformer_ty.clone() } else { self_ty.clone() };
+                let (fwd, module) = self.builtin_forwarders(&cname, &type_head_name(&x.ty).unwrap_or_default(), x, &pinfo, &impl_generics, &conf_ty, sp);
+                assoc.extend(fwd);
+                out.extend(module);
                 let csp = self.sp(c.span);
                 let TypeKind::Path(segs) = &c.kind else { continue };
                 let path = self.type_path(segs, csp);
-                out.push(self.rb.impl_(impl_generics.clone(), Some(path), self_ty.clone(), assoc, sp));
+                out.push(self.rb.impl_(impl_generics.clone(), Some(path), conf_ty, assoc, sp));
             } else if (KNOWN_PROTOCOLS.contains(&cname.as_str()) || builtin_protocol(&cname).is_some()) && !self.ix.protocols.contains_key(&cname) {
                 self.err(c.span, format!("cannot add a conformance to `{cname}` to `{}`, a type from another module; wrap it in a struct", type_head_name(&x.ty).unwrap_or_default()));
             }
@@ -4466,6 +4509,224 @@ pub(super) fn throwing_forwarder(m: &Item, f: &FuncDecl, throws_ty: Option<Type>
     effects.throws = Some(throws_ty.map(Box::new));
     let g = FuncDecl { name: f.name.clone(), generics: f.generics.clone(), params, effects, ret: f.ret.clone(), body: Some(Block { stmts: vec![stmt], span: sp }) };
     Item { attrs: vec![], vis: m.vis, mods: m.mods.clone(), kind: ItemKind::Func(g), span: sp }
+}
+
+/// The standard types whose own members can meet a program protocol's requirements in an
+/// extension that adds the conformance (`extension Array: Container {}`), with the type their
+/// elements have (what an associated type such as `Item` is then).
+fn builtin_conformer_element(head: &str) -> Option<Option<&'static str>> {
+    Some(match head {
+        "Array" | "Set" => Some("Element"),
+        "String" => Some("Character"),
+        "Range" | "ClosedRange" => Some("Bound"),
+        "Optional" => Some("Wrapped"),
+        "Dictionary" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Double" | "Float" | "Bool" | "Character" => None,
+        _ => return None,
+    })
+}
+
+/// A requirement of `m` that a standard type's own member of the same name can meet: an
+/// instance method without a body, or a read-only property, as a function declaration
+/// (`var count: Int { get }` → `func count() -> Int`).
+fn forwardable_requirement(m: &Item, pinfo: &crate::index::ProtocolInfo) -> Option<FuncDecl> {
+    if m.mods.is_static {
+        return None;
+    }
+    match &m.kind {
+        ItemKind::Func(f) if f.body.is_none() && !is_operator_name(&f.name.name) => Some(f.clone()),
+        ItemKind::Var(v) if v.getter.is_none() && v.setter.is_none() => {
+            let (PatternKind::Ident(id), Some(ty)) = (&v.pattern.kind, &v.ty) else { return None };
+            if pinfo.settable.contains(&id.name) {
+                return None;
+            }
+            Some(FuncDecl { name: id.clone(), generics: Generics::default(), params: vec![], effects: Effects::default(), ret: Some(ty.clone()), body: None })
+        }
+        _ => None,
+    }
+}
+
+/// `ty` with each associated type `assoc` names replaced by `elem` (`Item` → `Element`).
+fn subst_assoc(ty: &Type, assoc: &HashSet<String>, elem: &Type) -> Type {
+    let mut t = ty.clone();
+    fn go(t: &mut Type, assoc: &HashSet<String>, elem: &Type) {
+        match &mut t.kind {
+            TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() && assoc.contains(&segs[0].name.name) => *t = elem.clone(),
+            TypeKind::Path(segs) if segs.len() == 2 && segs[0].name.name == "Self" && assoc.contains(&segs[1].name.name) => *t = elem.clone(),
+            TypeKind::Path(segs) => segs.iter_mut().for_each(|s| s.generic_args.iter_mut().for_each(|a| go(a, assoc, elem))),
+            TypeKind::Array(e) | TypeKind::Optional(e) => go(e, assoc, elem),
+            TypeKind::Dictionary(k, v) => {
+                go(k, assoc, elem);
+                go(v, assoc, elem);
+            }
+            TypeKind::Tuple(ts, _) => ts.iter_mut().for_each(|x| go(x, assoc, elem)),
+            TypeKind::Function { params, ret, .. } => {
+                params.iter_mut().for_each(|x| go(x, assoc, elem));
+                go(ret, assoc, elem);
+            }
+            _ => {}
+        }
+    }
+    go(&mut t, assoc, elem);
+    t
+}
+
+impl Lcx<'_> {
+    /// For each `extension Array: Container {}` (a standard type, a program protocol): the
+    /// names call sites use for the members of the standard type that meet a requirement
+    /// (`builtin_witness_alias`), since the protocol's method is then as good a candidate as the
+    /// runtime's and Rust calls the method ambiguous.
+    fn builtin_witness_aliases(&mut self, items: &[&Item]) {
+        for it in items {
+            let ItemKind::Extension(x) = &it.kind else { continue };
+            let Some(head) = type_head_name(&x.ty) else { continue };
+            if self.ix.is_local_type(&head) || builtin_conformer_element(&head).is_none() {
+                continue;
+            }
+            let given: HashSet<String> = x.members.iter().filter_map(member_key).collect();
+            for c in &x.inherits {
+                let Some(p) = type_head_name(c) else { continue };
+                let Some(pinfo) = self.ix.protocols.get(&p) else { continue };
+                for m in self.proto_plain_reqs.get(&p).into_iter().flatten() {
+                    let Some(f) = forwardable_requirement(m, pinfo) else { continue };
+                    let key = mangle(&f.name.name, &param_labels(&f.params));
+                    if given.contains(&key) {
+                        continue;
+                    }
+                    let name = super::expr::rename_method(&key).to_string();
+                    let alias = format!("__tsb_{p}_{name}");
+                    self.builtin_witness_alias.entry((head.clone(), name)).or_insert(alias);
+                }
+            }
+        }
+    }
+
+    /// The requirements of `proto` that a standard type's own members meet in its conformance
+    /// `x` (`extension Array: Container {}`): witnesses that forward to them, and the
+    /// associated types (the type's element). The forwarding calls are made in a module that
+    /// does not see the protocol (`mod __tsb_Container_Array`, where the struct `Container`
+    /// shadows it), so they reach the runtime's members; that module's trait `H` gives call
+    /// sites unambiguous names for them (`builtin_witness_alias`).
+    #[allow(clippy::too_many_arguments)]
+    fn builtin_forwarders(
+        &mut self,
+        proto: &str,
+        head: &str,
+        x: &ExtensionDecl,
+        pinfo: &crate::index::ProtocolInfo,
+        impl_generics: &r::Generics,
+        self_ty: &r::Ty,
+        sp: rustc_span::Span,
+    ) -> (ThinVec<Box<r::AssocItem>>, Vec<Box<r::Item>>) {
+        let mut assoc = ThinVec::new();
+        if self.ix.is_local_type(head) {
+            return (assoc, vec![]);
+        }
+        let Some(elem) = builtin_conformer_element(head) else { return (assoc, vec![]) };
+        let elem = elem.map(|n| Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.into(), span: x.ty.span }, generic_args: vec![] }]), span: x.ty.span });
+        let given: HashSet<String> = x.members.iter().filter_map(member_key).collect();
+        let aliased: HashSet<String> = x.members.iter().filter_map(|m| match &m.kind {
+            ItemKind::TypeAlias(t) => Some(t.name.name.clone()),
+            _ => None,
+        }).collect();
+        let reqs: Vec<(Item, FuncDecl)> = self
+            .proto_plain_reqs
+            .get(proto)
+            .into_iter()
+            .flatten()
+            .filter_map(|m| forwardable_requirement(m, pinfo).map(|f| (m.clone(), f)))
+            .filter(|(_, f)| !given.contains(&mangle(&f.name.name, &param_labels(&f.params))))
+            .collect();
+        // the associated types: the element type
+        let mut names: Vec<&String> = pinfo.assoc_types.iter().filter(|a| !aliased.contains(*a)).collect();
+        names.sort();
+        if let Some(e) = &elem {
+            for a in names {
+                let t = self.ty(e, TyPos::Other);
+                assoc.push(self.rb.assoc_type(self.rb.ident(a, sp), ThinVec::new(), Some(t), sp));
+            }
+        }
+        if reqs.is_empty() {
+            return (assoc, vec![]);
+        }
+        let modname = self.gensym(&format!("tsb_{proto}_{head}_"));
+        let mut h_sigs = ThinVec::new();
+        let mut h_impls = ThinVec::new();
+        for (m, mut f) in reqs {
+            if let Some(e) = &elem {
+                for p in &mut f.params {
+                    p.ty = subst_assoc(&p.ty, &pinfo.assoc_types, e);
+                }
+                f.ret = f.ret.as_ref().map(|r| subst_assoc(r, &pinfo.assoc_types, e));
+            }
+            let msp = self.sp(m.span);
+            f.body = Some(Block { stmts: vec![], span: m.span });
+            let Some(func) = self.func(&m, &f, FnKind::Method) else { continue };
+            let name = func.ident.name.to_string();
+            let alias = self.builtin_witness_alias.get(&(head.to_string(), name.clone())).cloned().unwrap_or_else(|| format!("__tsb_{proto}_{name}"));
+            let args: ThinVec<Box<r::Expr>> = func
+                .sig
+                .decl
+                .inputs
+                .iter()
+                .filter(|p| !p.is_self())
+                .filter_map(|p| match &p.pat.kind {
+                    r::PatKind::Ident(_, id, _) => Some(self.rb.expr_ident(id.as_str(), msp)),
+                    _ => None,
+                })
+                .collect();
+            let self_e = self.rb.expr_ident("self", msp);
+            // `fn __tsb_Container_ts_append(&mut self, item: Element) { self.ts_append(item) }`
+            let mut hf = (*func).clone();
+            hf.ident = self.rb.ident(&alias, msp);
+            let call = self.rb.method(self_e.clone(), &name, msp, args.clone(), msp);
+            hf.body = Some(self.rb.block(thin_vec![self.rb.tail(call)], msp));
+            let mut hs = hf.clone();
+            hs.body = None;
+            strip_param_mut(&mut hs.sig.decl.inputs);
+            // the witness: `fn ts_append(&mut self, item: Element) { __tsb_…::H::__tsb_…(self, item) }`
+            let mut w = (*func).clone();
+            let mut wargs = thin_vec![self_e];
+            wargs.extend(args);
+            let callee = self.rb.expr_path(self.rb.path(&[&modname, "H", &alias], msp));
+            w.body = Some(self.rb.block(thin_vec![self.rb.tail(self.rb.call(callee, wargs, msp))], msp));
+            assoc.push(self.rb.assoc(r::AssocItemKind::Fn(Box::new(w)), false, msp));
+            h_sigs.push(self.rb.assoc(r::AssocItemKind::Fn(Box::new(hs)), false, msp));
+            h_impls.push(self.rb.assoc(r::AssocItemKind::Fn(Box::new(hf)), false, msp));
+        }
+        if h_sigs.is_empty() {
+            return (assoc, vec![]);
+        }
+        // `pub trait H<Element>` / `impl<Element: …> H<Element> for Vec<Element>`
+        let tparams: ThinVec<r::GenericParam> = impl_generics
+            .params
+            .iter()
+            .filter(|g| matches!(g.kind, r::GenericParamKind::Type { .. }))
+            .map(|g| self.rb.generic_param(g.ident, ThinVec::new()))
+            .collect();
+        let targs: Vec<String> = tparams.iter().map(|g| g.ident.as_str().to_string()).collect();
+        let h_trait = self.rb.trait_(self.rb.ident("H", sp), self.rb.generics(tparams, ThinVec::new(), sp), ThinVec::new(), h_sigs, true, sp);
+        let mut hpath = self.rb.path(&["H"], sp);
+        if !targs.is_empty() {
+            let tys: ThinVec<Box<r::Ty>> = targs.iter().map(|n| self.rb.ty_name(n, sp)).collect();
+            hpath.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+                span: sp,
+                args: tys.into_iter().map(|t| r::AngleBracketedArg::Arg(r::GenericArg::Type(t))).collect(),
+            })));
+        }
+        let h_impl = self.rb.impl_(impl_generics.clone(), Some(hpath), Box::new(self_ty.clone()), h_impls, sp);
+        let mut body: ThinVec<Box<r::Item>> = thin_vec![self.rb.use_glob(&["rustyswift_rt", "prelude"], sp)];
+        let mut sup = crate::tokens::parse_items(&self.sess.psess, &format!("#[allow(unused_imports)] use super::*; #[allow(dead_code)] struct {proto};"), sp);
+        body.extend(sup.drain(..));
+        body.push(h_trait);
+        body.push(h_impl);
+        let spans = r::ModSpans { inner_span: sp, inject_use_span: sp };
+        let mut module = self.rb.item(r::ItemKind::Mod(r::Safety::Default, self.rb.ident(&modname, sp), r::ModKind::Loaded(body, r::Inline::Yes, spans)), r::AttrVec::new(), false, sp);
+        module.attrs.extend(crate::tokens::parse_items(&self.sess.psess, "#[allow(non_snake_case, non_camel_case_types, unused_imports)] struct __X;", sp).into_iter().flat_map(|i| i.attrs.clone()));
+        let import = crate::tokens::parse_items(&self.sess.psess, &format!("#[allow(unused_imports)] use {modname}::H as _;"), sp);
+        let mut out = vec![module];
+        out.extend(import);
+        (assoc, out)
+    }
 }
 
 pub fn member_key(m: &Item) -> Option<String> {

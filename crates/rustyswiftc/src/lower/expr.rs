@@ -378,6 +378,27 @@ impl<'a> Lcx<'a> {
         super::text_ext_pick(self.ix, t, base, mangled)
     }
 
+    /// `arr.append(x)` when `extension Array: Container {}` forwards `append` to the runtime's:
+    /// the forwarder's name (`builtin_witness_alias`), which is not ambiguous.
+    pub(super) fn builtin_witness_name(&self, recv: &Expr, name: String) -> String {
+        if self.builtin_witness_alias.is_empty() {
+            return name;
+        }
+        let head = match &recv.kind {
+            ExprKind::Str(_) => Some("String".to_string()),
+            _ => self.type_of(recv).and_then(|t| match &self.norm_ty(&t).kind {
+                TypeKind::Array(_) => Some("Array".to_string()),
+                TypeKind::Dictionary(..) => Some("Dictionary".to_string()),
+                TypeKind::Optional(_) => Some("Optional".to_string()),
+                _ => crate::index::type_head_name(&self.norm_ty(&t)),
+            }),
+        };
+        match head.and_then(|h| self.builtin_witness_alias.get(&(h, name.clone()))) {
+            Some(a) => a.clone(),
+            None => name,
+        }
+    }
+
     pub fn foreign_ext_member(&self, mangled: &str) -> Option<String> {
         if !super::STD_METHOD_NAMES.contains(&mangled) {
             return None;
@@ -1730,15 +1751,19 @@ impl<'a> Lcx<'a> {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn dyn_member_assign(&mut self, e: &Expr, op: AssignOp, l2: Expr, rhs: &Expr, expected: Option<&Type>, unboxed: bool, sp: rustc_span::Span) -> PExpr {
-        // (`pick().volume += 1`: the receiver once, for the getter and the setter)
+        // (`pick().volume += 1`: the receiver once, for the getter and the setter; and
+        // `items[next()].level += 1`: its indices once)
         if op != AssignOp::Assign
             && let ExprKind::Subscript(b, args) = &l2.kind
-            && !is_place_like(b)
         {
             let mut st = ThinVec::new();
-            let bt = self.type_of(b);
-            let bv = self.expr(b);
-            let h = self.hoist_value(bv, bt, &mut st, b.span);
+            let h = if is_place_like(b) {
+                self.hoist_indices(b, &mut st)
+            } else {
+                let bt = self.type_of(b);
+                let bv = self.expr(b);
+                self.hoist_value(bv, bt, &mut st, b.span)
+            };
             let l3 = Expr { kind: ExprKind::Subscript(Box::new(h), args.clone()), span: l2.span };
             let a = Expr { kind: ExprKind::Assign(op, Box::new(l3), Box::new(rhs.clone())), span: e.span };
             let v = self.expr_kind(&a, expected, unboxed, sp);
@@ -1758,9 +1783,17 @@ impl<'a> Lcx<'a> {
             AssignOp::WrapSub => BinOp::WrapSub,
             _ => BinOp::WrapMul,
         };
+        // (the indices once, for the read and the write: `g[next()] &+= 5`)
+        let mut st = ThinVec::new();
+        let l = self.hoist_indices(l, &mut st);
         let v = Expr { kind: ExprKind::Binary(bop, Box::new(l.clone()), Box::new(rhs.clone())), span: e.span };
-        let a = Expr { kind: ExprKind::Assign(AssignOp::Assign, Box::new(l.clone()), Box::new(v)), span: e.span };
-        self.expr_kind(&a, expected, unboxed, sp)
+        let a = Expr { kind: ExprKind::Assign(AssignOp::Assign, Box::new(l), Box::new(v)), span: e.span };
+        let v = self.expr_kind(&a, expected, unboxed, sp);
+        if st.is_empty() {
+            return v;
+        }
+        st.push(self.rb.semi(v));
+        self.rb.block_expr(self.rb.block(st, sp), None)
     }
 
     #[inline(never)]
@@ -2094,10 +2127,12 @@ impl<'a> Lcx<'a> {
                 }
                 // `one() as Double` with `func one<T: Numeric>() -> T`: the coercion binds the
                 // generic result (Swift's `as` converts no numbers)
+                // (and `curry(+) as (Int) -> (Int) -> Int`: a function type binds the generics)
                 if let ExprKind::Call(c, _) = &inner.kind
                     && let ExprKind::Ident(id, _) = &c.kind
-                    && self.type_of(inner).is_none()
-                    && self.ix.funcs_by_base.get(&id.name).is_some_and(|fs| fs.iter().all(|f| f.ret.as_ref().is_some_and(|r| matches!(&r.kind, TypeKind::Path(segs) if segs.len() == 1 && f.generics.contains(&segs[0].name.name)))))
+                    && (matches!(ty.kind, TypeKind::Function { .. })
+                        || self.type_of(inner).is_none()
+                            && self.ix.funcs_by_base.get(&id.name).is_some_and(|fs| fs.iter().all(|f| f.ret.as_ref().is_some_and(|r| matches!(&r.kind, TypeKind::Path(segs) if segs.len() == 1 && f.generics.contains(&segs[0].name.name))))))
                 {
                     // `{ let __v: f64 = one(); __v }`
                     let v = self.expr_with(inner, Some(ty));
@@ -4701,7 +4736,13 @@ impl<'a> Lcx<'a> {
             TypeKind::Tuple(ts, ls) if ls.iter().any(Option::is_some) && (2..=6).contains(&ts.len()) => Some(ls.clone()),
             _ => None,
         };
+        let seq = |t: &Type| match &self.norm_cow(t).kind {
+            TypeKind::Array(el) => labeled(el),
+            _ => None,
+        };
         match &t.kind {
+            TypeKind::Array(el) if let Some(ls) = seq(el) => Some((ls, "LabeledSeqSeq")),
+            TypeKind::Dictionary(_, v) => seq(v).map(|ls| (ls, "LabeledMapSeq")),
             TypeKind::Array(el) => labeled(el).map(|ls| (ls, "LabeledSeq")),
             TypeKind::Optional(el) => labeled(el).map(|ls| (ls, "LabeledOpt")),
             _ => labeled(&t).map(|ls| (ls, "Labeled")),
@@ -5571,6 +5612,7 @@ impl<'a> Lcx<'a> {
             },
         };
         let mname = if text_compare { format!("ts_String_{mname}") } else { mname };
+        let mname = self.builtin_witness_name(base, mname);
         // a slot a protocol adopted lower in the hierarchy also requires (#378)
         let mname = match info.as_ref().and_then(|f| self.receiver_slot(base, &f.mangled)) {
             Some(a) => a,
@@ -11639,6 +11681,12 @@ impl<'a> Lcx<'a> {
             }
             // a closure's `$0` (`fs.map { apply($0, to: 1) }` over stored closures)
             ExprKind::Member(..) | ExprKind::Subscript(..) | ExprKind::Dollar(..) => true,
+            // a stored curried closure applied to plain arguments (`xs.map(add(10))` with
+            // `let add: (Int) -> (Int) -> Int`): its result is a shared closure value
+            ExprKind::Call(callee, args) => {
+                matches!(&callee.kind, ExprKind::Ident(id, g) if g.is_empty() && self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) && !self.ix.funcs_by_base.contains_key(&id.name))
+                    && args.iter().all(|a| matches!(a.value.kind, ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Ident(..)))
+            }
             _ => false,
         };
         let own = own.map(|t| self.norm_ty(&t).kind);

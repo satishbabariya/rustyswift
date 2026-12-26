@@ -35,8 +35,29 @@ fn stmt_throws(s: &Stmt) -> bool {
             (!catch_all && body_throws(body)) || catches.iter().any(|c| body_throws(&c.body))
         }
         StmtKind::Labeled(_, s) => stmt_throws(s),
-        _ => !super::class::walk_stmt(s, &mut |e| !matches!(e.kind, ExprKind::Try(TryKind::Plain, _))),
+        // (a `try` inside a closure, such as a child task's body, is that closure's)
+        _ => {
+            let mut found = false;
+            stmt_tries(s, &mut found);
+            found
+        }
     }
+}
+
+/// Is there a plain `try` in `s` outside nested closures?
+fn stmt_tries(s: &Stmt, found: &mut bool) {
+    // (the walk can't skip a subtree: tries inside a closure's span don't count)
+    let mut closures = vec![];
+    let mut tries = vec![];
+    super::class::walk_stmt(s, &mut |e| {
+        match &e.kind {
+            ExprKind::Try(TryKind::Plain, _) => tries.push(e.span),
+            ExprKind::Closure(_) => closures.push(e.span),
+            _ => {}
+        }
+        true
+    });
+    *found = tries.iter().any(|t| !closures.iter().any(|c| c.lo <= t.lo && t.hi <= c.hi));
 }
 
 /// Does a task body `return` a value somewhere (so it is not a `Void` body)?

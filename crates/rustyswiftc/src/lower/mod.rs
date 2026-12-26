@@ -547,6 +547,13 @@ pub struct Lcx<'a> {
     /// that ancestor protocol: (refining protocol, member). They go into the ancestor's impl
     /// for each type conforming to the refining protocol.
     pub shadow_exts: HashMap<String, Vec<(String, Item)>>,
+    /// each program protocol's requirements with no default in an extension of it: a standard
+    /// type's conformance (`extension Array: Container {}`) forwards them to its own members
+    pub proto_plain_reqs: HashMap<String, Vec<Item>>,
+    /// (standard type, Rust member name) → the name of its forwarder in the conformance module of
+    /// such a conformance, which call sites use (the protocol's method of the same name would be
+    /// ambiguous with the runtime's)
+    pub builtin_witness_alias: HashMap<(String, String), String>,
     /// `Debug` dump of the places outside the body where the pattern bindings being rebound may
     /// be read (`rebind_in`); `None`: unknown (#202)
     pub rebind_elsewhere: Option<String>,
@@ -843,6 +850,8 @@ impl<'a> Lcx<'a> {
             inlining_defaults: Vec::new(),
             out_of_line_defaults: None,
             shadow_exts: HashMap::default(),
+            proto_plain_reqs: HashMap::default(),
+            builtin_witness_alias: HashMap::default(),
             rebind_elsewhere: None,
             global_cells: HashMap::default(),
             main_file: None,
