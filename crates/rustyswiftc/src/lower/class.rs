@@ -441,7 +441,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// Is `name` a computed property of the class object `base` (its own or inherited)?
-    fn computed_class_prop(&self, base: &Expr, name: &str) -> bool {
+    pub(super) fn computed_class_prop(&self, base: &Expr, name: &str) -> bool {
         let Some(c) = self.class_of_expr(base) else { return false };
         std::iter::once(c.clone()).chain(self.ix.hierarchy.ancestors(&c)).any(|k| self.ix.computed_on.contains(&(k, name.to_string())))
     }
@@ -728,6 +728,9 @@ impl<'a> Lcx<'a> {
     /// before the access to the property begins.
     pub(super) fn hoist_indices(&mut self, e: &Expr, st: &mut ThinVec<r::Stmt>) -> Expr {
         match &e.kind {
+            // (an index after an optional link, `a?[f()]`, is evaluated only when the link has a
+            // value: left in place)
+            ExprKind::Subscript(b, _) if super::expr::chain_spine_has_optional(b) => e.clone(),
             ExprKind::Subscript(b, args) => {
                 let b2 = self.hoist_indices(b, st);
                 // `x[keyPath: \.a]`: the key path, made once (with `x`'s type as its root)
@@ -755,6 +758,8 @@ impl<'a> Lcx<'a> {
                 mk(ExprKind::Member(Box::new(self.hoist_indices(b, st)), n.clone()), e.span)
             }
             ExprKind::Paren(i) => mk(ExprKind::Paren(Box::new(self.hoist_indices(i, st))), e.span),
+            // `plugins[nextKey()]?.enabled`: the key, evaluated once for the get and the set
+            ExprKind::OptionalChain(i) => mk(ExprKind::OptionalChain(Box::new(self.hoist_indices(i, st))), e.span),
             _ => e.clone(),
         }
     }
@@ -2865,7 +2870,7 @@ pub(super) fn delegating_init(s: &Stmt) -> Option<(Expr, rustyswift_syntax::Span
     }
 }
 
-fn strip_parens(e: &Expr) -> &Expr {
+pub(super) fn strip_parens(e: &Expr) -> &Expr {
     match &e.kind {
         ExprKind::Paren(i) => strip_parens(i),
         _ => e,
