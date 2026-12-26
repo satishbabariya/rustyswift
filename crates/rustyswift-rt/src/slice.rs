@@ -444,3 +444,42 @@ macro_rules! slice_ops {
     )*};
 }
 slice_ops!(Vec, ArraySlice);
+
+/// `r[i]` of a `Range<Int>`: the index itself, which must lie in the range (Swift's
+/// `Range` is its own collection of indices).
+impl SubscriptGet<i64> for Range<i64> {
+    type Value = i64;
+    #[track_caller]
+    fn ts_get(&self, i: i64) -> i64 {
+        if !self.contains(&i) {
+            panic!("Fatal error: Index out of range");
+        }
+        i
+    }
+}
+impl SubscriptGet<&i64> for Range<i64> {
+    type Value = i64;
+    #[track_caller]
+    fn ts_get(&self, i: &i64) -> i64 {
+        self.ts_get(*i)
+    }
+}
+macro_rules! range_of_range {
+    ($($R:ty),*) => {$(
+        /// `r[a..<b]` of a `Range<Int>`: the subrange, which must lie within `r` (a range's
+        /// `SubSequence` is a range).
+        impl SubscriptGet<$R> for Range<i64> {
+            type Value = Range<i64>;
+            #[track_caller]
+            fn ts_get(&self, r: $R) -> Range<i64> {
+                let (lo, hi) = r.ts_ends();
+                let (lo, hi) = (lo.unwrap_or(self.start), hi.unwrap_or(self.end));
+                if lo > hi || lo < self.start || hi > self.end {
+                    panic!("Fatal error: Range out of bounds");
+                }
+                lo..hi
+            }
+        }
+    )*};
+}
+range_of_range!(Range<i64>, RangeInclusive<i64>, RangeFrom<i64>, RangeTo<i64>, RangeToInclusive<i64>, RangeFull);
