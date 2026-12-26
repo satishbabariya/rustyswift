@@ -378,6 +378,27 @@ impl<'a> Lcx<'a> {
         super::text_ext_pick(self.ix, t, base, mangled)
     }
 
+    /// `arr.append(x)` when `extension Array: Container {}` forwards `append` to the runtime's:
+    /// the forwarder's name (`builtin_witness_alias`), which is not ambiguous.
+    pub(super) fn builtin_witness_name(&self, recv: &Expr, name: String) -> String {
+        if self.builtin_witness_alias.is_empty() {
+            return name;
+        }
+        let head = match &recv.kind {
+            ExprKind::Str(_) => Some("String".to_string()),
+            _ => self.type_of(recv).and_then(|t| match &self.norm_ty(&t).kind {
+                TypeKind::Array(_) => Some("Array".to_string()),
+                TypeKind::Dictionary(..) => Some("Dictionary".to_string()),
+                TypeKind::Optional(_) => Some("Optional".to_string()),
+                _ => crate::index::type_head_name(&self.norm_ty(&t)),
+            }),
+        };
+        match head.and_then(|h| self.builtin_witness_alias.get(&(h, name.clone()))) {
+            Some(a) => a.clone(),
+            None => name,
+        }
+    }
+
     pub fn foreign_ext_member(&self, mangled: &str) -> Option<String> {
         if !super::STD_METHOD_NAMES.contains(&mangled) {
             return None;
@@ -4715,7 +4736,13 @@ impl<'a> Lcx<'a> {
             TypeKind::Tuple(ts, ls) if ls.iter().any(Option::is_some) && (2..=6).contains(&ts.len()) => Some(ls.clone()),
             _ => None,
         };
+        let seq = |t: &Type| match &self.norm_cow(t).kind {
+            TypeKind::Array(el) => labeled(el),
+            _ => None,
+        };
         match &t.kind {
+            TypeKind::Array(el) if let Some(ls) = seq(el) => Some((ls, "LabeledSeqSeq")),
+            TypeKind::Dictionary(_, v) => seq(v).map(|ls| (ls, "LabeledMapSeq")),
             TypeKind::Array(el) => labeled(el).map(|ls| (ls, "LabeledSeq")),
             TypeKind::Optional(el) => labeled(el).map(|ls| (ls, "LabeledOpt")),
             _ => labeled(&t).map(|ls| (ls, "Labeled")),
@@ -5585,6 +5612,7 @@ impl<'a> Lcx<'a> {
             },
         };
         let mname = if text_compare { format!("ts_String_{mname}") } else { mname };
+        let mname = self.builtin_witness_name(base, mname);
         // a slot a protocol adopted lower in the hierarchy also requires (#378)
         let mname = match info.as_ref().and_then(|f| self.receiver_slot(base, &f.mangled)) {
             Some(a) => a,

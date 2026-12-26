@@ -76,6 +76,47 @@ impl<T: Debug> LabeledDebug for &LabeledSeq<'_, T> {
     }
 }
 
+/// An array of arrays of labeled tuples: `[[(key: "a", value: 1)]]`.
+pub struct LabeledSeqSeq<'a, T>(pub &'a [&'a str], pub &'a [Vec<T>]);
+
+impl<T> LabeledSwift for LabeledSeqSeq<'_, T>
+where
+    for<'x> Labeled<'x, T>: LabeledSwift,
+{
+    fn ts_labeled(&self) -> String {
+        let items: Vec<String> = self.1.iter().map(|xs| LabeledSeq(self.0, xs).ts_labeled()).collect();
+        format!("[{}]", items.join(", "))
+    }
+}
+
+impl<T: Debug> LabeledDebug for &LabeledSeqSeq<'_, T> {
+    fn ts_labeled(&self) -> String {
+        format!("{:?}", self.1)
+    }
+}
+
+/// A dictionary whose values are arrays of labeled tuples: `["a": [(key: "x", value: 1)]]`.
+pub struct LabeledMapSeq<'a, K, T>(pub &'a [&'a str], pub &'a std::collections::HashMap<K, Vec<T>>);
+
+impl<K: SwiftDescription, T> LabeledSwift for LabeledMapSeq<'_, K, T>
+where
+    for<'x> Labeled<'x, T>: LabeledSwift,
+{
+    fn ts_labeled(&self) -> String {
+        if self.1.is_empty() {
+            return "[:]".into();
+        }
+        let items: Vec<String> = self.1.iter().map(|(k, xs)| format!("{}: {}", k.debugDescription(), LabeledSeq(self.0, xs).ts_labeled())).collect();
+        format!("[{}]", items.join(", "))
+    }
+}
+
+impl<K: Debug, T: Debug> LabeledDebug for &LabeledMapSeq<'_, K, T> {
+    fn ts_labeled(&self) -> String {
+        format!("{:?}", self.1)
+    }
+}
+
 /// An optional labeled tuple: `Optional((key: "a", value: 1))`, `nil`.
 pub struct LabeledOpt<'a, T>(pub &'a [&'a str], pub &'a Option<T>);
 
