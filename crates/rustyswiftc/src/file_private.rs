@@ -296,29 +296,56 @@ pub fn labeled_extension_subscripts(units: &mut [Unit], externals: &mut [Unit]) 
             }
         }
     }
-    let mut subs: HashMap<Vec<Option<String>>, String> = HashMap::default();
+    // (an extension of `Swift.Array` extends `Array`)
+    let foreign = |it: &Item| match &it.kind {
+        ItemKind::Extension(x) => match &x.ty.kind {
+            TypeKind::Path(segs) => match segs.as_slice() {
+                [t] => !own.contains(&t.name.name),
+                [m, _] => m.name.name == "Swift",
+                _ => false,
+            },
+            _ => true,
+        },
+        _ => false,
+    };
+    fn members_of(it: &mut Item) -> Option<&mut Vec<Item>> {
+        match &mut it.kind {
+            ItemKind::Extension(x) => Some(&mut x.members),
+            ItemKind::Struct(s) | ItemKind::Class(s) => Some(&mut s.members),
+            ItemKind::Enum(e) => Some(&mut e.members),
+            ItemKind::Protocol(p) => Some(&mut p.members),
+            _ => None,
+        }
+    }
+    let labels_of = |d: &SubscriptDecl| -> Vec<Option<String>> { d.params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect() };
+    let convertible = |d: &SubscriptDecl| labels_of(d).first().is_some_and(|l| l.is_some()) && d.setter.is_none() && d.getter.is_some();
+    // the labels some other subscript uses (a type's own, a settable one): without the
+    // receiver's type, a use with them stays a subscript, and so do the extensions' getters
     let mut other: HashSet<Vec<Option<String>>> = HashSet::default();
     for u in units.iter_mut().chain(externals.iter_mut()) {
         for it in &mut u.file.items {
-            let foreign = match &it.kind {
-                ItemKind::Extension(x) => match &x.ty.kind {
-                    TypeKind::Path(segs) => segs.len() == 1 && !own.contains(&segs[0].name.name),
-                    _ => true,
-                },
-                _ => false,
-            };
-            let members: &mut Vec<Item> = match &mut it.kind {
-                ItemKind::Extension(x) => &mut x.members,
-                ItemKind::Struct(s) | ItemKind::Class(s) => &mut s.members,
-                ItemKind::Enum(e) => &mut e.members,
-                ItemKind::Protocol(p) => &mut p.members,
-                _ => continue,
-            };
-            for m in members.iter_mut() {
+            let f = foreign(it);
+            let Some(ms) = members_of(it) else { continue };
+            for m in ms.iter() {
+                if let ItemKind::Subscript(d) = &m.kind
+                    && !(f && convertible(d))
+                {
+                    other.insert(labels_of(d));
+                }
+            }
+        }
+    }
+    let mut subs: HashMap<Vec<Option<String>>, String> = HashMap::default();
+    for u in units.iter_mut().chain(externals.iter_mut()) {
+        for it in &mut u.file.items {
+            if !foreign(it) {
+                continue;
+            }
+            let Some(ms) = members_of(it) else { continue };
+            for m in ms.iter_mut() {
                 let ItemKind::Subscript(d) = &m.kind else { continue };
-                let labels: Vec<Option<String>> = d.params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect();
-                if !foreign || labels.first().is_none_or(|l| l.is_none()) || d.setter.is_some() || d.getter.is_none() {
-                    other.insert(labels);
+                let labels = labels_of(d);
+                if !convertible(d) || other.contains(&labels) {
                     continue;
                 }
                 let name = format!("__subscript_{}", labels.iter().map(|l| l.as_deref().unwrap_or("_")).collect::<Vec<_>>().join("_"));
@@ -328,7 +355,6 @@ pub fn labeled_extension_subscripts(units: &mut [Unit], externals: &mut [Unit]) 
             }
         }
     }
-    subs.retain(|l, _| !other.contains(l));
     if subs.is_empty() {
         return;
     }

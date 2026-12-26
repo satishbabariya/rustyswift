@@ -548,11 +548,29 @@ impl Lcx<'_> {
         // a local closure that changes a variable, called again after the enclosing code used
         // that variable (`let inc = { n += 1 }; inc(); print(n); inc()`): Rust would hold `n`
         // borrowed by the closure all along, so the two share it in a box, as for an escaping one
+        // (the block's local closures and nested functions: a closure calling one is left alone,
+        // since sharing a box makes it a `move` closure, which would take the one it calls)
+        let local_fns: HashSet<&str> = stmts
+            .iter()
+            .filter_map(|s| match &s.kind {
+                StmtKind::Item(it) => match &it.kind {
+                    ItemKind::Func(f) => Some(f.name.name.as_str()),
+                    ItemKind::Var(v) if matches!(v.init.as_ref().map(|e| &e.kind), Some(ExprKind::Closure(_))) => super::globals::simple_binding(&v.pattern).map(|id| id.name.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
         for (j, s) in stmts.iter().enumerate() {
             let StmtKind::Item(it) = &s.kind else { continue };
             let ItemKind::Var(v) = &it.kind else { continue };
             let (Some(n), Some(Expr { kind: ExprKind::Closure(c), .. })) = (super::globals::simple_binding(&v.pattern), &v.init) else { continue };
             if c.key_path.is_some() || found.iter().any(|(_, b)| matches!(b, Escaping::Closure(f) if std::ptr::eq(*f, &**c))) {
+                continue;
+            }
+            let mut calls_local = false;
+            deep_block(&c.body, &mut |e| calls_local |= matches!(&e.kind, ExprKind::Ident(id, _) if local_fns.contains(id.name.as_str())));
+            if calls_local {
                 continue;
             }
             let interleaved = candidates.iter().filter(|(i, _)| *i < j).any(|(_, x)| {
