@@ -851,8 +851,9 @@ impl<'a> Lexer<'a> {
         }
 
         // `>>>` closing nested generic argument lists: one `>` token per character
-        // (the parser reports an error if they appear anywhere else).
-        if text.bytes().all(|b| b == b'>') && text.len() <= 256 {
+        // (the parser reports an error if they appear anywhere else). With whitespace before
+        // it (`f >>> g`, `infix operator >>>`) the run is a custom operator instead.
+        if text.bytes().all(|b| b == b'>') && text.len() <= 256 && (left_bound || text.len() < 3) {
             for i in lo..hi {
                 let mut tok = self.classify_quiet(Op::Gt, i, i + 1, at_line_start && i == lo);
                 if i > lo {

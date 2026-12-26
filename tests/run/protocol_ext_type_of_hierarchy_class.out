@@ -1,0 +1,10 @@
+Rect 6.0
+Square 4.0
+Circle 3.0
+Polygon 0.0
+6.0 ["Polygon", "Circle", "Square", "Rect"]
+Rect(4 sides, area 2.0)
+Square! Square(4 sides, area 9.0)
+[0.0, 1.0]
+square 3.0
+1 2

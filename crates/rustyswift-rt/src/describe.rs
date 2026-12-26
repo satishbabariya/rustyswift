@@ -1153,8 +1153,24 @@ impl SwiftDescription for ErasedMetatype {
 }
 
 /// `type(of: x)` for an `x` whose type is not known to be [`SwiftDescription`].
-pub fn ts_erased_type_of<T: ?Sized>(_: &T) -> ErasedMetatype {
-    ErasedMetatype(std::any::type_name::<T>())
+/// A class reference (`Rc<dyn Animal__Class>` in a protocol extension of a hierarchy class)
+/// names its dynamic class.
+pub fn ts_erased_type_of<T: ?Sized>(x: &T) -> ErasedMetatype {
+    ErasedMetatype(<T as ErasedTypeOf>::ts_erased_type_name(x))
+}
+
+trait ErasedTypeOf {
+    fn ts_erased_type_name(&self) -> &'static str;
+}
+impl<T: ?Sized> ErasedTypeOf for T {
+    default fn ts_erased_type_name(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+}
+impl<T: ?Sized + crate::class::ClassObject> ErasedTypeOf for T {
+    fn ts_erased_type_name(&self) -> &'static str {
+        self.ts_class_name()
+    }
 }
 
 /// `type(of: x)` of an `any P`: the metatype named by the value's own Rust type.
