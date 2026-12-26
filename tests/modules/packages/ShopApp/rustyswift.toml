@@ -1,0 +1,5 @@
+[package]
+name = "ShopApp"
+type = "bin"
+[dependencies]
+Shop = { path = "../Shop" }

@@ -1,0 +1,4 @@
+[main.Size.small, main.Size.medium, main.Size.large] true large
+12 [1c, 1d, 1h, 1s] 3s 6
+true 12 true
+true true [6.0, 0.0]

@@ -1,0 +1,6 @@
+3.25 5 apple@0.5
+left 1
+error outOfStock("apple") true
+error unknown("kiwi") false
+20%: 1.0 none: 0.5
+[10.0, 5.0] ["none", "50%"]

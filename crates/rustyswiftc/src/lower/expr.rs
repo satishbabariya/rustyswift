@@ -6869,7 +6869,7 @@ impl<'a> Lcx<'a> {
             // closures of `mapValues` / `compactMapValues`)
             Callee::Method(_, Some(t))
                 if let TypeKind::Dictionary(k, v) = self.norm_ty(t).kind
-                    && (ELEMENT_CLOSURE_METHODS.contains(&base) || matches!(base, "sorted" | "min" | "max"))
+                    && (ELEMENT_CLOSURE_METHODS.contains(&base) || matches!(base, "sorted" | "min" | "max" | "reduce"))
                     && !matches!(base, "mapValues" | "compactMapValues") =>
             {
                 Some(Type { kind: TypeKind::Tuple(vec![*k, *v], vec![Some("key".into()), Some("value".into())]), span: t.span })

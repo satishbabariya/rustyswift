@@ -54,6 +54,7 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         "IndexingIterator" => &["{{root}}", "rustyswift_rt", "IndexingIter"],
         "AnyIterator" => &["{{root}}", "rustyswift_rt", "AnyIterator"],
         "AnySequence" => &["{{root}}", "rustyswift_rt", "AnySequence"],
+        "SystemRandomNumberGenerator" => &["{{root}}", "rustyswift_rt", "SystemRandomNumberGenerator"],
         // the three classes of key path are one runtime type (`lower/key_path.rs`)
         "KeyPath" | "WritableKeyPath" | "ReferenceWritableKeyPath" => &["{{root}}", "rustyswift_rt", "KeyPath"],
         // the storage of a `lazy var` (`crate::lazy_props`)
