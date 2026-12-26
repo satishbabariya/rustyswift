@@ -440,6 +440,12 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// Is `name` a computed property of the class object `base` (its own or inherited)?
+    pub(super) fn computed_class_prop(&self, base: &Expr, name: &str) -> bool {
+        let Some(c) = self.class_of_expr(base) else { return false };
+        std::iter::once(c.clone()).chain(self.ix.hierarchy.ancestors(&c)).any(|k| self.ix.computed_on.contains(&(k, name.to_string())))
+    }
+
     fn subst_for(&self, name: &Ident) -> Option<String> {
         self.class_subst.iter().rev().find(|(s, _)| *s == name.span).map(|(_, n)| n.clone())
     }
@@ -456,6 +462,9 @@ impl<'a> Lcx<'a> {
                 }
                 match self.class_prop_of(&base, &name.name) {
                     Some((class, prop)) => Some(ClassRoot { base, name, class, prop }),
+                    // (a computed property of an object, `vm.box.value = 1`: its setter changes
+                    // the object, not the property holding the reference)
+                    None if self.class_of_expr(&base).is_some() && self.computed_class_prop(&base, &name.name) => None,
                     None => self.class_place_root(&base),
                 }
             }
@@ -719,6 +728,9 @@ impl<'a> Lcx<'a> {
     /// before the access to the property begins.
     pub(super) fn hoist_indices(&mut self, e: &Expr, st: &mut ThinVec<r::Stmt>) -> Expr {
         match &e.kind {
+            // (an index after an optional link, `a?[f()]`, is evaluated only when the link has a
+            // value: left in place)
+            ExprKind::Subscript(b, _) if super::expr::chain_spine_has_optional(b) => e.clone(),
             ExprKind::Subscript(b, args) => {
                 let b2 = self.hoist_indices(b, st);
                 // `x[keyPath: \.a]`: the key path, made once (with `x`'s type as its root)
@@ -746,6 +758,8 @@ impl<'a> Lcx<'a> {
                 mk(ExprKind::Member(Box::new(self.hoist_indices(b, st)), n.clone()), e.span)
             }
             ExprKind::Paren(i) => mk(ExprKind::Paren(Box::new(self.hoist_indices(i, st))), e.span),
+            // `plugins[nextKey()]?.enabled`: the key, evaluated once for the get and the set
+            ExprKind::OptionalChain(i) => mk(ExprKind::OptionalChain(Box::new(self.hoist_indices(i, st))), e.span),
             _ => e.clone(),
         }
     }
@@ -2335,6 +2349,21 @@ impl<'a> Lcx<'a> {
         out
     }
 
+    /// `Node` written bare inside the generic class `Node<K, V>` itself: `Node<K, V>`.
+    fn with_own_generic_args(&self, t: Type) -> Type {
+        if let TypeKind::Path(segs) = &t.kind
+            && let [seg] = segs.as_slice()
+            && seg.generic_args.is_empty()
+            && self.self_types.last().is_some_and(|c| *c == seg.name.name)
+            && let Some(info) = self.ix.classes.get(&seg.name.name)
+            && !info.generic_params.is_empty()
+        {
+            let args = info.generic_params.iter().map(|g| crate::index::named_type(g)).collect();
+            return Type { kind: TypeKind::Path(vec![PathSegment { name: seg.name.clone(), generic_args: args }]), span: t.span };
+        }
+        t
+    }
+
     /// The field type of a stored property.
     pub(super) fn prop_storage_ty(&mut self, p: &ClassProp) -> Box<r::Ty> {
         let psp = self.sp(p.span);
@@ -2357,12 +2386,13 @@ impl<'a> Lcx<'a> {
                     self.err(p.span, format!("'weak' variable should have optional type '{}?'", type_head_name(&t).unwrap_or_default()));
                     return self.rb.ty_infer(psp);
                 };
-                let inner = (**inner).clone();
+                let inner = self.with_own_generic_args((**inner).clone());
                 let target = self.class_target_ty(&inner, "weak", p.span);
                 let w = self.ref_wrapper_ty("WeakRef", target, &inner, psp);
                 field(self, w)
             }
             PropKind::UnownedLet | PropKind::UnownedVar => {
+                let t = self.with_own_generic_args(t);
                 let target = self.class_target_ty(&t, "unowned", p.span);
                 let u = self.ref_wrapper_ty("Unowned", target, &t, psp);
                 if p.kind == PropKind::UnownedVar { field(self, u) } else { u }
@@ -2840,7 +2870,7 @@ pub(super) fn delegating_init(s: &Stmt) -> Option<(Expr, rustyswift_syntax::Span
     }
 }
 
-fn strip_parens(e: &Expr) -> &Expr {
+pub(super) fn strip_parens(e: &Expr) -> &Expr {
     match &e.kind {
         ExprKind::Paren(i) => strip_parens(i),
         _ => e,

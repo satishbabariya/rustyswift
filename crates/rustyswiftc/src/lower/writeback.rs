@@ -217,7 +217,16 @@ impl Lcx<'_> {
     /// `p = __vN;` through the setter.
     pub(super) fn writeback_set(&mut self, p: &Expr, v: &Expr, st: &mut ThinVec<r::Stmt>) {
         let set = mk(ExprKind::Assign(AssignOp::Assign, Box::new(p.clone()), Box::new(v.clone())), p.span);
+        // (inside `plugins[n]?.enabled.toggle()`'s chain, the write back through `plugins[n]?`
+        // is an optional chain of its own: the enclosing chain's label is out of reach inside
+        // the property's `modify` closure)
+        let own_chain = !self.chain_labels.is_empty() && super::expr::chain_spine_has_optional(p);
+        let saved = own_chain.then(|| (std::mem::take(&mut self.chain_labels), std::mem::take(&mut self.chain_tops)));
         let s = self.expr(&set);
+        if let Some((labels, tops)) = saved {
+            self.chain_labels = labels;
+            self.chain_tops = tops;
+        }
         st.push(self.rb.semi(s));
     }
 

@@ -6221,7 +6221,9 @@ impl<'a> Lcx<'a> {
         // a property with a setter (#366): `{ let __h = x; let mut __v = w.m.clone();
         // add_assign(&mut __v, __h); w.m = __v }`, the target's indices and the right side first
         let mut st = ThinVec::new();
-        let stored = (kind == super::item::OpKind::Compound && self.class_place_root(operands[0]).is_some()).then(|| self.hoist_indices(operands[0], &mut st));
+        // (also a computed property of an object, `h.wallet.m += x`: its setter gets the result)
+        let computed_target = matches!(&super::class::strip_parens(operands[0]).kind, ExprKind::Member(b, n) if self.computed_class_prop(b, &n.name));
+        let stored = (kind == super::item::OpKind::Compound && (self.class_place_root(operands[0]).is_some() || computed_target)).then(|| self.hoist_indices(operands[0], &mut st));
         for (i, e) in operands.iter().enumerate() {
             let esp = self.sp(e.span);
             if i == 0 && kind == super::item::OpKind::Compound {
@@ -9584,9 +9586,12 @@ impl<'a> Lcx<'a> {
             // a call whose result is discarded where the closure returns `Void`
             // (`hub.start(onReading: { continuation.yield($0) })`)
             // (or where the closure's type comes from the standard library: `xs.forEach { continuation.yield($0) }`)
+            // (and an optional chain's `Void?`: `{ self?.log.append(x) }`, `{ handlers[k]?(v) }`,
+            // parenthesized or not)
+            let e = super::class::strip_parens(e);
             let discard = (ret_swift.as_ref().is_some_and(|t| is_void(Some(t))) || ret_swift.is_none() && void_ret)
-                && matches!(e.kind, ExprKind::Call(..))
-                && self.type_of(e).is_some_and(|t| !is_void(Some(&t)) && !matches!(t.kind, TypeKind::Infer));
+                && ((matches!(e.kind, ExprKind::Call(..)) && self.type_of(e).is_some_and(|t| !is_void(Some(&t)) && !matches!(t.kind, TypeKind::Infer)))
+                    || (matches!(e.kind, ExprKind::Call(..) | ExprKind::OptionalChain(_)) && chain_spine_has_optional(e)));
             let v = if discard { self.rb.block_expr(self.rb.block(thin_vec![self.rb.semi(v)], sp), None) } else { v };
             if closure_throws { self.ok(v) } else { v }
         } else {
