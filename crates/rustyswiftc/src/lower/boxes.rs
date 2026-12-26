@@ -575,15 +575,23 @@ impl Lcx<'_> {
             }
             let interleaved = candidates.iter().filter(|(i, _)| *i < j).any(|(_, x)| {
                 let x = x.name.as_str();
-                if !self.changes(|f| deep_block(&c.body, f), x) {
-                    return false;
-                }
                 let names_in = |s: &Stmt, y: &str| {
                     let mut hit = false;
                     deep_stmt(s, &mut |e| hit |= matches!(&e.kind, ExprKind::Ident(id, _) if id.name == y));
                     hit
                 };
-                stmts[j + 1..].iter().position(|s| names_in(s, x)).is_some_and(|k| stmts[j + 1 + k..].iter().any(|s| names_in(s, &n.name)))
+                if self.changes(|f| deep_block(&c.body, f), x) {
+                    return stmts[j + 1..].iter().position(|s| names_in(s, x)).is_some_and(|k| stmts[j + 1 + k..].iter().any(|s| names_in(s, &n.name)));
+                }
+                // (or one that reads it, called after the enclosing code changed it:
+                // `let f = { x * 2 }; x = 20; f()` sees 20)
+                let mut reads = false;
+                deep_block(&c.body, &mut |e| reads |= matches!(&e.kind, ExprKind::Ident(id, _) if id.name == x));
+                reads
+                    && stmts[j + 1..]
+                        .iter()
+                        .position(|s| self.changes(|f| deep_stmt(s, f), x))
+                        .is_some_and(|k| stmts[j + 1 + k..].iter().any(|s| names_in(s, &n.name)))
             });
             if interleaved {
                 found.push((j, Escaping::Closure(c)));

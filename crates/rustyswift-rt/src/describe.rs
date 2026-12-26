@@ -1277,6 +1277,18 @@ impl SwiftDescription for ClassMetatype {
     }
 }
 
+/// `type(of: animal) == Dog.self`: the dynamic class is exactly `Dog`.
+impl<T: crate::class::Class> PartialEq<Metatype<T>> for ClassMetatype {
+    fn eq(&self, _: &Metatype<T>) -> bool {
+        self.0 == T::NAME
+    }
+}
+impl<T: crate::class::Class> PartialEq<ClassMetatype> for Metatype<T> {
+    fn eq(&self, other: &ClassMetatype) -> bool {
+        other.0 == T::NAME
+    }
+}
+
 /// `type(of: obj)` with `obj` a class reference (`Rc<dyn Animal__Class>`, `Rc<Dog>`).
 pub fn ts_object_type_of<T: ?Sized + crate::class::ClassObject>(x: &T) -> ClassMetatype {
     ClassMetatype(x.ts_class_name())

@@ -1,0 +1,13 @@
+root
+  src
+    main.swift
+    util.swift
+  README
+root//src//util.swift root//src/ true
+[true, false]
+deinit root
+deinit src
+deinit main.swift
+deinit util.swift
+deinit README
+done

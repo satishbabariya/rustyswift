@@ -1991,7 +1991,13 @@ impl<'a> Lcx<'a> {
         let join_ty = if expected.is_none() { self.class_join_of(&[t, f]).map(|j| crate::index::named_type(&j)) } else { None };
         // `c ? Toggle.self : Button.self`: both upcast to the common superclass's metatype
         let join_ty = join_ty.or_else(|| if expected.is_none() { self.metatype_join(t, f) } else { None });
-        let expected = opt_ty.as_ref().or(char_ty.as_ref()).or(num_ty.as_ref()).or(join_ty.as_ref()).or(expected);
+        // `c ? node : kids.first` with no context: the whole is optional, the other branch wrapped
+        let mixed_opt = if expected.is_none() && opt_ty.is_none() {
+            self.type_of(e).filter(|t| matches!(t.kind, TypeKind::Optional(_)))
+        } else {
+            None
+        };
+        let expected = opt_ty.as_ref().or(char_ty.as_ref()).or(num_ty.as_ref()).or(join_ty.as_ref()).or(expected).or(mixed_opt.as_ref());
         let c = self.expr(c);
         let t = self.expr_with(t, expected);
         let f = self.expr_with(f, expected);
@@ -10863,7 +10869,7 @@ fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
         // `Task.sleep`, `Task.checkCancellation()`, a throwing task's `value`, a throwing `async let`
         ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(&b.kind, ExprKind::Ident(t, _) if t.name == "Task") && matches!(n.name.as_str(), "sleep" | "checkCancellation")) && !cx.ix.types.contains("Task") => true,
         ExprKind::Member(b, n) if n.name == "value" && cx.task_handle_throws(b) == Some(true) => true,
-        ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(n.name.as_str(), "next" | "waitForAll") && cx.group_handle_throws(b) == Some(true)) => true,
+        ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(n.name.as_str(), "next" | "waitForAll" | "reduce" | "contains" | "allSatisfy" | "first" | "min" | "max") && cx.group_handle_throws(b) == Some(true)) => true,
         ExprKind::Call(c, args)
             if matches!(&c.kind, ExprKind::Ident(id, _) if id.name == "withThrowingTaskGroup" && !cx.ix.funcs.contains_key("withThrowingTaskGroup"))
                 && !matches!(args.last().map(|a| &a.value.kind), Some(ExprKind::Closure(b)) if !super::task::body_throws(&b.body)) =>

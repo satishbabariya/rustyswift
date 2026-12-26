@@ -857,6 +857,15 @@ impl<T: 'static> TaskGroup<T> {
     pub async fn waitForAll(&self) {
         while self.inner.next().await.is_some() {}
     }
+    /// The remaining results in completion order, for the group's sequence algorithms
+    /// (`await group.reduce(into: []) { … }`)
+    pub async fn ts_collect(&self) -> Vec<T> {
+        let mut out = Vec::new();
+        while let Some(v) = self.inner.next().await {
+            out.push(v);
+        }
+        out
+    }
     /// `group.cancelAll()`: cancels the running children and every child added later.
     pub fn cancelAll(&self) {
         self.inner.cancel_all();
@@ -909,6 +918,15 @@ impl<T: 'static, E: 'static> ThrowingTaskGroup<T, E> {
             r?;
         }
         Ok(())
+    }
+    /// The remaining results in completion order, or the first error a child threw
+    /// (`try await group.reduce(into: []) { … }`)
+    pub async fn ts_collect(&self) -> Result<Vec<T>, E> {
+        let mut out = Vec::new();
+        while let Some(r) = self.inner.next().await {
+            out.push(r?);
+        }
+        Ok(out)
     }
     /// `group.cancelAll()`
     pub fn cancelAll(&self) {
