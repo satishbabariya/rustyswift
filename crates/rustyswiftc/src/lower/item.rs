@@ -4269,6 +4269,14 @@ impl Lcx<'_> {
                     if own.contains(&f.mangled) || !f.generics.is_empty() || !self.protocol_info(pname).is_some_and(|i| i.is_witness(&f.mangled)) || !keys.insert(f.mangled.clone()) {
                         continue;
                     }
+                    // `init()` when every stored property has a default (Swift's implicit
+                    // no-argument initializer): the defaults
+                    if f.labels.is_empty() && !f.failable && !f.throws && !f.is_async && info.fields.iter().all(|(n, _)| info.field_defaults.contains_key(n)) {
+                        let sp = sname.span;
+                        let init = InitDecl { failable: false, generics: Generics::default(), params: vec![], effects: Effects::default(), body: Some(Block { stmts: vec![], span: sp }), kw_span: sp, rust_base: None };
+                        out.push((ti, Item { attrs: vec![], vis: Visibility::Default, mods: Default::default(), kind: ItemKind::Init(init), span: sp }));
+                        continue;
+                    }
                     // the labels are the memberwise initializer's, the stored properties in
                     // order (Swift does not leave out a defaulted one here)
                     let mut params = vec![];

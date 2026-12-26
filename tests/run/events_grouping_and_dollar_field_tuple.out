@@ -1,0 +1,9 @@
+1 ["gym", "standup"]
+2 ["review"]
+3 ["run"]
+["health:2", "work:2", "code:1"]
+2 ["gym", "run"] 4 true
+found 2
+["standup", "review", "run"] standup
+1=1,2=1,3=1
+gym standup ["standup", "run"] 1 [["standup", "gym"], ["run"]]

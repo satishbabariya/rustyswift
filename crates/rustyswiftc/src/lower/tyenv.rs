@@ -2294,8 +2294,14 @@ impl<'a> Lcx<'a> {
                 return Some(Some(super::meta::metatype_of(&c)));
             }
             if let ExprKind::Member(base, name) = &callee.kind
-                && let Some((x, _)) = self.meta_base(base)
+                && let Some((x, recv)) = self.meta_base(base)
             {
+                // `t.init()` with `t: V.Type`, `V: Vehicle`: a `V`
+                if name.name == "init"
+                    && let super::meta::MetaRecv::Generic(v, _) = &recv
+                {
+                    return Some(Some(named_type(v)));
+                }
                 if name.name == "init" {
                     // (an `init?` makes an optional, #553)
                     let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
@@ -2306,7 +2312,8 @@ impl<'a> Lcx<'a> {
                 if let Some(y) = self.static_declarer(&x, &name.name)
                     && let Some(f) = self.method_on(&y, &name.name, args)
                 {
-                    return Some(self.ret_of(&f, Some(&named_type(&x))));
+                    let o = named_type(&x);
+                    return Some(self.ret_of(&f, Some(&o)).or_else(|| self.generic_method_ret(&f, &o, args)));
                 }
             }
         }
