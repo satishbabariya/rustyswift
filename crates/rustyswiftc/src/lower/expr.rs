@@ -5147,6 +5147,27 @@ impl<'a> Lcx<'a> {
     #[allow(unused_variables)]
     fn method_call(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
         let ExprKind::Member(base, name) = &callee.kind else { unreachable!() };
+        // `opt.map(-)`, `xs.map(-)`: the prefix `-` of a one-parameter function, `{ -$0 }`
+        if matches!(name.name.as_str(), "map" | "compactMap" | "flatMap" | "forEach")
+            && let [a] = args
+            && a.label.is_none()
+            && matches!(a.value.kind, ExprKind::OperatorRef(BinOp::Sub))
+        {
+            let span = a.value.span;
+            let body = Expr { kind: ExprKind::Unary(UnOp::Neg, Box::new(Expr { kind: ExprKind::Dollar(0, span), span })), span };
+            let c = Closure {
+                key_path: None,
+                global_actor: None,
+                sendable: false,
+                captures: vec![],
+                params: None,
+                effects: Effects::default(),
+                ret: None,
+                body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(body), span }], span },
+            };
+            let args = [Arg { value: Expr { kind: ExprKind::Closure(Box::new(c)), span }, ..a.clone() }];
+            return self.method_call(callee, &args, expected, sp);
+        }
         if let Some(v) = self.method_call_hooks(base, name, callee, args, expected, sp) {
             return v;
         }
@@ -7233,6 +7254,18 @@ impl<'a> Lcx<'a> {
                 && let TypeKind::Dictionary(_, v) = self.norm_ty(t).kind
             {
                 self.closure_param_hint = vec![Some(*v)];
+            }
+            // `r.mapError { $0 as! MyError }`: the closure takes the failure
+            if matches!(base, "mapError" | "flatMapError")
+                && self.closure_param_hint.is_empty()
+                && matches!(value.kind, ExprKind::Closure(_))
+                && let Callee::Method(_, Some(t)) = callee
+                && let TypeKind::Path(segs) = self.norm_ty(t).kind
+                && let [seg] = segs.as_slice()
+                && seg.name.name == "Result"
+                && let [_, err] = seg.generic_args.as_slice()
+            {
+                self.closure_param_hint = vec![Some(err.clone())];
             }
             // `names.reduce("", +)`: the combining function over the initial value's type
             if base == "reduce"
@@ -9851,6 +9884,21 @@ impl<'a> Lcx<'a> {
         if let Some(s2) = self.optional_subject_cases(s) {
             return self.switch(&s2, as_value, expected, label, sp);
         }
+        // `switch shapes[2] { case let c as Circle: … }`: the subject, evaluated once, is a
+        // local the cast chain can name
+        if let Some(s2) = self.cast_switch_subject(s) {
+            let (tmp, init, s2) = s2;
+            let ty = self.type_of(&s.subject);
+            let init = self.expr(&init);
+            let scope = self.scope_save();
+            self.bind_var(&tmp, ty);
+            self.fcx().locals.insert(tmp.clone());
+            let inner = self.switch(&s2, as_value, expected, label, sp);
+            self.scope_restore(scope);
+            let local = self.rb.local(self.rb.pat_ident(&tmp, false, sp), None, Some(init), None, sp);
+            let blk = self.rb.block(thin_vec![local, self.rb.tail(inner)], sp);
+            return self.rb.block_expr(blk, None);
+        }
         let label = label.or_else(|| self.pending_label.take());
         let rust_label = label.clone().unwrap_or_else(|| self.gensym("sw").trim_start_matches('_').to_string());
         // `case let b as Box:` / `case is Group:` on a class value: an `if let … as?` chain
@@ -10125,10 +10173,37 @@ impl Lcx<'_> {
         Some(out)
     }
 
+    /// A `switch` with type-cast cases over a subject that is not a plain name or member path:
+    /// the name of a local for it, the subject, and the `switch` over that local.
+    fn cast_switch_subject(&mut self, s: &SwitchExpr) -> Option<(String, Expr, SwitchExpr)> {
+        let cast = |p: &Pattern| match &p.kind {
+            PatternKind::Is(_) | PatternKind::Cast(..) => true,
+            PatternKind::Binding { inner, .. } => matches!(inner.kind, PatternKind::Cast(..)),
+            _ => false,
+        };
+        if !s.cases.iter().flat_map(|c| &c.items).any(|i| cast(&i.pattern)) {
+            return None;
+        }
+        let mut e = &s.subject;
+        loop {
+            match &e.kind {
+                ExprKind::Ident(..) | ExprKind::SelfValue => return None,
+                ExprKind::Member(b, _) | ExprKind::Paren(b) => e = b,
+                _ => break,
+            }
+        }
+        let tmp = self.gensym("subject");
+        let span = s.subject.span;
+        let mut s2 = s.clone();
+        s2.subject = Expr { kind: ExprKind::Ident(rustyswift_syntax::ast::Ident { name: tmp.clone(), span }, vec![]), span };
+        Some((tmp, s.subject.clone(), s2))
+    }
+
     /// A `switch` whose cases are type-cast patterns (`case let b as Box`, `case is Group`,
     /// `default`), as an `if let b = x as? Box {…} else if x is Group {…} else {…}` chain.
-    /// `None` when no case casts. A subject that is not a plain name or member path, or a cast
-    /// case mixed with other patterns, is an error here (`Some(Err(()))`).
+    /// `None` when no case casts. A cast case mixed with other patterns is an error here
+    /// (`Some(Err(()))`); a subject that is not a plain name or member path was made a local
+    /// first (`cast_switch_subject`).
     fn cast_switch_chain(&mut self, s: &SwitchExpr) -> Option<Result<IfExpr, ()>> {
         fn is_cast(p: &Pattern) -> bool {
             match &p.kind {
@@ -11170,6 +11245,15 @@ impl<'a> Lcx<'a> {
             {
                 Some((n.name.as_str(), Some(owner)))
             }
+            // (a requirement of a generic value: `body = h.handle` with `h: H`, `H: Handler`)
+            ExprKind::Member(b, _)
+                if names_value(b)
+                    && let Some(TypeKind::Function { params, .. }) = expected.map(|t| &t.kind)
+                    && !matches!(own.as_ref().map(|t| self.norm_ty(t).kind), Some(TypeKind::Function { .. }))
+                    && self.type_of(b).and_then(|t| crate::index::type_head_name(&self.norm_ty(&t))).is_some_and(|h| self.is_generic_name(&h)) =>
+            {
+                return Some(call_wrapper(e, params.len()));
+            }
             _ => None,
         };
         if let Some((m, recv_owner)) = method
@@ -11967,6 +12051,9 @@ fn foundation_string_method(name: &str, args: &[Arg]) -> Option<&'static str> {
         ("components", [Some("separatedBy")]) => "use `s.split(separator: \",\")` (Swift) or Rust's `s.split(\", \")`",
         ("replacingOccurrences", [Some("of"), Some("with")]) => "use Rust's `s.replace(old, new)`, or the standard library's `s.replacing(old, with: new)`",
         ("range", [Some("of")]) => "use the standard library's `s.firstRange(of: other)`",
+        ("compare", [None]) | ("localizedCompare", [None]) => "use `<`, `==` and `>` (strings are `Comparable`), or Rust's `s.cmp(&other)` for an `Ordering`",
+        ("caseInsensitiveCompare", [None]) | ("localizedCaseInsensitiveCompare", [None]) => "compare `s.lowercased()` with `other.lowercased()`",
+        ("localizedCaseInsensitiveContains", [None]) => "use `s.lowercased().contains(other.lowercased())`",
         ("padding", [Some("toLength"), Some("withPad"), Some("startingAt")]) => "use a Rust format spec: `String(s, format: \"<8\")`",
         _ => return None,
     })

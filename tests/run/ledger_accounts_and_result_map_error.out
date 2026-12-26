@@ -1,0 +1,9 @@
+short: need 80 have 50
+ledger error unknownAccount("zzz")
+true
+chk=250 sav=892 1142
+["open chk", "open sav", "chk->sav 50", "sav->chk 200"]
+double 510
+hex ff
+neg -255
+sav 892
