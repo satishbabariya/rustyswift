@@ -887,6 +887,10 @@ impl<'a> Lcx<'a> {
                         let args = if args.is_empty() { None } else { Some(args) };
                         let path = self.rb.path_from_segments(thin_vec::thin_vec![self.rb.segment(&format!("{name}__Class"), sp, args)], sp);
                         out.push(self.rb.trait_bound(path, false));
+                        // (and its metatype: `V.wheels`, `t.init()` with `t: V.Type`, `meta.rs`)
+                        if self.has_meta_of(name) {
+                            out.push(self.rb.trait_bound(self.rb.path(&[&format!("{name}__MetaOf")], sp), false));
+                        }
                     }
                 } else if self.is_class(name) && !self.is_generic_name(name) && !self.ix.protocols.contains_key(name) {
                     self.err(p.span, format!("a generic constraint to '{name}', a class without subclasses, is not supported in rustyswift; use the type '{name}' itself"));

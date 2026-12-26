@@ -1857,7 +1857,7 @@ impl Analyzer<'_> {
     fn path_root(&self, e: &Expr) -> Option<VarId> {
         match &e.kind {
             ExprKind::Ident(id, _) => self.r.uses.get(&id.span).copied(),
-            ExprKind::SelfValue => self.r.uses.get(&e.span).copied(),
+            ExprKind::SelfValue | ExprKind::Dollar(..) => self.r.uses.get(&e.span).copied(),
             ExprKind::Member(b, _) | ExprKind::Paren(b) => self.path_root(b),
             _ => None,
         }

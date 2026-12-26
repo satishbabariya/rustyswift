@@ -1024,6 +1024,14 @@ impl<'a> Lcx<'a> {
     /// upcast. A generic superclass's arguments are inferred, except in an `explicit` cast,
     /// which uses the written ones.
     pub fn hier_array_upcast(&mut self, e: &Expr, expected: &Type, explicit: bool, sp: rustc_span::Span) -> Option<PExpr> {
+        // `bikes + cars` into `[Vehicle]`: each operand upcast, then joined
+        if let ExprKind::Binary(BinOp::Add, l, r) = &e.kind
+            && (self.is_array_operand(l) || self.is_array_operand(r))
+            && let TypeKind::Array(target_el) = &self.norm_cow(expected).kind
+            && (self.class_of_type(target_el).is_some_and(|c| self.is_dispatch_class(&c)) || matches!(target_el.kind, TypeKind::Any(_)))
+        {
+            return Some(self.binary_op_add(BinOp::Add, l, r, Some(expected), sp));
+        }
         if let TypeKind::Array(target_el) = &self.norm_cow(expected).kind
             && let Some(TypeKind::Array(src_el)) = self.type_of(e).map(|t| self.norm_ty(&t).kind)
             && let (Some(target), Some(src)) = (self.class_of_type(target_el), self.class_of_type(&src_el))
@@ -1811,6 +1819,7 @@ impl<'a> Lcx<'a> {
         }
         if self.ix.hierarchy.meta.contains(&cname) {
             out.extend(self.meta_items(&cname, dispatch, public, all_members, &mut meta, nsp));
+            out.extend(self.meta_of_items(&cname, public, &meta, nsp));
         }
         if !inherent.is_empty() {
             out.push(self.rb.impl_(g, None, self_ty, inherent, sp));
@@ -2123,6 +2132,7 @@ impl<'a> Lcx<'a> {
                 out.extend(crate::tokens::parse_items(&self.sess.psess, &src, sp));
             }
             out.extend(self.meta_impls(x, &up, sp));
+            out.extend(self.meta_of_impls(x, &up, sp));
             out.extend(self.hier_class_impl(x, kind, &up, sp));
             out.extend(self.hier_protocol_impls(x, kind, &up, sp));
             if kind == ClassKind::Dispatch {

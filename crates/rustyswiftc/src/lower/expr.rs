@@ -1976,6 +1976,11 @@ impl<'a> Lcx<'a> {
                 if self.chosen_by_result(inner, ty) {
                     return self.expr_with(inner, Some(ty));
                 }
+                // `"1.2" as Version` of a program type that a literal expresses
+                // (`ExpressibleByStringLiteral`): the literal's value of that type, no conversion
+                if (is_literalish(inner) || matches!(inner.kind, ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::Char(_))) && matches!(self.recv_of(ty), Recv::Crate(_)) {
+                    return self.expr_with(inner, Some(ty));
+                }
                 // `5 as UInt8` types the literal; anything else is an explicit `as` conversion
                 let i = if is_literalish(inner) { self.expr_with(inner, Some(ty)) } else { self.expr(inner) };
                 let t = self.ty(ty, TyPos::Other);
@@ -3676,7 +3681,7 @@ impl<'a> Lcx<'a> {
             BinOp::NilCoalesce => self.binary_op_nil_coalesce_default(op, l, r_, expected, sp, op_sp),
             BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul | BinOp::MaskShl | BinOp::MaskShr => self.binary_op_wrap_add(op, l, r_, expected, sp),
             BinOp::RangeHalfOpen | BinOp::RangeClosed => self.binary_op_range_half_open(op, l, r_, expected, sp),
-            BinOp::Add if self.is_array_operand(l) || self.is_array_operand(r_) => self.binary_op_add(op, l, r_, sp),
+            BinOp::Add if self.is_array_operand(l) || self.is_array_operand(r_) => self.binary_op_add(op, l, r_, expected, sp),
             BinOp::Add if self.is_string_operand(l) || self.is_string_operand(r_) => self.binary_op_string_concat(op, l, r_, sp, op_sp),
             _ => self.binary_op_other(op, l, r_, expected, sp, op_sp),
         }
@@ -3787,14 +3792,17 @@ impl<'a> Lcx<'a> {
 
     #[inline(never)]
     #[allow(unused_variables)]
-    fn binary_op_add(&mut self, op: BinOp, l: &Expr, r_: &Expr, sp: rustc_span::Span) -> PExpr {
+    pub(super) fn binary_op_add(&mut self, op: BinOp, l: &Expr, r_: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
         let BinOp::Add = op else { unreachable!() };
         // Array concatenation: `::rustyswift_rt::ts_concat(a, b)`; a named operand is
-        // borrowed (and copied by the runtime), as Swift's `+` does not consume it
-        let el = [l, r_].iter().find_map(|e| match self.type_of(e).map(|t| self.norm_ty(&t).kind) {
+        // borrowed (and copied by the runtime), as Swift's `+` does not consume it.
+        // An expected array type (`let all: [Vehicle] = bikes + cars`) types both operands,
+        // which upcast their elements to it.
+        let expected_array = expected.filter(|t| matches!(self.norm_ty(t).kind, TypeKind::Array(_))).cloned();
+        let el = expected_array.or_else(|| [l, r_].iter().find_map(|e| match self.type_of(e).map(|t| self.norm_ty(&t).kind) {
             Some(TypeKind::Array(el)) => Some(Type { kind: TypeKind::Array(el), span: e.span }),
             _ => None,
-        });
+        }));
         let a = self.concat_operand(l, el.as_ref());
         let b = self.concat_operand(r_, el.as_ref());
         self.rb.call_global(&["rustyswift_rt", "ts_concat"], thin_vec![a, b], sp)
@@ -4155,7 +4163,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// An Array operand of `+`: an array literal, or a value known to be an Array.
-    fn is_array_operand(&self, e: &Expr) -> bool {
+    pub(super) fn is_array_operand(&self, e: &Expr) -> bool {
         // a known type decides (memoized, so a long `a + b + …` chain is not walked at every link)
         if let Some(t) = self.type_of(e) {
             return matches!(self.norm_cow(&t).kind, TypeKind::Array(_));
@@ -5076,6 +5084,16 @@ impl<'a> Lcx<'a> {
     #[allow(unused_variables)]
     fn call_kind_implicit_member(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>) -> Option<PExpr> {
         let ExprKind::ImplicitMember(name) = &callee.kind else { return None };
+        // `.init()` returning `Self` (a protocol extension's `static func make() -> Self`): `Self()`
+        if name.name == "init"
+            && expected.is_some_and(|t| {
+                matches!(t.kind, TypeKind::SelfType)
+                    || matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1 && self.ix.protocols.contains_key(&segs[0].name.name) && self.self_type_name().as_deref() == Some(segs[0].name.name.as_str()))
+            })
+        {
+            let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::SelfType, span: name.span }), args.to_vec()), span: callee.span };
+            return Some(self.expr_with(&call, expected));
+        }
         if name.name == "init"
             && let Some(t) = expected.map(|t| self.norm_ty(t))
             && let Some(ty_expr) = type_as_expr(match &t.kind {
@@ -8157,13 +8175,24 @@ impl<'a> Lcx<'a> {
             let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
             return if throws { self.apply_try_inner(c, sp) } else { c };
         }
+        // `V()` / `t.init()` with `V: Vehicle`: the bound class's `required` initializer
+        if let Some(c) = self.generic_meta_class(&tname)
+            && let Some(v) = self.meta_init_call(&c, &super::meta::MetaRecv::Generic(tname.clone(), c.clone()), args, callee_span, sp)
+        {
+            return v;
+        }
         // generic param / unknown / enum: conventional constructors; `C()` with
         // `C: RangeReplaceableCollection` is the protocol's empty collection
         let rrc = self.is_generic_name(&tname) && self.generic_protocols(&tname).iter().any(|p| p == "RangeReplaceableCollection");
-        // `T()` with `T: Counter` and `extension Counter { init() … }`: `T::init()`
+        // `T()` with `T: Counter` and `extension Counter { init() … }`: `T::init()`; `Self()` in
+        // an extension of a protocol requiring (or giving) `init()`
+        let self_protocols: Vec<String> = match t {
+            TypeRef::SelfType => self.self_type_name().filter(|p| self.ix.protocols.contains_key(p)).into_iter().collect(),
+            _ => vec![],
+        };
         if args.is_empty()
-            && self.is_generic_name(&tname)
-            && let Some(o) = self.generic_protocols(&tname).into_iter().flat_map(|p| self.ix.owners_for(&p)).find(|o| {
+            && (self.is_generic_name(&tname) || !self_protocols.is_empty())
+            && let Some(o) = self.generic_protocols(&tname).into_iter().chain(self_protocols).flat_map(|p| self.ix.owners_for(&p)).find(|o| {
                 self.ix.protocols.contains_key(o) && self.ix.inits.get(o).is_some_and(|fs| fs.iter().any(|f| f.params.is_empty() && f.generics.is_empty()))
             })
         {

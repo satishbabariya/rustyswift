@@ -1,0 +1,7 @@
+Bike#1 wheels=2 speed=10.0
+Bike#2 wheels=2 speed=10.0
+Car#3 wheels=4 speed=30.0
+2 4 3
+["Car#3"] [2, 2, 4]
+["bike", "bike", "v", "v"] [2, 0]
+bike

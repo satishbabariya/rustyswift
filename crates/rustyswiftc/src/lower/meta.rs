@@ -66,6 +66,9 @@ pub enum MetaRecv {
     Value(Expr),
     /// the class of an object of a class without subclasses: `{ let _ = &obj; &Leaf__Type }`
     Leaf(Expr, String),
+    /// a generic parameter constrained to a class (`V: Vehicle`, `t: V.Type`), and that class:
+    /// `V::__ts_meta_Vehicle()` (`C__MetaOf`)
+    Generic(String, String),
 }
 
 impl Lcx<'_> {
@@ -82,6 +85,90 @@ impl Lcx<'_> {
             && m.mods.is_static
             && (matches!(m.kind, ItemKind::Func(_)) || matches!(&m.kind, ItemKind::Var(v) if v.getter.is_some()))
             && super::item::member_key(m).is_some_and(|k| self.ix.hierarchy.meta_members.get(c).is_some_and(|v| v.iter().any(|(n, _)| *n == k)))
+    }
+
+    /// Does class `c` get a `C__MetaOf` trait, through which a generic parameter constrained to
+    /// it (`V: C`) reaches its metatype (`V.wheels`, `t.init()` with `t: V.Type`)? A class with
+    /// subclasses and a metatype, in a hierarchy of the crate's own classes without generics.
+    pub fn has_meta_of(&self, c: &str) -> bool {
+        self.is_meta_class(c)
+            && self.is_dispatch_class(c)
+            && !self.ix.hierarchy.generic_chain(c)
+            && std::iter::once(c.to_string()).chain(self.ix.hierarchy.ancestors(c)).all(|a| !self.ix.external.contains(&a))
+    }
+
+    /// The class a generic parameter `v` in scope is constrained to, when it has a `C__MetaOf`.
+    pub fn generic_meta_class(&self, v: &str) -> Option<String> {
+        if !self.is_generic_name(v) {
+            return None;
+        }
+        self.generic_protocols(v).into_iter().find(|c| self.has_meta_of(c))
+    }
+
+    /// `trait C__MetaOf: P__MetaOf { fn __ts_meta_C() -> &'static dyn C__Meta; fn
+    /// __ts_init_C_<key>(params…) -> Self; }`: a class reference type's metatype and its plain
+    /// `required` initializers, as static functions a generic parameter's bound provides.
+    pub fn meta_of_items(&self, c: &str, public: bool, meta: &MetaClass, sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
+        if !self.has_meta_of(c) {
+            return ThinVec::new();
+        }
+        let vis = if public { "pub " } else { "" };
+        let parent = match self.ix.hierarchy.superclass.get(c) {
+            Some(p) if self.has_meta_of(p) => format!(": {p}__MetaOf"),
+            _ => String::new(),
+        };
+        let src = format!("{vis}trait {c}__MetaOf{parent} {{ fn __ts_meta_{c}() -> &'static dyn {c}__Meta; }}");
+        let mut items: ThinVec<Box<r::Item>> = crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect();
+        if let Some(r::ItemKind::Trait(t)) = items.first_mut().map(|i| &mut i.kind) {
+            for (slot, key, shape) in &meta.inits {
+                if shape.failable || shape.throws || shape.is_async {
+                    continue;
+                }
+                let mut f = slot.clone();
+                let fsp = f.sig.span;
+                f.sig.decl.inputs.remove(0);
+                f.ident = self.rb.ident(&format!("__ts_init_{c}_{key}"), fsp);
+                f.sig.decl.output = r::FnRetTy::Ty(self.rb.ty_name("Self", fsp));
+                t.items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, fsp));
+            }
+        }
+        items
+    }
+
+    /// `impl D__MetaOf for <x's reference type>` for each class `D` of `x`'s chain (`up`: `x`
+    /// first) that has one (`meta_of_items`).
+    pub fn meta_of_impls(&mut self, x: &str, up: &[String], sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
+        let mut out = ThinVec::new();
+        let target = if self.is_dispatch_class(x) { format!("::std::rc::Rc<dyn {x}__Class>") } else { format!("::std::rc::Rc<{x}>") };
+        for d in up.iter().filter(|d| self.has_meta_of(d)) {
+            let Some(h) = self.hier_class(d) else { continue };
+            let inits = h.meta.inits.clone();
+            let mut items = ThinVec::new();
+            for (slot, key, shape) in inits {
+                if shape.failable || shape.throws || shape.is_async {
+                    continue;
+                }
+                let fsp = slot.sig.span;
+                let args: Vec<String> = forwarded_args(&self.rb, &slot, 1, fsp).iter().map(|a| rustc_ast_pretty::pprust::expr_to_string(a)).collect();
+                let mut f = slot.clone();
+                f.sig.decl.inputs.remove(0);
+                f.ident = self.rb.ident(&format!("__ts_init_{d}_{key}"), fsp);
+                f.sig.decl.output = r::FnRetTy::Ty(self.rb.ty_name("Self", fsp));
+                let src = format!("fn __t() {{ {x}::{key}({}) }}", args.join(", "));
+                f.body = match crate::tokens::parse_items(&self.sess.psess, &src, fsp).pop().map(|i| i.kind) {
+                    Some(r::ItemKind::Fn(g)) => g.body,
+                    _ => None,
+                };
+                items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, fsp));
+            }
+            let src = format!("impl {d}__MetaOf for {target} {{ fn __ts_meta_{d}() -> &'static dyn {d}__Meta {{ &{x}__Type }} }}");
+            let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() else { continue };
+            if let r::ItemKind::Impl(i) = &mut imp.kind {
+                i.items.extend(items);
+            }
+            out.push(imp);
+        }
+        out
     }
 
     /// The members `C__Meta` gives an object's dispatch trait: `fn __meta_C(&self) -> …;`.
@@ -409,9 +496,21 @@ impl Lcx<'_> {
             ExprKind::Ident(id, g) if g.is_empty() && !self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) && self.is_meta_class(&id.name) && self.ix.types.contains(&id.name) => {
                 Some((id.name.clone(), MetaRecv::Type(id.name.clone())))
             }
+            // `V.wheels` / `V()` with `V: Vehicle`
+            ExprKind::Ident(id, g) if g.is_empty() && let Some(c) = self.generic_meta_class(&id.name) => Some((c.clone(), MetaRecv::Generic(id.name.clone(), c))),
             ExprKind::SelfValue | ExprKind::Super => None,
             _ => {
-                let c = self.metatype_class(&self.type_of(base)?)?;
+                let t = self.type_of(base)?;
+                // `t.wheels` / `t.init()` with `t: V.Type`
+                if let TypeKind::Path(segs) = &self.norm_ty(&t).kind
+                    && let [v, last] = segs.as_slice()
+                    && last.name.name == "Type"
+                    && v.generic_args.is_empty()
+                    && let Some(c) = self.generic_meta_class(&v.name.name)
+                {
+                    return Some((c.clone(), MetaRecv::Generic(v.name.name.clone(), c)));
+                }
+                let c = self.metatype_class(&t)?;
                 Some((c, MetaRecv::Value(base.clone())))
             }
         }
@@ -458,6 +557,7 @@ impl Lcx<'_> {
                 let v = self.expr(e);
                 self.rb.field(v, "0", sp, sp)
             }
+            MetaRecv::Generic(v, c) => self.rb.call(self.rb.expr_path(self.rb.path(&[v, &format!("__ts_meta_{c}")], sp)), ThinVec::new(), sp),
             MetaRecv::Leaf(e, c) => {
                 let v = if super::expr::is_place_like(e) { self.place(e, false) } else { self.expr(e) };
                 let st = self.rb.local(self.rb.pat_wild(sp), None, Some(self.rb.addr_of(false, v, sp)), None, sp);
@@ -549,6 +649,17 @@ impl Lcx<'_> {
     /// `type(of: obj).init()`): the `required` initializer's slot.
     pub fn meta_init_call(&mut self, x: &str, recv: &MetaRecv, args: &[Arg], callee_span: rustyswift_syntax::Span, sp: rustc_span::Span) -> Option<PExpr> {
         let mut built = self.construct(&TypeRef::Named(x.to_string(), vec![]), args, callee_span, sp);
+        // `t.init(…)` with `t: V.Type`, `V: Vehicle`: `V::__ts_init_<D>_<key>(…)`, through the
+        // bound's `D__MetaOf` (`D`: the nearest class of the chain declaring the plain initializer)
+        if let MetaRecv::Generic(v, _) = recv {
+            let mut g = GenericInitCall { x, lcx: self, v, done: false };
+            r::mut_visit::MutVisitor::visit_expr(&mut g, &mut built);
+            if !g.done {
+                self.err(callee_span, format!("constructing an object through a generic parameter's metatype needs a 'required' initializer of '{x}' that is not failable, throwing or async"));
+                return Some(self.rb.err_expr(sp));
+            }
+            return Some(built);
+        }
         // the call of `x`'s initializer (`X::init(…)`), maybe inside the handling of an `init?`,
         // a `throws` or an `async` one: it becomes a call of the initializer's slot
         let recv = self.meta_recv_expr(recv, sp);
@@ -658,6 +769,40 @@ impl r::mut_visit::MutVisitor for InitCall<'_, '_> {
                     self.missing = Some(key);
                     self.recv = None;
                 }
+            }
+            return;
+        }
+        r::mut_visit::walk_expr(self, e);
+    }
+}
+
+/// Replaces the call of an initializer of class `x` (`X::init(…)`) with that of the plain
+/// `required` initializer a generic parameter `v`'s `D__MetaOf` bound gives (`meta_init_call`).
+struct GenericInitCall<'a, 'b> {
+    x: &'a str,
+    lcx: &'a Lcx<'b>,
+    v: &'a str,
+    done: bool,
+}
+
+impl r::mut_visit::MutVisitor for GenericInitCall<'_, '_> {
+    fn visit_expr(&mut self, e: &mut r::Expr) {
+        if !self.done
+            && let r::ExprKind::Call(f, _) = &mut e.kind
+            && let r::ExprKind::Path(None, p) = &f.kind
+            && let [owner, key] = p.segments.as_slice()
+            && owner.ident.name.as_str() == self.x
+        {
+            let key = key.ident.name.to_string();
+            let lcx = self.lcx;
+            let d = std::iter::once(self.x.to_string()).chain(lcx.ix.hierarchy.ancestors(self.x)).find(|d| {
+                lcx.has_meta_of(d)
+                    && lcx.ix.hierarchy.meta_inits.get(d).is_some_and(|ks| ks.contains(&key))
+                    && lcx.ix.inits.get(d).is_some_and(|fs| fs.iter().any(|f| f.mangled == key && !f.failable && !f.throws && !f.is_async && f.generics.is_empty()))
+            });
+            if let Some(d) = d {
+                *f = lcx.rb.expr_path(lcx.rb.path(&[self.v, &format!("__ts_init_{d}_{key}")], f.span));
+                self.done = true;
             }
             return;
         }
