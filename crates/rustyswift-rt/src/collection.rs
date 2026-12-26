@@ -694,12 +694,19 @@ where
     }
 }
 
-/// A slice of characters (a `SubSequence` of a String in an `extension Collection`) prints as
-/// the text it holds, like a Substring.
-impl<C: Collection<Element = crate::character::Character> + ?Sized> std::fmt::Debug for Slice<C> {
+/// A slice of a String (its `SubSequence` in an `extension Collection`) prints as the text it
+/// holds, like a Substring; a slice of a `[Character]` stays a list.
+impl std::fmt::Debug for Slice<String> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let s: String = self.elems.iter().map(|c| c.as_str()).collect();
         std::fmt::Debug::fmt(&s, f)
+    }
+}
+
+/// (`print(s.chunked(2)[0])` shows the text, as a Substring's description does)
+impl std::fmt::Display for Slice<String> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.elems.iter().try_for_each(|c| f.write_str(c.as_str()))
     }
 }
 

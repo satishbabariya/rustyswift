@@ -4004,11 +4004,20 @@ impl<'a> Lcx<'a> {
         let (lc, rc) = match expected {
             Some(t) if !user && is_arith(op) && [l, r_].iter().any(|e| self.type_of(e).is_none()) => match self.recv_of(t) {
                 Recv::Crate(o) => {
-                    let fs: Vec<(Type, Type)> =
-                        self.ix.methods_on(&o, binop_text(op)).iter().filter(|f| f.param_types.len() == 2).map(|f| (f.param_types[0].clone(), f.param_types[1].clone())).collect();
+                    // (in terms of the expected type's arguments: `V<Double>`'s `T` is `Double`;
+                    // a parameter of the type left unbound gives no hint)
+                    let map = self.owner_subst(&self.norm_ty(t), |_| true);
+                    let generics: Vec<String> = self.ix.structs.get(&o).map(|i| i.generic_params.iter().filter(|g| !map.contains_key(*g)).cloned().collect()).unwrap_or_default();
+                    let fs: Vec<(Type, Type)> = self
+                        .ix
+                        .methods_on(&o, binop_text(op))
+                        .iter()
+                        .filter(|f| f.param_types.len() == 2 && f.generics.is_empty())
+                        .map(|f| (super::tyenv::subst(&f.param_types[0], &map, None), super::tyenv::subst(&f.param_types[1], &map, None)))
+                        .collect();
                     match <[_; 1]>::try_from(fs) {
-                        Ok([(a, b)]) => (Some(a), Some(b)),
-                        Err(_) => (lc, rc),
+                        Ok([(a, b)]) if !crate::index::mentions_any(&a, &generics) && !crate::index::mentions_any(&b, &generics) => (Some(a), Some(b)),
+                        _ => (lc, rc),
                     }
                 }
                 _ => (lc, rc),
