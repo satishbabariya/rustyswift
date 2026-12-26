@@ -249,6 +249,38 @@ impl Lcx<'_> {
         {
             return Some(self.arg_fit(i, arg)?.min(PROMOTED));
         }
+        // a literal for the program's own `ExpressibleBy…Literal` type (`["k": [3]]` as a JSON value)
+        let literal_proto = match &arg.kind {
+            ExprKind::Int(_) => Some("ExpressibleByIntegerLiteral"),
+            ExprKind::Float(_) => Some("ExpressibleByFloatLiteral"),
+            ExprKind::Str(_) => Some("ExpressibleByStringLiteral"),
+            ExprKind::Bool(_) => Some("ExpressibleByBooleanLiteral"),
+            ExprKind::Nil => Some("ExpressibleByNilLiteral"),
+            ExprKind::Array(_) => Some("ExpressibleByArrayLiteral"),
+            ExprKind::Dictionary(_) => Some("ExpressibleByDictionaryLiteral"),
+            _ => None,
+        };
+        if let Some(proto) = literal_proto
+            && let TypeKind::Path(segs) = &p.kind
+            && let [seg] = segs.as_slice()
+            && self.ix.types.contains(&seg.name.name)
+            && self.ix.owners_for(&seg.name.name).iter().any(|o| o == proto || (proto == "ExpressibleByIntegerLiteral" && o == "ExpressibleByFloatLiteral"))
+        {
+            return Some(CONVERTS);
+        }
+        // a tuple literal fits element by element (`("k", [3])` for `(String, JSON)`)
+        if let ExprKind::Tuple(xs) = &arg.kind
+            && let TypeKind::Tuple(ts, _) = &p.kind
+            && xs.len() == ts.len()
+            && xs.iter().all(|x| x.label.is_none())
+            && xs.iter().any(|x| matches!(x.value.kind, ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::Nil | ExprKind::Array(_) | ExprKind::Dictionary(_)))
+        {
+            let mut fit = EXACT;
+            for (x, t) in xs.iter().zip(ts) {
+                fit = fit.min(self.arg_fit(t, &x.value)?);
+            }
+            return Some(fit);
+        }
         let numeric = self.numeric_of(&p);
         let is_set = |t: &Type| matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Set" && !self.ix.types.contains("Set"));
         match &arg.kind {
