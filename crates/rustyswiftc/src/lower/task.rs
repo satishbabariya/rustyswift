@@ -811,6 +811,8 @@ impl Lcx<'_> {
             self.err(id.span, format!("`{}` takes its body as a trailing closure", id.name));
             return self.rb.err_expr(sp);
         };
+        // (a throwing group whose body catches every error does not throw: `rethrows`)
+        let rethrows = throws && body_throws(&c.body);
         // the child result type, from `of: T.self`
         let elem = args.iter().find(|a| a.label.as_ref().is_some_and(|l| l.name == "of")).and_then(|a| match &a.value.kind {
             ExprKind::Member(b, n) if n.name == "self" => super::expr::type_of_type_expr(b),
@@ -862,6 +864,10 @@ impl Lcx<'_> {
         let f = if throws { "with_throwing_task_group" } else { "with_task_group" };
         let c = self.rb.call_global(&["rustyswift_rt", "task", f], thin_vec![body], sp);
         let c = self.awaited(c, true, sp);
+        if throws && !rethrows {
+            let msg = self.rb.str_lit("a task group body that catches its errors failed", sp);
+            return self.rb.method(c, "expect", sp, thin_vec![msg], sp);
+        }
         self.task_try(c, throws, sp)
     }
 

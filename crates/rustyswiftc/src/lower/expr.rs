@@ -305,6 +305,40 @@ impl<'a> Lcx<'a> {
         v
     }
 
+    /// `(m[i][j], m[j][i]) = (m[j][i], m[i][j])`: a tuple assignment with a target that is not a
+    /// plain name (a subscript, a property) assigns each element from a temporary:
+    /// `{ let (__t0, __t1) = rhs; m[i][j] = __t0; m[j][i] = __t1; }`.
+    fn tuple_assign_split(&mut self, l: &Expr, rhs: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Tuple(targets) = &l.kind else { return None };
+        if targets.iter().any(|t| t.label.is_some()) || targets.iter().all(|t| matches!(t.value.kind, ExprKind::Ident(..) | ExprKind::Discard)) {
+            return None;
+        }
+        let elem_tys: Vec<Option<Type>> = match self.type_of(rhs).map(|t| self.norm_ty(&t).kind) {
+            Some(TypeKind::Tuple(ts, _)) if ts.len() == targets.len() => ts.into_iter().map(Some).collect(),
+            _ => vec![None; targets.len()],
+        };
+        let init = self.expr(rhs);
+        let names: Vec<String> = targets.iter().map(|_| self.gensym("t")).collect();
+        let scope = self.scope_save();
+        let mut stmts = ThinVec::new();
+        let pats: ThinVec<_> = names.iter().map(|n| *self.rb.pat_ident(n, false, sp)).collect();
+        stmts.push(self.rb.local(self.rb.pat(r::PatKind::Tuple(pats), sp), None, Some(init), None, sp));
+        for ((t, n), ty) in targets.iter().zip(&names).zip(elem_tys) {
+            self.bind_var(n, ty);
+            self.fcx().locals.insert(n.clone());
+            if matches!(t.value.kind, ExprKind::Discard) {
+                continue;
+            }
+            let span = t.value.span;
+            let id = Expr { kind: ExprKind::Ident(rustyswift_syntax::ast::Ident { name: n.clone(), span }, vec![]), span };
+            let a = Expr { kind: ExprKind::Assign(AssignOp::Assign, Box::new(t.value.clone()), Box::new(id)), span };
+            let v = self.expr(&a);
+            stmts.push(self.rb.semi(v));
+        }
+        self.scope_restore(scope);
+        Some(self.rb.block_expr(self.rb.block(stmts, sp), None))
+    }
+
     /// Is `e` a stored property of a value-type `self` behind the method's receiver (`state`
     /// through implicit `self`, or `self.state`)?
     fn is_self_property(&self, e: &Expr) -> bool {
@@ -1091,6 +1125,7 @@ impl<'a> Lcx<'a> {
             ExprKind::Unary(..) if let Some(v) = self.expr_kind_unary(e, sp) => v,
             ExprKind::Unary(_, _) => self.unary_op(e, expected, sp),
             ExprKind::Binary(op, l, r_) => self.binary(*op, l, r_, expected, sp),
+            ExprKind::Assign(AssignOp::Assign, l, rhs) if let Some(v) = self.tuple_assign_split(l, rhs, sp) => v,
             ExprKind::Assign(_, l, _) if self.task_local_assign(l) => self.rb.err_expr(sp),
             ExprKind::Assign(AssignOp::Assign, l, rhs) if let Some(v) = self.stream_assign(l, rhs, sp) => v,
             ExprKind::Assign(op, l, rhs) if let Some(v) = self.generic_subscript_assign(*op, l, rhs, sp) => v,
@@ -2000,6 +2035,21 @@ impl<'a> Lcx<'a> {
                 // chooses the overload, and the call already has the type
                 if self.chosen_by_result(inner, ty) {
                     return self.expr_with(inner, Some(ty));
+                }
+                // `one() as Double` with `func one<T: Numeric>() -> T`: the coercion binds the
+                // generic result (Swift's `as` converts no numbers)
+                if let ExprKind::Call(c, _) = &inner.kind
+                    && let ExprKind::Ident(id, _) = &c.kind
+                    && self.type_of(inner).is_none()
+                    && self.ix.funcs_by_base.get(&id.name).is_some_and(|fs| fs.iter().all(|f| f.ret.as_ref().is_some_and(|r| matches!(&r.kind, TypeKind::Path(segs) if segs.len() == 1 && f.generics.contains(&segs[0].name.name)))))
+                {
+                    // `{ let __v: f64 = one(); __v }`
+                    let v = self.expr_with(inner, Some(ty));
+                    let t = self.ty(ty, TyPos::Other);
+                    let tmp = self.gensym("as");
+                    let local = self.rb.local(self.rb.pat_ident(&tmp, false, sp), Some(t), Some(v), None, sp);
+                    let b = self.rb.block(thin_vec![local, self.rb.tail(self.rb.expr_ident(&tmp, sp))], sp);
+                    return self.rb.block_expr(b, None);
                 }
                 // `"1.2" as Version` of a program type that a literal expresses
                 // (`ExpressibleByStringLiteral`): the literal's value of that type, no conversion
@@ -7175,8 +7225,13 @@ impl<'a> Lcx<'a> {
             // `xs.map(square)` with a stored function value: `xs.map { square($0) }`
             // a function-typed parameter passed to a standard-library method: `&mut f` (#129)
             // (not when it is stored: `handlers.append(h)` takes the closure value itself)
+            // (not a two-parameter function over tuple elements, `zip(a, b).map(f)`: that is
+            // `{ f($0, $1) }` below)
             if matches!(callee, Callee::Method(..))
                 && !ctx.as_ref().is_some_and(|t| matches!(self.norm_cow(t).kind, TypeKind::Function { .. }))
+                && !(ELEMENT_CLOSURE_METHODS.contains(&base)
+                    && matches!(a.value.kind, ExprKind::Ident(..))
+                    && matches!(self.type_of(&a.value).map(|t| t.kind), Some(TypeKind::Function { params, .. }) if params.len() >= 2))
                 && let Some(v) = self.lend_fn_param(&a.value, false, self.sp(a.value.span))
             {
                 out.push(v);
@@ -8396,7 +8451,14 @@ impl<'a> Lcx<'a> {
                     Some(ft) if generic && matches!(ft.kind, TypeKind::Optional(_)) => Some(self.generic_field_type(t, info, &ft, args)),
                     _ => None,
                 };
-                let v = self.expr_expect(&a.value, if generic { fn_ctx.as_ref() } else { fty.as_ref() });
+                // `V(x: .zero)` inside `V<T>` itself: the field's `T` is the one in scope
+                let own_param = generic
+                    && fn_ctx.is_none()
+                    && matches!(&a.value.kind, ExprKind::ImplicitMember(_) | ExprKind::Int(_) | ExprKind::Float(_))
+                    && self.self_types.last().is_some_and(|s| s == tname)
+                    && fty.as_ref().is_some_and(|t| matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1 && info.generic_params.contains(&segs[0].name.name) && self.is_generic_name(&segs[0].name.name)));
+                let ctx = if own_param { fty.as_ref() } else if generic { fn_ctx.as_ref() } else { fty.as_ref() };
+                let v = self.expr_expect(&a.value, ctx);
                 // a class's object stored in a field typed `S: Sequence` (`I: IteratorProtocol`) (#359)
                 if let Some(fty) = fty
                     && generic
@@ -8757,6 +8819,7 @@ impl<'a> Lcx<'a> {
                 (l, vec![e.clone()])
             }
             ExprKind::Bool(_) if has("booleanLiteral") => ("booleanLiteral", vec![e.clone()]),
+            ExprKind::Nil if has("nilLiteral") => ("nilLiteral", vec![Expr { kind: ExprKind::Tuple(vec![]), span: sp }]),
             ExprKind::Array(xs) if !xs.is_empty() && has("arrayLiteral") => ("arrayLiteral", xs.clone()),
             ExprKind::Dictionary(kvs) if !kvs.is_empty() && has("dictionaryLiteral") => (
                 "dictionaryLiteral",
@@ -10679,6 +10742,13 @@ fn surely_nonthrowing(e: &Expr, cx: &Lcx<'_>) -> bool {
     // a value of a type that is not known, or a `Result` (`try entry` of a Rust iterator's
     // `io::Result` item): the `try` may be what unwraps it
     let result_like = |t: &Type| matches!(&cx.norm_ty(t).kind, TypeKind::Path(segs) if segs.last().is_some_and(|s| s.name.name == "Result") && !cx.ix.types.contains("Result"));
+    // a throwing task group whose body catches every error (`task.rs` `with_group`)
+    if let ExprKind::Call(c, args) = &e.kind
+        && matches!(&c.kind, ExprKind::Ident(id, _) if id.name == "withThrowingTaskGroup" && !cx.ix.funcs.contains_key("withThrowingTaskGroup"))
+        && matches!(args.last().map(|a| &a.value.kind), Some(ExprKind::Closure(b)) if !super::task::body_throws(&b.body))
+    {
+        return true;
+    }
     if !matches!(e.kind, ExprKind::Closure(_) | ExprKind::OperatorRef(_)) && cx.type_of(e).is_none_or(|t| result_like(&t) || matches!(t.kind, TypeKind::Infer)) {
         return false;
     }
@@ -10789,7 +10859,12 @@ fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
         ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(&b.kind, ExprKind::Ident(t, _) if t.name == "Task") && matches!(n.name.as_str(), "sleep" | "checkCancellation")) && !cx.ix.types.contains("Task") => true,
         ExprKind::Member(b, n) if n.name == "value" && cx.task_handle_throws(b) == Some(true) => true,
         ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(n.name.as_str(), "next" | "waitForAll") && cx.group_handle_throws(b) == Some(true)) => true,
-        ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Ident(id, _) if id.name == "withThrowingTaskGroup" && !cx.ix.funcs.contains_key("withThrowingTaskGroup")) => true,
+        ExprKind::Call(c, args)
+            if matches!(&c.kind, ExprKind::Ident(id, _) if id.name == "withThrowingTaskGroup" && !cx.ix.funcs.contains_key("withThrowingTaskGroup"))
+                && !matches!(args.last().map(|a| &a.value.kind), Some(ExprKind::Closure(b)) if !super::task::body_throws(&b.body)) =>
+        {
+            true
+        }
         ExprKind::Ident(id, _) if cx.fns.last().is_some_and(|f| f.async_lets.get(&id.name) == Some(&true)) => true,
         // a throwing stream's `next()`, `withCheckedThrowingContinuation`
         ExprKind::Call(..) if cx.stream_call_throws(e) => true,

@@ -1055,6 +1055,7 @@ impl<'a> Lcx<'a> {
                 | "ExpressibleByExtendedGraphemeClusterLiteral"
                 | "ExpressibleByUnicodeScalarLiteral"
                 | "ExpressibleByBooleanLiteral"
+                | "ExpressibleByNilLiteral"
                 | "ExpressibleByArrayLiteral"
                 | "ExpressibleByDictionaryLiteral"
                     if !self.ix.protocols.contains_key(&cname) => {}

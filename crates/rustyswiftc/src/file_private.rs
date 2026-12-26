@@ -107,6 +107,21 @@ pub fn mangle(units: &mut [Unit]) {
     }
 }
 
+/// A program with top-level statements and a top-level `func main()`: in Swift that `main` is an
+/// ordinary function (the top-level code is the entry point), so it is renamed `main__swift`
+/// throughout, away from Rust's entry point.
+pub fn rename_main_beside_top_level(units: &mut [Unit]) {
+    let top_level = units.iter().any(|u| u.file.items.iter().any(|it| matches!(it.kind, ItemKind::Stmt(_))));
+    let has_main = units.iter().any(|u| u.file.items.iter().any(|it| matches!(&it.kind, ItemKind::Func(f) if f.name.name == "main" && f.params.is_empty())));
+    if !top_level || !has_main {
+        return;
+    }
+    let map: HashMap<String, String> = HashMap::from_iter([("main".to_string(), "main__swift".to_string())]);
+    for u in units.iter_mut() {
+        rename_scoped(&mut [], &mut u.file.items, &map);
+    }
+}
+
 /// Rename `map`'s names in `stmts` and `items` (local types hoisted out of a block, #294).
 pub(crate) fn rename_scoped(stmts: &mut [Stmt], items: &mut [Item], map: &HashMap<String, String>) {
     let members = HashMap::default();

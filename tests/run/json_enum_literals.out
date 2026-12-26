@@ -1,0 +1,3 @@
+{"meta":{"nested":[[1,2],[3]],"none":null,"ok":true},"name":"rusty","stars":42,"tags":["swift","rust"]}
+"rust" 2 true 4
+true true

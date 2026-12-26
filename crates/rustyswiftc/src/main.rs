@@ -312,6 +312,8 @@ impl RustySwiftCallbacks {
         diags.extend(observed_props::desugar(&mut units, &mut externals));
         // two files' `private` declarations of one name get per-file names (#240)
         file_private::mangle(&mut units);
+        // `func main()` beside top-level code is an ordinary function: renamed off the entry point
+        file_private::rename_main_beside_top_level(&mut units);
         timer.pass("rustyswift_hoist_rewrite");
         let file = module::combine(&units);
         errors |= emit(sess, &rb, &diags);
